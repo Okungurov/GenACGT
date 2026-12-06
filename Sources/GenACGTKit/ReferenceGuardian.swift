@@ -429,12 +429,15 @@ public enum FastaRenamer {
         let newline = UInt8(ascii: "\n"), header = UInt8(ascii: ">")
         while true {
             let chunk = try reader.read(upToCount: 16 << 20) ?? Data()
-            var block = carry + chunk
+            // Each block starts at index 0 (Data(…)): slices keep their parent's indices, and arithmetic on them is easy
+            // to get wrong across Foundation versions.
+            var block = Data(carry)
+            block.append(chunk)
             carry = Data()
             if !chunk.isEmpty, let last = block.lastIndex(of: newline) {
                 // Keep a partial last line for the next block, so a header is never split.
-                carry = block[(last + 1)...]
-                block = block[..<(last + 1)]
+                carry = Data(block[(last + 1)...])
+                block = Data(block[..<(last + 1)])
             } else if !chunk.isEmpty {
                 carry = block
                 continue
@@ -459,13 +462,15 @@ public enum FastaRenamer {
                 if let next = block[i...].firstIndex(of: newline) { i = next + 1; lineStart = true } else { i = block.endIndex }
             }
             appendSequence(block[start..<block.endIndex], to: &out, ambiguityAsN: ambiguityAsN)
-            writer.write(out)
+            // write(contentsOf:) throws a failed write: the older write(_:) stops the whole process instead (the GitHub
+            // runner's test process died here with signal 5 and no message, 6 December 2026).
+            try writer.write(contentsOf: out)
             if chunk.isEmpty { break }
         }
         if !carry.isEmpty {
             var out = Data()
             appendSequence(carry, to: &out, ambiguityAsN: ambiguityAsN)
-            writer.write(out)
+            try writer.write(contentsOf: out)
         }
         try? FileManager.default.removeItem(at: output)
         try FileManager.default.moveItem(at: part, to: output)
