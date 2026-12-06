@@ -1,0 +1,454 @@
+import Foundation
+import GenACGTKit
+import IOKit.pwr_mgt
+
+/// The one pipeline run going on, and how to start, pause, and stop it.
+/// The RAM guard pauses the run's processes when memory pressure turns
+/// critical, and resumes them when it eases, or after two minutes when it does not (Kit `MemoryGuard`: a paused run
+/// keeps its memory, so waiting longer only stalls it). The Mac stays awake meanwhile.
+@Observable
+final class RunController {
+    struct Active {
+        var record: RunRecord
+        var plan: PipelinePlan
+        var stepIndex = 0
+        var stepCount = 0
+        var stepTitle = "Starting"
+        var progress = RunProgress()
+        var log: [String] = []
+        var paused = false
+        var pausedByGuard = false
+        /// When the guard paused the run; how often it has paused this step; whether it gave the step up (`MemoryGuard`).
+        var guardPausedAt: Date?
+        var guardPauses = 0
+        var guardStandsDown = false
+        var stepStartedAt = Date.now
+        /// Seconds the finished steps took (pauses included).
+        var completedSeconds: TimeInterval = 0
+        /// Each finished step's own time, kept with the build in the speed book.
+        var stepTimes: [SpeedRun.StepTime] = []
+        /// Seconds per weight unit per step, learned on this Mac before the run started (nil: not timed yet).
+        var learned: [Double?] = []
+
+        var estimator: ProgressEstimator { ProgressEstimator(weights: plan.steps.map(\.weight), learned: learned, ownRate: plan.steps.map(\.ownRate)) }
+
+        /// The run's time left as shown: a margin at first, then only counting down (`CautiousTimeLeft`).
+        let timeLeft = CautiousTimeLeft()
+
+        func estimate(at date: Date = .now) -> ProgressEstimator.Estimate {
+            var estimate = estimator.estimate(index: stepIndex, stepElapsed: date.timeIntervalSince(stepStartedAt),
+                                              stepFraction: progress.fraction, completedSeconds: completedSeconds)
+            estimate.total = timeLeft.shown(estimate.total, fraction: estimate.fraction, at: date)
+            if let step = estimate.step, let total = estimate.total { estimate.step = min(step, total) }
+            return estimate
+        }
+    }
+
+    /// Changes at every log line and progress tick: only views that show the run's progress read it.
+    private(set) var active: Active?
+    /// The session of the run going, set only when a run starts and ends. "Is a run going" asks this, not `active`: a view
+    /// that only disables a button while a run goes is drawn again twice a run, not at every log line and piece (the kit's
+    /// page, its header and Source Quality with it, took every cycle of the main thread on the M1 while ClinVar's pieces
+    /// were read, 27 November 2026).
+    private(set) var runningSession: UUID?
+    /// The last run that ended, until the next starts.
+    private(set) var lastOutcome: (RunRecord.Status, String)?
+    /// The failed run's title and the tool's own words, for Copy Error Report (`RunFailure`).
+    private(set) var lastFailure: (title: String, raw: String)?
+    /// The failed run's record as it ended (its log is in the database by now), for Make Error Report (`ErrorReportActions`).
+    private(set) var lastFailedRecord: RunRecord?
+    /// Bumped when a run ends, so views reload the history.
+    private(set) var historyVersion = 0
+
+    /// Runs waiting for the current one: each starts when the one before succeeds.
+    struct Queued: Identifiable {
+        let id = UUID()
+        var title: String
+        var start: () -> Void
+    }
+    private(set) var queue: [Queued] = []
+    /// Between a finished run and the next queued one (the session is being read again).
+    private(set) var isAdvancing = false
+
+    /// A run is going, waiting in the queue, or about to start.
+    var isBusy: Bool { runningSession != nil || isAdvancing || !queue.isEmpty }
+
+    func enqueue(_ title: String, _ start: @escaping () -> Void) {
+        queue.append(Queued(title: title, start: start))
+    }
+
+    func clearQueue() { queue.removeAll() }
+
+    /// Starts the first queued run when nothing is running: a chain queued whole, its first step included, so every
+    /// step is started (and watched) the same way.
+    func startQueue() {
+        guard active == nil, !isAdvancing, !queue.isEmpty else { return }
+        queue.removeFirst().start()
+    }
+
+    /// Builds measured on this Mac (Application Support/GenACGT/speedbook.json).
+    static var localSpeedBook: URL { Store.supportFolder.appending(path: "speedbook.json") }
+    static var localStepSpeeds: URL { Store.supportFolder.appending(path: "stepspeeds.json") }
+    /// Verified builds shipped with the app (BundledResources/speedbook/speedbook.json).
+    /// What each step takes per unit of its weight: this Mac's own measures first, else the ones shipped with the app for the same chip
+    /// (BundledResources/speedbook/stepspeeds.json: a first run on a chip we measured shows its time from the start, not after 2%).
+    static func stepRates(titles: [String], chip: String, cores: Int) -> [Double?] {
+        let local = StepSpeedBook.read(localStepSpeeds)
+        let own = StepSpeedBook.learned(titles: titles, chip: chip, entries: local)
+        let shipped = Bundle.main.resourceURL.map { StepSpeedBook.read($0.appending(path: "BundledResources/speedbook/stepspeeds.json")) } ?? []
+        // The same chip's shipped rate, else another chip's carried by cores and chip speed, corrected by how this Mac ran the
+        // steps it timed (its own entries go in with the shipped ones for that: alone, the correction never saw this Mac).
+        let fallback = StepSpeedBook.learned(titles: titles, chip: chip, cores: cores, entries: local + shipped)
+        return zip(own, fallback).map { $0 ?? $1 }
+    }
+
+    static var bundledSpeedBook: URL? {
+        Bundle.main.resourceURL?.appending(path: "BundledResources/speedbook/speedbook.json")
+    }
+    /// Bumped when a build is added to the book, so estimates refresh.
+    private(set) var speedBookVersion = 0
+
+    /// The estimates' basis changed without a build (this Mac's speed test): views that show them draw again.
+    func estimatesChanged() { speedBookVersion += 1 }
+
+    @ObservationIgnored private var runner: PipelineRunner?
+    /// The run's folders (its work folder, its outputs' folders) seen there while it went; one that then goes stops it.
+    @ObservationIgnored private var seenFolders: Set<String> = []
+    @ObservationIgnored private var stoppingForFolder = false
+    @ObservationIgnored private var guardTimer: Timer?
+    /// When a message goes to the person's phone about this run (`PhoneUpdates`); nil when it is off.
+    @ObservationIgnored private var phone: PhoneUpdates?
+    @ObservationIgnored private var sleepAssertion: IOPMAssertionID = 0
+    @ObservationIgnored weak var model: AppModel?
+
+    var isRunning: Bool { runningSession != nil }
+
+    func isRunning(session id: UUID) -> Bool { runningSession == id }
+
+    /// What to do when the run ends (a health report reads its calls), with whether it succeeded.
+    @ObservationIgnored private var then: ((RunRecord.Status) -> Void)?
+
+    /// What the next run to start carries: lines for the top of its log, and who started it. Taken by the first run that
+    /// starts within a minute (an export gathers its panel first), so a start that was refused leaves nothing for a later one.
+    @ObservationIgnored private var next: (notes: [String], origin: String, at: Date)?
+
+    /// A line for the top of the next run's log: how it comes to run as it does (its work beside Results, Temp being short).
+    func noteNextRun(_ line: String) {
+        let kept = next.flatMap { Date.now.timeIntervalSince($0.at) < 60 ? $0 : nil }
+        // The room is checked more than once before a build starts (its sheet, then the start): one line says it.
+        let notes = kept?.notes ?? []
+        next = (notes.contains(line) ? notes : notes + [line], kept?.origin ?? "", .now)
+    }
+
+    /// The next run is started from a genacgt:// address: marked on the run (its history line says so) and in its log.
+    func startsFromAddress(_ address: String) {
+        let kept = next.flatMap { Date.now.timeIntervalSince($0.at) < 60 ? $0 : nil }
+        next = ((kept?.notes ?? []) + ["Started from an address: \(address)"], RunRecord.fromAddress, .now)
+    }
+
+    /// Saves a run record and starts the plan; `then` runs when it ends.
+    func start(_ plan: PipelinePlan, session: UUID, then: ((RunRecord.Status) -> Void)? = nil) {
+        guard active == nil, let model else { return }
+        // A genome this run reads that was moved to the Trash from Settings › References comes back first.
+        let takenBack = ReferenceTrash.takeBack(for: plan)
+        if !takenBack.isEmpty { model.referencesTakenBack += 1; model.refreshWorkspace() }
+        // The indexes this run reads were used now: the offer to free their room waits a day from here (`IndexSpace`).
+        IndexSpace.noteUses(in: plan)
+        // A build's speed facts from what the session knows: the lab, the counted reads, the coverage.
+        var plan = plan
+        if plan.engine != nil { model.fillSpeedFacts(&plan, session: session) }
+        // Every core at a lower priority, so the Mac stays responsive while the person works.
+        plan.lowPriority = true
+        let carried = next.flatMap { Date.now.timeIntervalSince($0.at) < 60 ? $0 : nil }
+        next = nil
+        plan.notes += carried?.notes ?? []
+        plan.notes += takenBack
+        // A whole-genome build on a small Mac with other apps holding its memory: said at the top of the log, as the sheet said it.
+        if [.align, .alignT2T].contains(plan.kind), let advice = OtherAppsMemory.advice() { plan.notes.append("At the start: " + advice) }
+        self.then = then
+        var record = RunRecord(sessionID: session, kind: plan.kind, title: plan.title,
+                               outputs: plan.outputs.map(\.path), logPath: plan.logURL.path, origin: carried?.origin ?? "")
+        record.startedAt = .now
+        do { try model.vault.addRun(record) } catch {
+            model.errorMessage = error.localizedDescription
+            return
+        }
+        let runner = PipelineRunner(plan: plan)
+        self.runner = runner
+        var started = Active(record: record, plan: plan, stepCount: plan.steps.count)
+        if let target = plan.buildTarget, let source = plan.buildSource {
+            // The build's own kept times first; a step it never timed takes the step book's (a realign from a CRAM learns from one from a BAM).
+            let own = SpeedBook.learnedRates(SpeedBook.read(Self.localSpeedBook), titles: plan.steps.map(\.title), target: target, source: source)
+            let steps = Self.stepRates(titles: plan.steps.map(\.title), chip: model.hardware.profile.chip, cores: model.hardware.profile.totalCores)
+            started.learned = zip(own, steps).map { $0 ?? $1 }
+        } else {
+            // Not a build (an export, a cut, a health read): the steps this Mac has timed before.
+            started.learned = Self.stepRates(titles: plan.steps.map(\.title), chip: model.hardware.profile.chip, cores: model.hardware.profile.totalCores)
+        }
+        active = started
+        runningSession = session
+        // The speed test gives the run its cores at once.
+        model.stopSpeedTestForRun()
+        seenFolders = []
+        stoppingForFolder = false
+        lastOutcome = nil
+        MenuState.shared.update(running: true, paused: false)
+        keepAwake(true)
+        startGuard()
+        if PhoneNotifier.recipient != nil {
+            // The start is said with its time, by the first tick that knows it (`PhoneUpdates.tick`).
+            phone = PhoneUpdates()
+        }
+
+        Task {
+            for await event in runner.events { apply(event) }
+        }
+        Task {
+            let outcome = await runner.run()
+            finish(outcome)
+            // A run's logs and progress were held while it went: their pages go back to macOS.
+            MemoryRelief.now()
+        }
+    }
+
+    func cancel() {
+        guard let runner else { return }
+        Task { await runner.cancel() }
+    }
+
+    func togglePause() {
+        guard let active else { return }
+        active.paused ? resume() : pause(byGuard: false)
+    }
+
+    private func pause(byGuard: Bool, why: String? = nil) {
+        guard let runner else { return }
+        active?.pausedByGuard = byGuard
+        active?.guardPausedAt = byGuard ? .now : nil
+        if byGuard { active?.guardPauses += 1 }
+        Task { await runner.pause(why: why) }
+    }
+
+    private func resume(why: String? = nil) {
+        guard let runner else { return }
+        active?.pausedByGuard = false
+        active?.guardPausedAt = nil
+        Task { await runner.resume(why: why) }
+    }
+
+    private func apply(_ event: RunEvent) {
+        guard active != nil else { return }
+        switch event {
+        case .step(let index, let total, let title):
+            if let active, index > active.stepIndex || index == 0 {
+                self.active?.completedSeconds = index == 0 ? 0 : active.completedSeconds + Date.now.timeIntervalSince(active.stepStartedAt)
+                if index > 0 { recordStepTime(active) }
+            }
+            // The guard's count and its giving up belong to one step: the next one starts clean.
+            if index != active?.stepIndex {
+                active?.guardPauses = 0
+                active?.guardStandsDown = false
+            }
+            active?.stepStartedAt = .now
+            active?.stepIndex = index
+            active?.stepCount = total
+            active?.stepTitle = title
+            active?.progress = RunProgress()
+        case .log(let line):
+            active?.log.append(line)
+            if let count = active?.log.count, count > 400 { active?.log.removeFirst(count - 400) }
+        case .progress(let progress):
+            active?.progress = progress
+        case .paused(let paused):
+            active?.paused = paused
+            MenuState.shared.update(running: true, paused: paused)
+        case .finished:
+            break
+        }
+    }
+
+    /// The step that just ended, timed and kept (steps with no weight say nothing about speed).
+    private func recordStepTime(_ run: Active) {
+        guard run.stepIndex < run.plan.steps.count else { return }
+        let step = run.plan.steps[run.stepIndex]
+        guard step.weight > 0 else { return }
+        active?.stepTimes.append(SpeedRun.StepTime(title: step.title, weight: step.weight,
+                                                    seconds: Date.now.timeIntervalSince(run.stepStartedAt)))
+    }
+
+    private func finish(_ outcome: RunOutcome) {
+        guard let current = active else { return }
+        if case .succeeded = outcome { recordStepTime(current) }
+        let (status, message): (RunRecord.Status, String) = switch outcome {
+        case .succeeded: (.succeeded, "")
+        case .cancelled: (.cancelled, "Cancelled.")
+        case .failed(let text): (.failed, text)
+        // Stopped from outside: the journal's yellow Interrupted with why, not a red failure.
+        case .stopped(let text): (.interrupted, text)
+        }
+        try? model?.vault.finishRun(current.record.id, status: status, message: message)
+        // Files the run made are recorded whatever the outcome: a CRAM written before a cancel or failure is a real file.
+        if let model {
+            let made = ProducedArtifact.read(log: current.plan.logURL)
+            for item in made {
+                let size = ([item.path] + item.companions).map { InputScanner.size(URL(fileURLWithPath: $0)) }.reduce(0, +)
+                try? model.vault.addArtifact(ArtifactRecord(sessionID: current.record.sessionID, runID: current.record.id, stage: item.stage,
+                                                            assembly: item.assembly, path: item.path, companions: item.companions,
+                                                            coverage: item.coverage, size: size))
+            }
+            if !made.isEmpty { try? model.vault.setRunOutputs(current.record.id, made.map(\.path)) }
+        }
+        if status == .succeeded, let model {
+            if let engine = current.plan.engine, let gbp = current.plan.gigabases,
+               let target = current.plan.buildTarget, let source = current.plan.buildSource {
+                let profile = model.hardware.profile
+                SpeedBook.record(SpeedRun(chip: profile.chip, totalCores: profile.totalCores, memoryGB: Int(profile.physicalMemory >> 30),
+                                          engine: engine, target: target, source: source, threads: current.plan.threads, gigabases: gbp,
+                                          seconds: Date.now.timeIntervalSince(current.record.startedAt),
+                                          steps: current.stepTimes, facts: current.plan.speedFacts), in: Self.localSpeedBook)
+                speedBookVersion += 1
+            }
+        }
+        // Every finished step is kept in the knowledge base by its own title, whatever the outcome and whether the run was
+        // a build or not: the person sees one time for the whole cycle, the book knows each step's.
+        if let model { StepSpeedBook.record(current.stepTimes, chip: model.hardware.profile.chip, cores: model.hardware.profile.totalCores, in: Self.localStepSpeeds) }
+        // A CRAM's steps teach this Mac its speed: each finished step's seconds per GB of BAM, whatever the outcome.
+        if current.plan.kind == .cram, let gb = current.plan.gigabases {
+            for step in current.stepTimes { CRAMSpeed.record(step.title, seconds: step.seconds, gigabytes: gb) }
+        }
+        // The log goes into the run's row in the database; the file in Temp (and its list of files made) goes.
+        // Read as bytes, so a tool's byte that is not UTF-8 never loses the whole log; the steps' times follow it either way.
+        if let model {
+            let file = (try? Data(contentsOf: current.plan.logURL)).map { String(decoding: $0, as: UTF8.self) }
+            let text = (file ?? "# The run's log file was not there at its end: its steps' times follow.\n") + SpeedRun.summary(current.stepTimes)
+            do {
+                try model.vault.setRunLog(current.record.id, text)
+                if file != nil {
+                    try? FileManager.default.removeItem(at: current.plan.logURL)
+                    try? FileManager.default.removeItem(at: ProducedArtifact.url(forLog: current.plan.logURL))
+                }
+            } catch {}
+        }
+        if phone != nil {
+            let why = status == .failed ? (RunFailure.explain(message).map { $0.what + " " + $0.fix } ?? String(message.suffix(200))) : nil
+            let kit = model?.sessions.first { $0.id == current.record.sessionID }?.name
+            PhoneNotifier.tell(PhoneUpdates.finished(kit.map { "\($0) · \(current.plan.title)" } ?? current.plan.title, status: status, elapsed: Date.now.timeIntervalSince(current.record.startedAt), failure: why))
+            phone = nil
+        }
+        lastOutcome = (status, message)
+        lastFailure = status == .failed ? (current.plan.title, message) : nil
+        lastFailedRecord = nil
+        if status == .failed {
+            var failed = current.record
+            failed.status = .failed
+            failed.finishedAt = .now
+            failed.message = message
+            lastFailedRecord = failed
+        }
+        active = nil
+        runningSession = nil
+        runner = nil
+        let then = self.then
+        self.then = nil
+        then?(status)
+        guardTimer?.invalidate()
+        guardTimer = nil
+        keepAwake(false)
+        historyVersion += 1
+        MenuState.shared.update(running: false, paused: false)
+        if status == .succeeded, !queue.isEmpty, let model {
+            let next = queue.removeFirst()
+            isAdvancing = true
+            // The next run needs the files this one made: read the session again first.
+            Task {
+                model.refreshWorkspace()
+                await model.workspaceLoaded()
+                isAdvancing = false
+                next.start()
+            }
+        } else if status != .succeeded, !queue.isEmpty {
+            lastOutcome = (status, message + " The queued runs (\(queue.map(\.title).joined(separator: ", "))) were not started.")
+            queue.removeAll()
+        }
+        // Make › One Click: the goal looks at the kit again, with the files this run made, and starts what is missing next.
+        if queue.isEmpty, let model, model.goal?.session == current.record.sessionID {
+            let session = current.record.sessionID
+            Task {
+                model.refreshWorkspace()
+                await model.workspaceLoaded()
+                model.goalRunEnded(status, session: session)
+            }
+        }
+    }
+
+    // MARK: RAM guard during runs
+
+    private func startGuard() {
+        guardTimer?.invalidate()
+        guardTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkMemory() }
+        }
+    }
+
+    /// The run's work folder and its outputs' folders, every 2 s: one seen there that is now gone (its disk disconnected, the
+    /// kit's folder deleted) stops the run at once, said as what happened. On the M1 a T2T build went on 2.4 h in a deleted
+    /// folder (its open files kept writing) and failed at the next tool with "Reinstall GenACGT" (27 November 2026).
+    /// A clean-up step, which removes the work folder itself, is left alone.
+    private func checkFolders() {
+        guard let active, let runner, !stoppingForFolder, active.stepIndex < active.plan.steps.count,
+              !active.plan.steps[active.stepIndex].alwaysRuns else { return }
+        let folders = Set([active.plan.workingDirectory.path] + active.plan.outputs.map { $0.deletingLastPathComponent().path })
+        for path in folders.sorted() {
+            if FileManager.default.fileExists(atPath: path) {
+                seenFolders.insert(path)
+            } else if seenFolders.contains(path) {
+                stoppingForFolder = true
+                Task { await runner.stop(because: PipelineError.folderGoneText(path)) }
+                return
+            }
+        }
+    }
+
+    private func checkMemory() {
+        checkFolders()
+        if let active, !active.paused, phone != nil {
+            let estimate = active.estimate()
+            let kit = model?.sessions.first { $0.id == active.record.sessionID }?.name
+            let title = kit.map { "\($0) · \(active.plan.title)" } ?? active.plan.title
+            if let text = phone?.tick(title: title, fraction: estimate.fraction, remaining: estimate.total) { PhoneNotifier.tell(text) }
+        }
+        guard let active, let pressure = model?.hardware.memory?.pressure else { return }
+        let pausedFor = active.guardPausedAt.map { Date.now.timeIntervalSince($0) } ?? 0
+        let action = MemoryGuard.action(pressure: pressure, paused: active.paused, byGuard: active.pausedByGuard, pausedFor: pausedFor,
+                                        pauses: active.guardPauses, standsDown: active.guardStandsDown,
+                                        // Steps allowed to swap (one-time index builds) are never paused.
+                                        stepAllowsSwap: active.stepIndex < active.plan.steps.count && active.plan.steps[active.stepIndex].allowsSwap)
+        let why = MemoryGuard.note(action, pausedFor: pausedFor)
+        switch action {
+        case .none: break
+        case .pause: pause(byGuard: true, why: why)
+        case .resume: resume(why: why)
+        case .resumeAndStandDown:
+            self.active?.guardStandsDown = true
+            resume(why: why)
+        }
+    }
+
+    /// For the self-test: what the guard does at a given pressure, as if it had paused the run `pausedFor` seconds ago.
+    func simulateGuard(pausedFor: TimeInterval? = nil) {
+        if let pausedFor, active?.pausedByGuard == true { active?.guardPausedAt = Date.now.addingTimeInterval(-pausedFor) }
+        checkMemory()
+    }
+
+    // MARK: Sleep
+
+    private func keepAwake(_ on: Bool) {
+        if on, sleepAssertion == 0 {
+            IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+                                        IOPMAssertionLevel(kIOPMAssertionLevelOn), "GenACGT pipeline run" as CFString, &sleepAssertion)
+        } else if !on, sleepAssertion != 0 {
+            IOPMAssertionRelease(sleepAssertion)
+            sleepAssertion = 0
+        }
+    }
+}

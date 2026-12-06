@@ -1,0 +1,20 @@
+.build/
+.swiftpm/
+DerivedData/
+*.xcodeproj/
+xcuserdata/
+.DS_Store
+.env*
+/shots/
+
+# Bundled tools: regenerate with scripts/bundle_binaries.sh. upstream.tsv (versions and release pages) is kept;
+# MANIFEST.txt names where the files were built on this Mac, so it stays out.
+/BundledResources/bin/
+/BundledResources/lib/
+/BundledResources/MANIFEST.txt
+/BundledResources/manifests/
+/BundledResources/haplogroups/
+release-sources/
+
+# Project notes for the assistant: personal kit and lab details stay out of the public repository
+/CLAUDE.md

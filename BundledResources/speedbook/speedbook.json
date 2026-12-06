@@ -1,0 +1,1124 @@
+[
+  {
+    "chip": "Apple M5 Pro",
+    "date": "2026-11-11T15:00:14Z",
+    "engine": "minibwa",
+    "facts": {
+      "alignerVersion": "0.7-r421",
+      "builtOn": "GRCh38",
+      "coverage": 35.1,
+      "lab": "Nebula",
+      "note": "A 30x Nebula kit realigned by WGS Extract to T2T (CRAM with lossless qualities, on an external SSD), realigned to GRCh38.d1.vd1 with GenACGT's commands (tools/validate/aligners_wgs_cram.sh), sort 12 x 1200M. The minibwa index was built apart: 37.5 min with -l at 24 GB.",
+      "paired": true,
+      "readLength": 150,
+      "reads": 742497171,
+      "sourceBuild": "T2T",
+      "sourceBytes": 52592543972,
+      "sourceInternal": false,
+      "tempInternal": true
+    },
+    "gigabases": 111.3746,
+    "memoryGB": 24,
+    "seconds": 5626.82,
+    "source": "cram",
+    "steps": [
+      {
+        "seconds": 4185.32,
+        "title": "Realign \u2026 with minibwa (unsorted BAM)",
+        "weight": 3424.261
+      },
+      {
+        "seconds": 1158.91,
+        "title": "Sort by position",
+        "weight": 2734.812
+      },
+      {
+        "seconds": 251.52,
+        "title": "Mark duplicates",
+        "weight": 2051.109
+      },
+      {
+        "seconds": 31.07,
+        "title": "Index",
+        "weight": 546.962
+      }
+    ],
+    "target": "GRCh37",
+    "threads": 17,
+    "totalCores": 18
+  },
+  {
+    "chip": "Apple M5 Pro",
+    "date": "2026-11-11T17:23:31Z",
+    "engine": "bwaMem",
+    "facts": {
+      "alignerVersion": "0.7.17-r1188",
+      "builtOn": "GRCh38",
+      "coverage": 35.1,
+      "lab": "Nebula",
+      "note": "The same kit and commands as the minibwa run of this day (tools/validate/aligners_wgs_cram.sh), with bwa mem -K 100000000 -Y -p. The bwa index was built apart: 34 min.",
+      "paired": true,
+      "readLength": 150,
+      "reads": 742497171,
+      "sourceBuild": "T2T",
+      "sourceBytes": 52592543972,
+      "sourceInternal": false,
+      "tempInternal": true
+    },
+    "gigabases": 111.3746,
+    "memoryGB": 24,
+    "seconds": 13900.9,
+    "source": "cram",
+    "steps": [
+      {
+        "seconds": 12554.11,
+        "title": "Realign \u2026 with bwa mem (unsorted BAM)",
+        "weight": 5147.882
+      },
+      {
+        "seconds": 1056.5,
+        "title": "Sort by position",
+        "weight": 2734.812
+      },
+      {
+        "seconds": 259.52,
+        "title": "Mark duplicates",
+        "weight": 2051.109
+      },
+      {
+        "seconds": 30.77,
+        "title": "Index",
+        "weight": 546.962
+      }
+    ],
+    "target": "GRCh37",
+    "threads": 17,
+    "totalCores": 18
+  },
+  {
+    "chip": "Apple M5 Pro",
+    "date": "2026-11-11T11:12:25Z",
+    "engine": "bwaMem",
+    "gigabases": 5.3954145294,
+    "memoryGB": 24,
+    "seconds": 2517.352390050888,
+    "source": "cram",
+    "steps": [
+      {
+        "seconds": 2458.354393005371,
+        "title": "Realign \u2026 with bwa mem (unsorted BAM)",
+        "weight": 377.2256208790589
+      },
+      {
+        "seconds": 28.87968599796295,
+        "title": "Sort by position",
+        "weight": 200.401111092
+      },
+      {
+        "seconds": 22.645164966583252,
+        "title": "Mark duplicates",
+        "weight": 150.30083331900002
+      },
+      {
+        "seconds": 3.582267999649048,
+        "title": "Index",
+        "weight": 40.0802222184
+      },
+      {
+        "seconds": 3.111304998397827,
+        "title": "Count reads (flagstat)",
+        "weight": 40.0802222184
+      },
+      {
+        "seconds": 0.3086540699005127,
+        "title": "Measure coverage and name the files",
+        "weight": 1
+      }
+    ],
+    "target": "T2T",
+    "threads": 17,
+    "totalCores": 18
+  },
+  {
+    "chip": "Apple M5 Pro",
+    "date": "2026-11-16T15:09:23Z",
+    "engine": "minibwa",
+    "facts": {
+      "builtOn": "GRCh37",
+      "coverage": 74,
+      "lab": "Biocampus",
+      "readLength": 150,
+      "reads": 1528969322,
+      "sourceBytes": 182494521182,
+      "sourceInternal": false,
+      "tempInternal": true
+    },
+    "gigabases": 229.3453983,
+    "memoryGB": 24,
+    "seconds": 4995.618008971214,
+    "source": "fastq",
+    "steps": [
+      {
+        "seconds": 188.12300598621368,
+        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "weight": 105.91165607394953
+      },
+      {
+        "seconds": 28.51861798763275,
+        "title": "Sort by position",
+        "weight": 420.11623576
+      },
+      {
+        "seconds": 196.93624103069305,
+        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "weight": 107.36744761008401
+      },
+      {
+        "seconds": 26.503910064697266,
+        "title": "Sort by position",
+        "weight": 425.89087552
+      },
+      {
+        "seconds": 191.29640197753906,
+        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "weight": 105.10977853109245
+      },
+      {
+        "seconds": 31.313106060028076,
+        "title": "Sort by position",
+        "weight": 416.93545484
+      },
+      {
+        "seconds": 194.92025697231293,
+        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "weight": 105.61788392268909
+      },
+      {
+        "seconds": 27.20224905014038,
+        "title": "Sort by position",
+        "weight": 418.95093955999994
+      },
+      {
+        "seconds": 199.3022130727768,
+        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "weight": 107.58226576134456
+      },
+      {
+        "seconds": 25.947672963142395,
+        "title": "Sort by position",
+        "weight": 426.74298752
+      },
+      {
+        "seconds": 196.1797310113907,
+        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "weight": 106.37791563025212
+      },
+      {
+        "seconds": 28.256547927856445,
+        "title": "Sort by position",
+        "weight": 421.965732
+      },
+      {
+        "seconds": 413.67895698547363,
+        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "weight": 235.80486295462197
+      },
+      {
+        "seconds": 67.91640102863312,
+        "title": "Sort by position",
+        "weight": 935.3592897199999
+      },
+      {
+        "seconds": 429.2318810224533,
+        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "weight": 240.8418081075631
+      },
+      {
+        "seconds": 70.57877492904663,
+        "title": "Sort by position",
+        "weight": 955.3391721600001
+      },
+      {
+        "seconds": 427.1780310869217,
+        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "weight": 240.8868343966385
+      },
+      {
+        "seconds": 70.78747797012329,
+        "title": "Sort by position",
+        "weight": 955.51777644
+      },
+      {
+        "seconds": 428.7994329929352,
+        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "weight": 242.53026079663857
+      },
+      {
+        "seconds": 71.45167207717896,
+        "title": "Sort by position",
+        "weight": 962.03670116
+      },
+      {
+        "seconds": 437.69881200790405,
+        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "weight": 242.25017208403358
+      },
+      {
+        "seconds": 72.09309506416321,
+        "title": "Sort by position",
+        "weight": 960.9256826
+      },
+      {
+        "seconds": 1044.010933995247,
+        "title": "Merge lanes and mark duplicates",
+        "weight": 5474.83563546
+      },
+      {
+        "seconds": 63.215598940849304,
+        "title": "Index",
+        "weight": 1459.956169456
+      },
+      {
+        "seconds": 63.420798897743225,
+        "title": "Count reads (flagstat)",
+        "weight": 1459.956169456
+      },
+      {
+        "seconds": 0.4818669557571411,
+        "title": "Measure coverage and name the files",
+        "weight": 1
+      }
+    ],
+    "target": "GRCh37",
+    "threads": 17,
+    "totalCores": 18
+  },
+  {
+    "chip": "Apple M5 Pro",
+    "date": "2026-11-17T01:22:52Z",
+    "engine": "minibwa",
+    "facts": {
+      "builtOn": "GRCh37",
+      "coverage": 36.5,
+      "lab": "Nebula",
+      "sourceBytes": 86790363295,
+      "sourceInternal": false,
+      "tempInternal": true
+    },
+    "gigabases": 121.50650861299998,
+    "memoryGB": 24,
+    "seconds": 5689.061408996582,
+    "source": "bam",
+    "steps": [
+      {
+        "seconds": 5034.036221981049,
+        "title": "Realign \u2026 with minibwa (unsorted BAM)",
+        "weight": 5650.854914366891
+      },
+      {
+        "seconds": 342.6337329149246,
+        "title": "Sort by position",
+        "weight": 4513.098891340001
+      },
+      {
+        "seconds": 247.65610599517822,
+        "title": "Mark duplicates",
+        "weight": 3384.8241685050007
+      },
+      {
+        "seconds": 31.684406042099,
+        "title": "Index",
+        "weight": 902.6197782680001
+      },
+      {
+        "seconds": 31.607495069503784,
+        "title": "Count reads (flagstat)",
+        "weight": 902.6197782680001
+      },
+      {
+        "seconds": 0.31998002529144287,
+        "title": "Measure coverage and name the files",
+        "weight": 1
+      }
+    ],
+    "target": "GRCh37",
+    "threads": 17,
+    "totalCores": 18
+  },
+  {
+    "chip": "Apple M5 Pro",
+    "date": "2026-11-17T12:20:16Z",
+    "engine": "minibwa",
+    "facts": {
+      "builtOn": "GRCh38",
+      "coverage": 40.8,
+      "lab": "tellmeGen",
+      "readLength": 150,
+      "reads": 844183147,
+      "sourceBytes": 114695481531,
+      "sourceInternal": false,
+      "tempInternal": true
+    },
+    "gigabases": 126.62747205,
+    "memoryGB": 24,
+    "seconds": 3137.1833169460297,
+    "source": "fastq",
+    "steps": [
+      {
+        "seconds": 2099.4023020267487,
+        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "weight": 1156.5930910689076
+      },
+      {
+        "seconds": 419.26320707798004,
+        "title": "Sort by position",
+        "weight": 4587.81926124
+      },
+      {
+        "seconds": 535.8865250349045,
+        "title": "Mark duplicates",
+        "weight": 3440.86444593
+      },
+      {
+        "seconds": 40.514678955078125,
+        "title": "Index",
+        "weight": 917.563852248
+      },
+      {
+        "seconds": 40.17830300331116,
+        "title": "Count reads (flagstat)",
+        "weight": 917.563852248
+      },
+      {
+        "seconds": 0.2508939504623413,
+        "title": "Measure coverage and name the files",
+        "weight": 1
+      }
+    ],
+    "target": "GRCh37",
+    "threads": 17,
+    "totalCores": 18
+  },
+  {
+    "chip": "Apple M5 Pro",
+    "date": "2026-11-17T14:47:01Z",
+    "engine": "bwaMem",
+    "facts": {
+      "builtOn": "T2T-hg",
+      "coverage": 39.1,
+      "lab": "tellmeGen",
+      "reads": 8516179,
+      "sourceBytes": 1175852553,
+      "sourceInternal": false,
+      "tempInternal": true
+    },
+    "gigabases": 1.27742685,
+    "memoryGB": 24,
+    "seconds": 497.53054308891296,
+    "source": "fastq",
+    "steps": [
+      {
+        "seconds": 492.35901391506195,
+        "title": "Align \u2026 with bwa mem",
+        "weight": 88.53478046117647
+      },
+      {
+        "seconds": 3.1880879402160645,
+        "title": "Mark duplicates",
+        "weight": 35.27557659
+      },
+      {
+        "seconds": 0.49876999855041504,
+        "title": "Index",
+        "weight": 9.406820424
+      },
+      {
+        "seconds": 0.47499608993530273,
+        "title": "Count reads (flagstat)",
+        "weight": 9.406820424
+      }
+    ],
+    "target": "T2T",
+    "threads": 17,
+    "totalCores": 18
+  },
+  {
+    "chip": "Apple M5 Pro",
+    "date": "2026-11-17T19:58:57Z",
+    "engine": "minibwa",
+    "facts": {
+      "builtOn": "GRCh38",
+      "coverage": 29.46710538541499,
+      "lab": "Dante",
+      "paired": true,
+      "readLength": 149.5514544234374,
+      "reads": 692053525,
+      "sourceBuild": "GRCh37",
+      "sourceBytes": 16232087711,
+      "sourceInternal": false,
+      "tempInternal": true
+    },
+    "gigabases": 103.4976112026167,
+    "memoryGB": 24,
+    "seconds": 4373.304889917374,
+    "source": "cram",
+    "steps": [
+      {
+        "seconds": 3762.4223539829254,
+        "title": "Realign \u2026 with minibwa (unsorted BAM)",
+        "weight": 1056.8589544943527
+      },
+      {
+        "seconds": 316.05999994277954,
+        "title": "Sort by position",
+        "weight": 844.0685609719999
+      },
+      {
+        "seconds": 236.62313997745514,
+        "title": "Mark duplicates",
+        "weight": 633.0514207289999
+      },
+      {
+        "seconds": 28.563292980194092,
+        "title": "Index",
+        "weight": 168.81371219439998
+      },
+      {
+        "seconds": 28.58379101753235,
+        "title": "Count reads (flagstat)",
+        "weight": 168.81371219439998
+      },
+      {
+        "seconds": 0.402385950088501,
+        "title": "Measure coverage and name the files",
+        "weight": 1
+      }
+    ],
+    "target": "GRCh37",
+    "threads": 17,
+    "totalCores": 18
+  },
+  {
+    "chip": "Apple M5 Pro",
+    "date": "2026-11-17T22:47:08Z",
+    "engine": "minibwa",
+    "facts": {
+      "builtOn": "GRCh38",
+      "coverage": 29.46710538541499,
+      "lab": "Dante",
+      "paired": true,
+      "readLength": 149.5514544234374,
+      "reads": 692053525,
+      "sourceBuild": "GRCh37",
+      "sourceBytes": 16232087711,
+      "sourceInternal": false,
+      "tempInternal": true
+    },
+    "gigabases": 103.4976112026167,
+    "memoryGB": 24,
+    "seconds": 3122.158460021019,
+    "source": "cram",
+    "steps": [
+      {
+        "seconds": 485.66724395751953,
+        "title": "Unpack the reads of \u2026 in 4 parts side by side",
+        "weight": 324.64175421999994
+      },
+      {
+        "seconds": 613.6329400539398,
+        "title": "Align part 1 of 4 of the unpacked reads with minibwa (unsorted BAM)",
+        "weight": 53.19759838058826
+      },
+      {
+        "seconds": 71.0240329504013,
+        "title": "Sort by position",
+        "weight": 211.01714024299997
+      },
+      {
+        "seconds": 613.3060920238495,
+        "title": "Align part 2 of 4 of the unpacked reads with minibwa (unsorted BAM)",
+        "weight": 53.19759838058826
+      },
+      {
+        "seconds": 69.8284809589386,
+        "title": "Sort by position",
+        "weight": 211.01714024299997
+      },
+      {
+        "seconds": 408.2662949562073,
+        "title": "Align part 3 of 4 of the unpacked reads with minibwa (unsorted BAM)",
+        "weight": 53.19759838058826
+      },
+      {
+        "seconds": 45.07529103755951,
+        "title": "Sort by position",
+        "weight": 211.01714024299997
+      },
+      {
+        "seconds": 406.6685309410095,
+        "title": "Align part 4 of 4 of the unpacked reads with minibwa (unsorted BAM)",
+        "weight": 53.19759838058826
+      },
+      {
+        "seconds": 45.268895983695984,
+        "title": "Sort by position",
+        "weight": 211.01714024299997
+      },
+      {
+        "seconds": 303.0885490179062,
+        "title": "Merge lanes and mark duplicates",
+        "weight": 633.0514207289999
+      },
+      {
+        "seconds": 29.990265011787415,
+        "title": "Index",
+        "weight": 168.81371219439998
+      },
+      {
+        "seconds": 28.95542800426483,
+        "title": "Count reads (flagstat)",
+        "weight": 168.81371219439998
+      },
+      {
+        "seconds": 0.5166229009628296,
+        "title": "Measure coverage and name the files",
+        "weight": 1
+      }
+    ],
+    "target": "GRCh37",
+    "threads": 17,
+    "totalCores": 18
+  },
+  {
+    "chip": "Apple M5 Pro",
+    "date": "2026-11-18T11:47:27Z",
+    "engine": "minibwa",
+    "facts": {
+      "builtOn": "GRCh38",
+      "coverage": 29.46710538541499,
+      "lab": "Dante",
+      "paired": true,
+      "readLength": 149.5514544234374,
+      "reads": 692053525,
+      "sourceBuild": "GRCh37",
+      "sourceBytes": 16232087711,
+      "sourceInternal": false,
+      "tempInternal": true
+    },
+    "gigabases": 103.4976112026167,
+    "memoryGB": 24,
+    "seconds": 3909.6152790784836,
+    "source": "cram",
+    "steps": [
+      {
+        "seconds": 435.1799360513687,
+        "title": "Unpack part 1 of 4 of the reads of \u2026",
+        "weight": 324.64175421999994
+      },
+      {
+        "seconds": 1519.3297449350357,
+        "title": "Align part 1 of 4 of the unpacked reads with minibwa, unpacking the other parts beside it",
+        "weight": 53.197598380588225
+      },
+      {
+        "seconds": 659.9022859334946,
+        "title": "Align part 2 of 4 of the unpacked reads with minibwa, sorting part 1 beside it",
+        "weight": 53.197598380588225
+      },
+      {
+        "seconds": 454.093111038208,
+        "title": "Align part 3 of 4 of the unpacked reads with minibwa, sorting part 2 beside it",
+        "weight": 53.197598380588225
+      },
+      {
+        "seconds": 430.7643200159073,
+        "title": "Align part 4 of 4 of the unpacked reads with minibwa, sorting part 3 beside it",
+        "weight": 53.197598380588225
+      },
+      {
+        "seconds": 48.6813690662384,
+        "title": "Sort by position",
+        "weight": 211.01714024299997
+      },
+      {
+        "seconds": 302.2402049303055,
+        "title": "Merge lanes and mark duplicates",
+        "weight": 633.0514207289999
+      },
+      {
+        "seconds": 28.655060052871704,
+        "title": "Index",
+        "weight": 168.81371219439998
+      },
+      {
+        "seconds": 28.945902943611145,
+        "title": "Count reads (flagstat)",
+        "weight": 168.81371219439998
+      },
+      {
+        "seconds": 0.44550108909606934,
+        "title": "Measure coverage and name the files",
+        "weight": 1
+      }
+    ],
+    "target": "GRCh37",
+    "threads": 17,
+    "totalCores": 18
+  },
+  {
+    "chip": "Apple M5 Pro",
+    "date": "2026-11-18T12:40:12Z",
+    "engine": "minibwa",
+    "facts": {
+      "builtOn": "GRCh38",
+      "coverage": 29.46710538541499,
+      "lab": "Dante",
+      "paired": true,
+      "readLength": 149.5514544234374,
+      "reads": 692053525,
+      "sourceBuild": "GRCh37",
+      "sourceBytes": 16232087711,
+      "sourceInternal": false,
+      "tempInternal": true
+    },
+    "gigabases": 103.4976112026167,
+    "memoryGB": 24,
+    "seconds": 3043.3929060697556,
+    "source": "cram",
+    "steps": [
+      {
+        "seconds": 478.30492293834686,
+        "title": "Unpack the reads of \u2026 in 4 parts side by side",
+        "weight": 324.64175421999994
+      },
+      {
+        "seconds": 612.5827039480209,
+        "title": "Align part 1 of 4 of the unpacked reads with minibwa",
+        "weight": 53.197598380588225
+      },
+      {
+        "seconds": 658.4978560209274,
+        "title": "Align part 2 of 4 of the unpacked reads with minibwa, sorting part 1 beside it",
+        "weight": 53.197598380588225
+      },
+      {
+        "seconds": 452.6937450170517,
+        "title": "Align part 3 of 4 of the unpacked reads with minibwa, sorting part 2 beside it",
+        "weight": 53.197598380588225
+      },
+      {
+        "seconds": 430.67308604717255,
+        "title": "Align part 4 of 4 of the unpacked reads with minibwa, sorting part 3 beside it",
+        "weight": 53.197598380588225
+      },
+      {
+        "seconds": 45.40115702152252,
+        "title": "Sort by position",
+        "weight": 211.01714024299997
+      },
+      {
+        "seconds": 303.30860900878906,
+        "title": "Merge lanes and mark duplicates",
+        "weight": 633.0514207289999
+      },
+      {
+        "seconds": 29.861042022705078,
+        "title": "Index",
+        "weight": 168.81371219439998
+      },
+      {
+        "seconds": 30.09799599647522,
+        "title": "Count reads (flagstat)",
+        "weight": 168.81371219439998
+      },
+      {
+        "seconds": 0.5325000286102295,
+        "title": "Measure coverage and name the files",
+        "weight": 1
+      }
+    ],
+    "target": "GRCh37",
+    "threads": 17,
+    "totalCores": 18
+  },
+  {
+    "chip": "Apple M5 Pro",
+    "date": "2026-11-19T09:36:11Z",
+    "engine": "minibwa",
+    "facts": {
+      "builtOn": "GRCh38",
+      "coverage": 29.848412081298132,
+      "lab": "Dante",
+      "paired": true,
+      "readLength": 149.61116712226251,
+      "reads": 693582494,
+      "sourceBuild": "GRCh38",
+      "sourceBytes": 46304151377,
+      "sourceInternal": true,
+      "tempInternal": true
+    },
+    "gigabases": 103.76768642290963,
+    "memoryGB": 24,
+    "seconds": 3807.280070066452,
+    "source": "bam",
+    "steps": [
+      {
+        "seconds": 1169.3087570667267,
+        "title": "Unpack the reads of \u2026 in 6 parts side by side",
+        "weight": 617.3886850266666
+      },
+      {
+        "seconds": 339.05086600780487,
+        "title": "Align part 1 of 6 of the unpacked reads with minibwa",
+        "weight": 101.1687341010084
+      },
+      {
+        "seconds": 773.9890999794006,
+        "title": "Align part 2 of 6 of the unpacked reads with minibwa, sorting part 1 beside it",
+        "weight": 101.1687341010084
+      },
+      {
+        "seconds": 241.40711903572083,
+        "title": "Align part 3 of 6 of the unpacked reads with minibwa, sorting part 2 beside it",
+        "weight": 101.1687341010084
+      },
+      {
+        "seconds": 201.09091699123383,
+        "title": "Align part 4 of 6 of the unpacked reads with minibwa, sorting part 3 beside it",
+        "weight": 101.1687341010084
+      },
+      {
+        "seconds": 293.93918001651764,
+        "title": "Align part 5 of 6 of the unpacked reads with minibwa, sorting part 4 beside it",
+        "weight": 101.1687341010084
+      },
+      {
+        "seconds": 371.212189078331,
+        "title": "Align part 6 of 6 of the unpacked reads with minibwa, sorting part 5 beside it",
+        "weight": 101.1687341010084
+      },
+      {
+        "seconds": 39.89193606376648,
+        "title": "Sort by position",
+        "weight": 401.30264526733333
+      },
+      {
+        "seconds": 311.41591799259186,
+        "title": "Merge lanes and mark duplicates",
+        "weight": 1805.861903703
+      },
+      {
+        "seconds": 30.43245804309845,
+        "title": "Index",
+        "weight": 481.5631743208
+      },
+      {
+        "seconds": 30.697847962379456,
+        "title": "Count reads (flagstat)",
+        "weight": 481.5631743208
+      },
+      {
+        "seconds": 0.42381203174591064,
+        "title": "Measure coverage and name the files",
+        "weight": 1
+      }
+    ],
+    "target": "GRCh37",
+    "threads": 17,
+    "totalCores": 18
+  },
+  {
+    "chip": "Apple M5 Pro",
+    "date": "2026-11-21T14:44:47Z",
+    "engine": "minibwa",
+    "facts": {
+      "builtOn": "GRCh38",
+      "coverage": 2.5,
+      "readLength": 150,
+      "reads": 51871174,
+      "sourceBytes": 3635857555,
+      "sourceInternal": false,
+      "tempInternal": true
+    },
+    "gigabases": 7.7806761,
+    "memoryGB": 24,
+    "seconds": 101.940878033638,
+    "source": "fastq",
+    "steps": [
+      {
+        "seconds": 73.04687798023224,
+        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "weight": 36.664109798319316
+      },
+      {
+        "seconds": 12.527526021003723,
+        "title": "Sort by position",
+        "weight": 145.4343022
+      },
+      {
+        "seconds": 11.787868976593018,
+        "title": "Mark duplicates",
+        "weight": 109.07572665
+      },
+      {
+        "seconds": 1.9504530429840088,
+        "title": "Index",
+        "weight": 29.08686044
+      },
+      {
+        "seconds": 1.8249790668487549,
+        "title": "Count reads (flagstat)",
+        "weight": 29.08686044
+      },
+      {
+        "seconds": 0.2500770092010498,
+        "title": "Measure coverage and name the files",
+        "weight": 1
+      }
+    ],
+    "target": "GRCh37",
+    "threads": 17,
+    "totalCores": 18
+  },
+  {
+    "chip": "Apple M5 Pro",
+    "date": "2026-11-21T15:33:37Z",
+    "engine": "bwaMem",
+    "facts": {
+      "builtOn": "T2T",
+      "coverage": 0.1,
+      "readLength": 150,
+      "reads": 51871174,
+      "sourceBytes": 3635857555,
+      "sourceInternal": false,
+      "tempInternal": true
+    },
+    "gigabases": 7.7806761,
+    "memoryGB": 24,
+    "seconds": 490.6131660938263,
+    "source": "fastq",
+    "steps": [
+      {
+        "seconds": 456.1616189479828,
+        "title": "Align \u2026 with bwa mem (unsorted BAM)",
+        "weight": 128.32438429411764
+      },
+      {
+        "seconds": 14.2324800491333,
+        "title": "Sort by position",
+        "weight": 145.4343022
+      },
+      {
+        "seconds": 14.91562795639038,
+        "title": "Mark duplicates",
+        "weight": 109.07572665
+      },
+      {
+        "seconds": 2.0565199851989746,
+        "title": "Index",
+        "weight": 29.08686044
+      },
+      {
+        "seconds": 1.973781943321228,
+        "title": "Count reads (flagstat)",
+        "weight": 29.08686044
+      }
+    ],
+    "target": "T2T",
+    "threads": 17,
+    "totalCores": 18
+  },
+  {
+    "chip": "Apple M5 Pro",
+    "date": "2026-11-21T15:44:33Z",
+    "engine": "minibwa",
+    "facts": {
+      "builtOn": "GRCh38",
+      "coverage": 0.9,
+      "readLength": 101,
+      "reads": 26155267,
+      "sourceBytes": 1332491672,
+      "sourceInternal": false,
+      "tempInternal": true
+    },
+    "gigabases": 2.641681967,
+    "memoryGB": 24,
+    "seconds": 83.86565101146698,
+    "source": "fastq",
+    "steps": [
+      {
+        "seconds": 67.37471294403076,
+        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "weight": 13.43689081008403
+      },
+      {
+        "seconds": 6.395575046539307,
+        "title": "Sort by position",
+        "weight": 53.29966688
+      },
+      {
+        "seconds": 7.389971971511841,
+        "title": "Mark duplicates",
+        "weight": 39.97475016
+      },
+      {
+        "seconds": 1.014240026473999,
+        "title": "Index",
+        "weight": 10.659933376
+      },
+      {
+        "seconds": 0.9730169773101807,
+        "title": "Count reads (flagstat)",
+        "weight": 10.659933376
+      }
+    ],
+    "target": "GRCh37",
+    "threads": 17,
+    "totalCores": 18
+  },
+  {
+    "chip": "Apple M5 Pro",
+    "date": "2026-11-21T15:52:56Z",
+    "engine": "bwaMem",
+    "facts": {
+      "builtOn": "T2T",
+      "coverage": 0.2,
+      "readLength": 101,
+      "reads": 26155267,
+      "sourceBytes": 1332491672,
+      "sourceInternal": false,
+      "tempInternal": true
+    },
+    "gigabases": 2.641681967,
+    "memoryGB": 24,
+    "seconds": 352.19767594337463,
+    "source": "fastq",
+    "steps": [
+      {
+        "seconds": 333.36934304237366,
+        "title": "Align \u2026 with bwa mem (unsorted BAM)",
+        "weight": 47.02911783529412
+      },
+      {
+        "seconds": 7.418178081512451,
+        "title": "Sort by position",
+        "weight": 53.29966688
+      },
+      {
+        "seconds": 8.120205998420715,
+        "title": "Mark duplicates",
+        "weight": 39.97475016
+      },
+      {
+        "seconds": 1.0176589488983154,
+        "title": "Index",
+        "weight": 10.659933376
+      },
+      {
+        "seconds": 0.9654840230941772,
+        "title": "Count reads (flagstat)",
+        "weight": 10.659933376
+      }
+    ],
+    "target": "T2T",
+    "threads": 17,
+    "totalCores": 18
+  },
+  {
+    "chip": "Apple M1 Pro",
+    "date": "2026-11-19T12:00:00Z",
+    "engine": "minibwa",
+    "facts": {
+      "builtOn": "GRCh38",
+      "lab": "Dante",
+      "note": "docs/measurements/runs.csv 19 Nov: a 46.3 GB Dante BAM unpacked in 4 parts, each aligned then sorted; total 183 min",
+      "paired": true,
+      "readLength": 150
+    },
+    "gigabases": 103.8,
+    "memoryGB": 16,
+    "seconds": 10980,
+    "source": "bam",
+    "target": "GRCh37",
+    "threads": 10,
+    "totalCores": 10
+  },
+  {
+    "chip": "Apple M1 Pro",
+    "date": "2026-11-20T03:58:00Z",
+    "engine": "bwaMem",
+    "facts": {
+      "builtOn": "GRCh38",
+      "lab": "Dante",
+      "note": "runs.csv 19 Nov: the same BAM with bwa mem -K 100000000 -Y in 4 parts (8 threads); 706 min less the index built in the run (41:53)",
+      "paired": true,
+      "readLength": 150
+    },
+    "gigabases": 103.8,
+    "memoryGB": 16,
+    "seconds": 39853,
+    "source": "bam",
+    "target": "GRCh37",
+    "threads": 8,
+    "totalCores": 10
+  },
+  {
+    "chip": "Apple M1 Pro",
+    "date": "2026-11-25T18:36:00Z",
+    "engine": "minibwa",
+    "facts": {
+      "builtOn": "GRCh38",
+      "lab": "Dante",
+      "note": "runs.csv 25 Nov: a Dante 17.5x FASTQ (40 GB) to GRCh38; gigabases from its 17.9x BAM at the 3.49 Gbp per x of another Dante kit",
+      "paired": true,
+      "readLength": 150
+    },
+    "gigabases": 62.5,
+    "memoryGB": 16,
+    "seconds": 5220,
+    "source": "fastq",
+    "target": "GRCh37",
+    "threads": 10,
+    "totalCores": 10
+  },
+  {
+    "chip": "Apple M5 Pro",
+    "date": "2026-11-27T17:21:00Z",
+    "engine": "bwaMem",
+    "facts": {
+      "builtOn": "T2T",
+      "lab": "Dante",
+      "note": "27 Nov: a 29.8x Dante kit's FASTQ, the whole genome to T2T with bwa mem (the truth for the candidate check): align 4 h 34 min, sort 42 min, markdup 7, index 0.5",
+      "paired": true,
+      "readLength": 150
+    },
+    "gigabases": 103.8,
+    "memoryGB": 24,
+    "seconds": 19449,
+    "source": "fastq",
+    "target": "T2T",
+    "threads": 18,
+    "totalCores": 18
+  },
+  {
+    "chip": "Apple M1 Pro",
+    "date": "2026-11-27T20:44:21Z",
+    "engine": "minibwa",
+    "facts": {
+      "builtOn": "T2T",
+      "coverage": 19.3,
+      "lab": "Dante",
+      "note": "27 Nov 2026, the whole genome of a 18.7x Dante kit's FASTQ to T2T with minibwa -K 100000000 on the M1 Pro (10 cores, 16 GB, Temp and Results on the 2TB Thunderbolt disk): align 3 h 55 min, sort, markdup, index 28 min. Same kit as the bwa mem truth measured on an M5 Pro (5 h 24 min).",
+      "paired": true,
+      "readLength": 150,
+      "sourceBytes": 57022000000
+    },
+    "gigabases": 103.8,
+    "memoryGB": 16,
+    "seconds": 15822,
+    "source": "fastq",
+    "target": "T2T",
+    "threads": 10,
+    "totalCores": 10
+  }
+]

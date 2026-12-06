@@ -1,0 +1,138 @@
+import AppKit
+import GenACGTKit
+import SwiftUI
+
+/// The command-line tools inside the app, in the same grouped form as the other Settings tabs: each program with its
+/// version, size, what GenACGT uses it for, and the release it was built from.
+struct ToolsSettings: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let catalog = model.tools
+        if catalog.programs.isEmpty {
+            Section {
+                ContentUnavailableView {
+                    Label("No Bundled Tools", systemImage: "shippingbox")
+                } description: {
+                    Text("Put the command-line tools in the BundledResources folder of the project, then build the app again.")
+                } actions: {
+                    Button("Check Again") { catalog.rescan() }
+                }
+            }
+        } else {
+            Section("Programs") {
+                ForEach(catalog.programs) { tool in
+                    ToolRow(tool: tool,
+                            version: catalog.versions[tool.id].map { versionText(tool, $0) },
+                            upstream: catalog.upstreams[tool.name])
+                }
+            }
+            Section {
+                ForEach(catalog.builtIn) { library in
+                    BuiltInRow(library: library)
+                }
+            } header: {
+                Text("Built In")
+            } footer: {
+                Text("Libraries inside the programs and GenACGT itself, not files of their own.")
+            }
+            Section {
+                LabeledContent {
+                    Button("Show in Finder", systemImage: "folder") {
+                        // The tools sit inside GenACGT.app, where Finder will not select an item: it opens the folder instead,
+                        // the programs' own (bin) when it is there.
+                        guard let folder = catalog.folder else { return }
+                        let bin = folder.appending(path: "bin", directoryHint: .isDirectory)
+                        NSWorkspace.shared.open(FileManager.default.fileExists(atPath: bin.path) ? bin : folder)
+                    }
+                    .disabled(catalog.folder == nil)
+                    .help("Show the tools folder in Finder")
+                } label: {
+                    Text(subtitle(catalog))
+                }
+            } footer: {
+                Text("Each program is built from the release page named beside it. GenACGT runs them itself; nothing installs them.")
+            }
+            .task { await catalog.probeVersions() }
+        }
+    }
+
+    /// "bwa 0.7.19-r1273": bwa reports "Version: 0.7.19-r1273", and every row names its program.
+    private func versionText(_ tool: BundledTool, _ reported: String) -> String {
+        let prefix = "Version: "
+        let number = reported.hasPrefix(prefix) ? String(reported.dropFirst(prefix.count)) : reported
+        return number.hasPrefix(tool.name) ? number : "\(tool.name) \(number)"
+    }
+
+    private func subtitle(_ catalog: ToolCatalogModel) -> String {
+        let libs = catalog.libraries.count + catalog.builtIn.count
+        let count = catalog.programs.count
+        return "\(count) \(count == 1 ? "tool" : "tools")" + (libs > 0 ? ", \(libs) \(libs == 1 ? "library" : "libraries")" : "")
+    }
+}
+
+/// One program: its name and whether it can run, what it is for underneath, and on the right its version, size, and
+/// the link to its release.
+private struct ToolRow: View {
+    let tool: BundledTool
+    let version: String?
+    let upstream: URL?
+
+    var body: some View {
+        LabeledContent {
+            HStack(spacing: Space.sm) {
+                Text(version ?? "…")
+                    .foregroundStyle(version == nil ? .secondary : .primary)
+                    .lineLimit(1)
+                    .help(version ?? "")
+                Text(tool.size.formatted(.byteCount(style: .file)))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                if let upstream {
+                    Link("GitHub", destination: upstream)
+                        .help("The release page this copy was built from: \(upstream.absoluteString)")
+                }
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                HStack(spacing: Space.xs) {
+                    Text(tool.name)
+                    Image(systemName: tool.isExecutable ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                        .foregroundStyle(tool.isExecutable ? .green : .red)
+                        .help(tool.isExecutable ? "Can run" : "Not marked as executable")
+                }
+                if let purpose = ToolPurpose.text(for: tool.name) {
+                    Text(purpose)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+}
+
+/// One library built into other files: its name, what it does and what carries it, and on the right its version and the
+/// link to its release (the files it is inside sat on the right too, and wrapped libdeflate's row).
+private struct BuiltInRow: View {
+    let library: BuiltInLibrary
+
+    var body: some View {
+        LabeledContent {
+            HStack(spacing: Space.sm) {
+                Text("\(library.name) \(library.version)")
+                    .lineLimit(1)
+                Link("GitHub", destination: library.upstream)
+                    .help("The release this copy was built from: \(library.upstream.absoluteString)")
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text(library.name)
+                Text("\(library.purpose) Inside \(library.inside).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}

@@ -1,0 +1,17 @@
+[
+  {
+    "bwaSeconds": 4.725,
+    "chip": "Apple M5 Pro",
+    "cores": 18,
+    "date": "2026-11-28T11:38:30Z",
+    "diskReadMBps": 9763.353,
+    "diskWriteMBps": 8055.251,
+    "effectiveCores": 15.6,
+    "megabases": 180,
+    "memoryGB": 24,
+    "minibwaSeconds": 2.577,
+    "sortSeconds": 0.245,
+    "threads": 18,
+    "version": 1
+  }
+]

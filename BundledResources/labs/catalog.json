@@ -1,0 +1,200 @@
+{
+  "version": 1,
+  "about": "What GenACGT knows about labs and enrichment panels. A lab is told by its kit-ID pattern; a panel by the words a lab's report uses. Add a line here to teach GenACGT another; docs/LABS.md is made from this file (scripts/build_labs_doc.py).",
+  "labs": [
+    {
+      "name": "Nebula",
+      "site": "https://nebula.org",
+      "kitID": "NG[0-9A-Z]{8}",
+      "tests": [
+        "WGS"
+      ]
+    },
+    {
+      "name": "Dante",
+      "site": "https://dantelabs.com",
+      "kitID": "DN\\d{6}|GFX\\d{7}|GFXC\\d{6}|TS[A-Z]{2}\\d{4}",
+      "tests": [
+        "WGS"
+      ],
+      "note": "Older kits DN + 6 digits; newer GFX + 7 digits, GFXC + 6, TS + 2 letters + 4 digits."
+    },
+    {
+      "name": "YSEQ",
+      "site": "https://yseq.net",
+      "kitID": "WGS\\d{4,7}",
+      "tests": [
+        "WGS",
+        "Y"
+      ],
+      "note": "WGS and the customer's number; MGI DNBSEQ."
+    },
+    {
+      "name": "tellmeGen",
+      "site": "https://tellmegen.com",
+      "kitID": "UL[A-Z]ED[A-Z]{0,3}\\d{4,6}",
+      "tests": [
+        "WGS"
+      ],
+      "note": "Valencia; MGI DNBSEQ-T7."
+    },
+    {
+      "name": "Sequencing",
+      "site": "https://sequencing.com",
+      "kitID": "(?=.*\\d)SQ[A-Z0-9]{6}",
+      "tests": [
+        "WGS"
+      ],
+      "note": "SQ and six letters or digits, at least one a digit."
+    },
+    {
+      "name": "MyHeritage",
+      "site": "https://myheritage.com",
+      "kitID": "GRC\\d{9}",
+      "tests": [
+        "WGS",
+        "chip"
+      ],
+      "note": "Low-pass WGS on Ultima; chip raw data before."
+    },
+    {
+      "name": "DNK-Nasledie",
+      "site": "https://dnknasledie.ru/archeologyDNA/",
+      "kitID": "X\\d{6}(-\\d+)?",
+      "tests": [
+        "capture",
+        "ancient"
+      ],
+      "note": "ДНК-Наследие, ancient DNA from bone and skull: hybridisation capture, not a genome. Order X000001, a second sample X000001-2. Two kits seen, so a guess."
+    },
+    {
+      "name": "Biocampus",
+      "tests": [
+        "WGS"
+      ],
+      "note": "Told by its padded sample number in the file names (000006543210 is kit 654321), not a pattern."
+    },
+    {
+      "name": "FTDNA",
+      "site": "https://familytreedna.com",
+      "tests": [
+        "chip",
+        "Y"
+      ],
+      "note": "Family Finder (chip, now sequencing), Big Y."
+    },
+    {
+      "name": "Genotek",
+      "site": "https://genotek.ru",
+      "tests": [
+        "chip"
+      ]
+    },
+    {
+      "name": "23andMe",
+      "site": "https://23andme.com",
+      "tests": [
+        "chip"
+      ]
+    },
+    {
+      "name": "AncestryDNA",
+      "site": "https://ancestry.com",
+      "tests": [
+        "chip"
+      ]
+    },
+    {
+      "name": "Wegen",
+      "tests": [
+        "WGS"
+      ]
+    }
+  ],
+  "panels": [
+    {
+      "name": "1240K",
+      "aliases": [
+        "1240k"
+      ],
+      "snps": "slightly fewer than 1.24 million",
+      "about": "The core set of the ancient-DNA field (Reich lab): most published enrichment data since 2015.",
+      "source": "Rohland et al. 2022, Genome Research 32:2068, https://genome.cshlp.org/content/32/11-12/2068",
+      "names_test": true
+    },
+    {
+      "name": "Prime Plus",
+      "aliases": [
+        "prime plus"
+      ],
+      "snps": "the 1240K set and 46,218 Y SNPs",
+      "about": "Daicel Arbor's reagent: the 1240K SNPs and a supplement of Y chromosome SNPs.",
+      "source": "Rohland et al. 2022",
+      "names_test": true
+    },
+    {
+      "name": "Twist Ancient DNA",
+      "aliases": [
+        "twist ancient"
+      ],
+      "snps": "the same core set plus supplementary content",
+      "about": "Twist's assay of the same core SNPs, with supplementary content.",
+      "source": "Rohland et al. 2022",
+      "names_test": true
+    },
+    {
+      "name": "Human Origins",
+      "aliases": [
+        "human origins"
+      ],
+      "snps": "about 600,000",
+      "about": "Reich lab's older array-based set; ancient enrichment kits often name it beside 1240K.",
+      "names_test": true
+    },
+    {
+      "name": "Y 46K",
+      "aliases": [
+        "y 46k",
+        "y-хромосома 46k"
+      ],
+      "snps": "46,218 Y SNPs",
+      "about": "The Y supplement of Arbor's Prime Plus: paternal lineage.",
+      "source": "Rohland et al. 2022",
+      "names_test": false
+    },
+    {
+      "name": "MitoTrio",
+      "aliases": [
+        "mitotrio"
+      ],
+      "snps": "whole mitochondrion",
+      "about": "Probes spread over human mitogenomes by rCRS, RSRS, and a Neanderthal sequence (Vindija), as the lab's report describes.",
+      "names_test": false
+    },
+    {
+      "name": "Ancestral 850K",
+      "aliases": [
+        "ancestral 850k"
+      ],
+      "snps": "about 850,000",
+      "about": "Sites found with archaic Homo as the outgroup, as the lab's report describes.",
+      "names_test": false
+    }
+  ],
+  "report": {
+    "capture": [
+      "mybaits",
+      "захват",
+      "capture",
+      "hybridisation",
+      "hybridization",
+      "гибридизац"
+    ],
+    "ancient": [
+      "древн",
+      "ancient",
+      "деаминирован",
+      "дезаминирован"
+    ]
+  }
+}

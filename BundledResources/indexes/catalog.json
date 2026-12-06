@@ -1,0 +1,74 @@
+{
+  "indexes": [
+    {
+      "fasta": "hs37d5.fa",
+      "fastaBytes": 3189750467,
+      "fastaMD5": "12a0bed94078e2d9e8c00da793bbc84e",
+      "engine": "minibwa",
+      "tool": "minibwa 0.7-r421",
+      "url": "https://zenodo.org/records/24241986/files/hs37d5.fa.minibwa.tar.xz",
+      "bytes": 4170402828,
+      "sha256": "f07e2c42b893ad0fb559846aad4672dc21ffe2e9d071cac73ce25c03a5480acd",
+      "files": {
+        ".mbw": 6274909128,
+        ".l2b": 785255560
+      }
+    },
+    {
+      "fasta": "GCA_000001405.15_GRCh38_no_alt_analysis_set.fna",
+      "fastaBytes": 3144230986,
+      "fastaMD5": "a6da8681616c05eb542f1d91606a7b2f",
+      "engine": "minibwa",
+      "tool": "minibwa 0.7-r421",
+      "url": "https://zenodo.org/records/24241986/files/GCA_000001405.15_GRCh38_no_alt_analysis_set.fna.minibwa.tar.xz",
+      "bytes": 4078941232,
+      "sha256": "a1b67af5f4d205dcbbe10e9701edcb549a7e96d070c516fed5d5edd6cafc63cc",
+      "files": {
+        ".mbw": 6199845192,
+        ".l2b": 775022025
+      }
+    },
+    {
+      "fasta": "chm13v2.0.fa",
+      "fastaBytes": 3156259703,
+      "fastaMD5": "42b830df45df08ab63068e9128156e56",
+      "engine": "minibwa",
+      "tool": "minibwa 0.7-r421",
+      "url": "https://zenodo.org/records/24241986/files/chm13v2.0.fa.minibwa.tar.xz",
+      "bytes": 3983927336,
+      "sha256": "c48245bcdc4d1180b23dcf5a0843a688c4cb1d45efa32727be25e41824fc15ea",
+      "files": {
+        ".mbw": 6234584256,
+        ".l2b": 935453934
+      }
+    },
+    {
+      "fasta": "chm13v2.0.fa",
+      "fastaBytes": 3156259703,
+      "fastaMD5": "42b830df45df08ab63068e9128156e56",
+      "engine": "bwaMem",
+      "tool": "bwa 0.7.17-r1188",
+      "url": "https://zenodo.org/records/24505592/files/chm13v2.0.fa.bwa.slim.tar.xz",
+      "bytes": 2355472612,
+      "sha256": "4244627bb20fca14224b51b711778719767c8d9aab1b840909fd910f8d15364b",
+      "files": {
+        ".bwt": 3117292156,
+        ".sa": 1558646088
+      }
+    },
+    {
+      "fasta": "GCA_000001405.15_GRCh38_no_alt_analysis_set.fna",
+      "fastaBytes": 3144230986,
+      "fastaMD5": "a6da8681616c05eb542f1d91606a7b2f",
+      "engine": "bwaMem",
+      "tool": "bwa 0.7.19-r1273",
+      "url": "https://zenodo.org/records/24505592/files/GCA_000001405.15_GRCh38_no_alt_analysis_set.fna.bwa.slim.tar.xz",
+      "bytes": 2339921144,
+      "sha256": "0eea89394d74584b65ceac22714c2dbf216871e211fe4507cc9a6fee37733910",
+      "files": {
+        ".bwt": 3099922624,
+        ".sa": 1549961320
+      }
+    }
+  ]
+}

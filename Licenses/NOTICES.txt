@@ -1,0 +1,193 @@
+GenACGT: licences and notices
+=============================
+
+GenACGT is free software under the GNU General Public License, version 3 (GenACGT-GPL-3.0.txt in this folder).
+Copyright (C) 2026 Oleg Kungurov. Source: https://github.com/Okungurov/GenACGT, the commit of this release.
+
+GenACGT stands on other people's work: the programs that read and align the genome, the trees that place a Y and a
+mitochondrion, the reference genomes, and the public databases. Each is listed here with its authors, where it lives,
+the paper to cite, and its licence; the full licence texts are in this folder. docs/CREDITS.md in the repository says
+the same with thanks. If anything is missing, it is a mistake: please open an issue.
+
+The programs run as separate processes (GenACGT starts them, it does not link them), so each keeps its own licence.
+Where a licence asks for the source of a program shipped as a binary (GPL), it is attached to each GitHub release of
+GenACGT (made by tools/release_sources.sh), with the build script that made the binary (scripts/bundle_binaries.sh).
+
+Names of labs, tests, and services (23andMe, AncestryDNA, MyHeritage, FTDNA, Nebula, Dante, YFull, and others) are
+their owners' trademarks. GenACGT reads their file formats and is not affiliated with, or endorsed by, any of them.
+
+
+Programs and libraries in GenACGT.app (Contents/Resources/BundledResources/bin)
+-------------------------------------------------------------------------------
+
+samtools 1.25
+    The samtools team, Genome Research Ltd. (begun by Heng Li). https://github.com/samtools/samtools
+    MIT/Expat. samtools-LICENSE.txt.
+bcftools 1.25
+    The samtools team, Genome Research Ltd. https://github.com/samtools/bcftools
+    MIT/Expat (built without GSL, so not GPL). bcftools-LICENSE.txt.
+    Cite: Danecek P, Bonfield JK, Liddle J, et al. Twelve years of SAMtools and BCFtools. GigaScience 10(2),
+    giab008 (2021). https://doi.org/10.1093/gigascience/giab008
+htslib 1.25 (built into samtools and bcftools)
+    Genome Research Ltd.; the cram/ parts Genome Research Ltd. and others. https://github.com/samtools/htslib
+    MIT/Expat and Modified 3-Clause BSD. htslib-LICENSE.txt.
+    Cite: Bonfield JK, Marshall J, Danecek P, et al. HTSlib: C library for reading/writing high-throughput
+    sequencing data. GigaScience 10(2), giab007 (2021). https://doi.org/10.1093/gigascience/giab007
+libdeflate 1.27 (built into htslib, so into samtools and bcftools, and into GenACGT itself)
+    Eric Biggers; Google LLC. https://github.com/ebiggers/libdeflate
+    MIT. libdeflate-MIT.txt.
+    htslib compresses and inflates every BAM, CRAM, and VCF block through it, and so does GenACGT where it reads BGZF
+    or packs what its database keeps (faster than zlib, the same data).
+bwa 0.7.19 (bwa mem)
+    Heng Li and others. https://github.com/lh3/bwa
+    GPL-3.0. bwa-COPYING-GPL-3.0.txt.
+    Cite: Li H, Durbin R. Fast and accurate short read alignment with Burrows-Wheeler transform. Bioinformatics
+    25(14):1754-1760 (2009). https://doi.org/10.1093/bioinformatics/btp324
+    Li H. Aligning sequence reads, clone sequences and assembly contigs with BWA-MEM. arXiv:1303.3997 (2013).
+    https://arxiv.org/abs/1303.3997
+minibwa 0.7-r429 (commit 18bd00aaa868529c9dc5357a59d767d17d5da44a)
+    Heng Li and Nils Homer; Copyright Dana-Farber Cancer Institute. https://github.com/lh3/minibwa
+    MIT. minibwa-LICENSE.txt.
+    Cite: Li H, Homer N. Fast genomic read alignment with minibwa. arXiv:2606.15357 (2026).
+    https://arxiv.org/abs/2606.15357
+    It carries, as its own source includes them:
+      bwtgen      Wong Chi Kwong, 2004                          GPL-2.0-or-later      GPL-2.0.txt
+      QSufSort    N. Jesper Larsson, 1999 (the algorithm with   its own notice (HPND) QSufSort-NOTICE.txt
+                  Kunihiko Sadakane; changed by Wong Chi Kwong, 2004)
+      libsais     Ilya Grebnov, https://github.com/IlyaGrebnov/libsais          Apache-2.0  Apache-2.0.txt
+      mimalloc    Microsoft Corporation, Daan Leijen, https://github.com/microsoft/mimalloc  MIT  mimalloc-LICENSE.txt
+    minibwa is built with bwtgen (its default, for `index -l`), so the binary as a whole is distributed under the
+    GPL, version 3 (bwtgen allows any later version; Apache-2.0 fits GPL-3).
+
+The tools load only libraries macOS itself provides (zlib, bzip2, liblzma, ncurses), so no library is carried
+(libdeflate is linked into them, not loaded).
+htslib is built without libcurl: the tools reach no network.
+
+
+Data in GenACGT.app (Contents/Resources/BundledResources)
+---------------------------------------------------------
+
+yleaf 2.2 marker lists and prediction tables, WGS Extract's edition (haplogroups/yleaf)
+    Arwin Ralf, Diego Montiel González, Kaiyin Zhong, Manfred Kayser (Erasmus MC, Rotterdam), on ISOGG's Y-DNA
+    tree (https://isogg.org/tree/); as WGS Extract ships them (Randy Harr). https://github.com/genid/Yleaf
+    GPL-3.0. haplogroups/yleaf/LICENSE.txt.
+    Cite: Ralf A, Montiel González D, Zhong K, Kayser M. Yleaf: software for human Y-chromosomal haplogroup
+    inference from next-generation sequencing data. Mol Biol Evol 35(5):1291-1294 (2018).
+    https://doi.org/10.1093/molbev/msy032
+23andMe v5 SNP template (manifests/23andMe_v5_GRCh37.tsv.gz)
+    From WGS Extract (Randy Harr; begun by City Farmer), https://wgsextract.github.io. GPL-3.0. Changed: only rsID,
+    chromosome, and position are kept (scripts/build_manifest.sh); no genotype is in it.
+YFull YTree (haplogroups/yfull/current_tree.json) and MTree (haplogroups/current_mtree.json)
+    YFull, https://www.yfull.com; https://github.com/YFullTeam/YTree and https://github.com/YFullTeam/MTree.
+    CC BY 4.0, https://creativecommons.org/licenses/by/4.0/. Shipped as YFull publishes them; newer ones are
+    downloaded by the app. The trees are drawn from the work of YFull's team and the thousands of people whose
+    sequenced Y chromosomes and mitochondria placed each branch.
+    Cite: Adamov D, et al. Defining a new rate constant for Y-chromosome SNPs based on full sequencing data. The
+    Russian Journal of Genetic Genealogy 7(1) (2015).
+Y SNP positions (haplogroups/yfull/markers_hg38.tsv)
+    YBrowse by YSEQ (Thomas Krahn), https://ybrowse.org, https://www.yseq.net. CC BY 4.0, as Thomas Krahn confirmed
+    on 23 November 2026; he allows a current copy in the app, updated at most once a day. Changed: joined with
+    YFull's YTree by SNP name (each branch's SNPs with their hg38 position and alleles).
+liftOver chains: hg19 to hg38 (liftover/hg19ToHg38.over.chain.gz), hg38 to hg19 (haplogroups/yfull)
+    UCSC Genome Browser, University of California, Santa Cruz,
+    https://hgdownload.soe.ucsc.edu/goldenPath/hg19/liftOver/ and .../hg38/liftOver/. Free for any use.
+    Cite: Hinrichs AS, Karolchik D, Baertsch R, et al. The UCSC Genome Browser Database: update 2006. Nucleic
+    Acids Res 34:D590-D598 (2006). https://doi.org/10.1093/nar/gkj144
+GRCh38 to T2T-CHM13 v2.0 chain (haplogroups/grch38-chm13v2.chain.gz)
+    Telomere-to-Telomere Consortium, https://github.com/marbl/CHM13. Released to the public domain (CC0); the
+    consortium asks to be acknowledged and cited. Shipped gzipped, as WGS Extract ships it.
+    Cite: Nurk S, Koren S, Rhie A, et al. The complete sequence of a human genome. Science 376(6588):44-53 (2022).
+    https://doi.org/10.1126/science.abj6987
+PhyloTree 17, rCRS-oriented (haplogroups/phylotree17)
+    Mannis van Oven, PhyloTree Build 17 (https://www.phylotree.org), as rCRS-oriented by haplogrep's team
+    (Institute of Genetic Epidemiology, Medical University of Innsbruck, https://github.com/genepi/phylotree-rcrs-17),
+    with haplogrep's weights. MIT License, Copyright (c) 2022 Institute of Genetic Epidemiology; PhyloTree-MIT.txt.
+    Cite: van Oven M. PhyloTree Build 17: Growing the human mitochondrial DNA tree. Forensic Sci Int Genet Suppl
+    Ser 5:e392-e394 (2015). https://doi.org/10.1016/j.fsigss.2015.09.155
+    van Oven M, Kayser M. Updated comprehensive phylogenetic tree of global human mitochondrial DNA variation. Hum
+    Mutat 30(2):E386-E394 (2009). https://doi.org/10.1002/humu.20921
+rCRS, the mitochondrion's reference (haplogroups/rCRS.fa)
+    NCBI NC_012920.1, https://www.ncbi.nlm.nih.gov/nuccore/NC_012920.1. Public domain.
+    Cite: Andrews RM, Kubacka I, Chinnery PF, et al. Reanalysis and revision of the Cambridge reference sequence
+    for human mitochondrial DNA. Nat Genet 23(2):147 (1999). https://doi.org/10.1038/13779
+Reference genomes' sequence indexes (references/fai: the names and lengths of each genome's contigs)
+    Of the genomes listed under "Downloaded" below (GRC, 1000 Genomes, UCSC, NCBI, the GDC, T2T): public.
+Labs and capture panels (labs/catalog.json), build times (speedbook), known references (references/known.json)
+    GenACGT's own, GPL-3.0 with the app. The capture panels are named as their authors published them (Rohland N,
+    Mallick S, Mah M, et al. Three assays for in-solution enrichment of ancient human DNA at more than a million
+    SNPs. Genome Res 32(11):2068-2078 (2022), https://doi.org/10.1101/gr.276728.122).
+
+
+Fonts in GenACGT.app
+--------------------
+
+Jost Light (BundledResources/fonts/Jost-Light.otf)
+    Owen Earl, indestructible type* (The Jost Project Authors), https://indestructibletype.com/Jost.html,
+    https://github.com/indestructible-type/Jost, a geometric sans in the spirit of Futura. SIL Open Font License
+    1.1, Jost-OFL.txt. Shipped unchanged (commit 35f141c); GenACGT writes its name with it (the About panel, the
+    health report PDF's title, the README's heading).
+
+
+Downloaded by the app when the person asks (not shipped; each keeps its licence)
+--------------------------------------------------------------------------------
+
+YFull YTree and MTree (newer releases)
+    YFull, https://github.com/YFullTeam. CC BY 4.0.
+YBrowse Y SNP positions (snps_hg38.vcf.gz)
+    YSEQ (Thomas Krahn), https://ybrowse.org. CC BY 4.0, as Thomas Krahn confirmed (23 November 2026).
+liftOver chain hg38 to hg19
+    UCSC Genome Browser, https://hgdownload.soe.ucsc.edu/goldenPath/hg38/liftOver/. Free for any use.
+Reference genomes (from GenACGT's Zenodo mirror, https://zenodo.org/records/24505592, or their sources)
+    GRCh37 and GRCh38: Genome Reference Consortium, https://www.ncbi.nlm.nih.gov/grc. Public.
+      Schneider VA, et al. Evaluation of GRCh38 and de novo haploid genome assemblies demonstrates the enduring
+      quality of the reference assembly. Genome Res 27(5):849-864 (2017). https://doi.org/10.1101/gr.213611.116
+    hs37d5 and hs38DH: 1000 Genomes Project, https://www.internationalgenome.org. Public.
+      The 1000 Genomes Project Consortium. A global reference for human genetic variation. Nature 526:68-74
+      (2015). https://doi.org/10.1038/nature15393
+    GRCh38 no-ALT analysis set: NCBI, https://ftp.ncbi.nlm.nih.gov/genomes/all/GCA/000/001/405/. Public.
+    hg19 and hg38: UCSC Genome Browser, https://hgdownload.soe.ucsc.edu. Free for any use.
+      Kent WJ, et al. The human genome browser at UCSC. Genome Res 12(6):996-1006 (2002).
+      https://doi.org/10.1101/gr.229102
+    GRCh38.d1.vd1: NCI Genomic Data Commons, https://gdc.cancer.gov/about-data/gdc-data-processing/gdc-reference-files.
+      Public.
+    T2T-CHM13 v2.0 and its Y-masked copies: Telomere-to-Telomere Consortium, https://github.com/marbl/CHM13. CC0.
+      Nurk S, et al., Science 2022 (above); Rhie A, Nurk S, Cechova M, et al. The complete sequence of a human Y
+      chromosome. Nature 621:344-354 (2023). https://doi.org/10.1038/s41586-023-06457-y
+    The mirror holds them unchanged, each under its own terms; Zenodo is run by CERN.
+ClinVar
+    NCBI, https://www.ncbi.nlm.nih.gov/clinvar/. Public domain.
+    Cite: Landrum MJ, Lee JM, Benson M, et al. ClinVar: improving access to variant interpretations and supporting
+    evidence. Nucleic Acids Res 46(D1):D1062-D1067 (2018). https://doi.org/10.1093/nar/gkx1153
+PharmCAT 3.4
+    PharmGKB and ClinPGx (Stanford University) with CPIC, https://pharmcat.org,
+    https://github.com/PharmGKB/PharmCAT. MPL-2.0.
+    Cite: Sangkuhl K, Whirl-Carrillo M, Whaley RM, et al. Pharmacogenomics Clinical Annotation Tool (PharmCAT).
+    Clin Pharmacol Ther 107(1):203-210 (2020). https://doi.org/10.1002/cpt.1568
+  its guideline data
+    CPIC, https://cpicpgx.org: CC0 1.0. ClinPGx/PharmGKB, https://www.clinpgx.org: CC BY-SA 4.0. DPWG (the Dutch
+    Pharmacogenetics Working Group of the KNMP), through ClinPGx.
+    Cite: Relling MV, Klein TE. CPIC: Clinical Pharmacogenetics Implementation Consortium of the Pharmacogenomics
+    Research Network. Clin Pharmacol Ther 89(3):464-467 (2011). https://doi.org/10.1038/clpt.2010.279
+    Whirl-Carrillo M, Huddart R, Gong L, et al. An evidence-based framework for evaluating pharmacogenomics
+    knowledge for personalized medicine. Clin Pharmacol Ther 110(3):563-572 (2021). https://doi.org/10.1002/cpt.2350
+Cyrius 1.1.1 (pip, into GenACGT's own Python)
+    Xiao Chen and colleagues, Illumina, https://github.com/Illumina/Cyrius. GPL-3.0.
+    Cite: Chen X, Shen F, Gonzaludo N, et al. Cyrius: accurate CYP2D6 genotyping using whole-genome sequencing
+    data. Pharmacogenomics J 21:251-261 (2021). https://doi.org/10.1038/s41397-020-00205-5
+  and what pip installs with it (pysam, numpy, scipy, statsmodels and their dependencies, from https://pypi.org):
+    each under its own licence.
+AlphaMissense predictions
+    Google DeepMind, https://zenodo.org/records/10813168. CC BY 4.0 (since 13 March 2024).
+    Cite: Cheng J, Novati G, Pan J, et al. Accurate proteome-wide missense variant effect prediction with
+    AlphaMissense. Science 381(6664):eadg7492 (2023). https://doi.org/10.1126/science.adg7492
+Disease inheritance by gene (en_product6 and en_product9)
+    Orphanet (INSERM), https://www.orpha.net, data from https://www.orphadata.com. CC BY 4.0; with ClinVar, made
+    into a table on the Mac.
+Gene names of human proteins
+    UniProt Consortium, https://www.uniprot.org. CC BY 4.0; with AlphaMissense, made into a table on the Mac.
+    Cite: The UniProt Consortium. UniProt: the Universal Protein Knowledgebase in 2023. Nucleic Acids Res
+    51(D1):D523-D531 (2023). https://doi.org/10.1093/nar/gkac1052
+Java (for PharmCAT)
+    Eclipse Temurin JRE 21, Eclipse Adoptium, https://adoptium.net. GPL-2.0 with the Classpath Exception.
+
+GenACGT names each of these where its results show (the haplogroup links, Settings, the health report and its PDF).

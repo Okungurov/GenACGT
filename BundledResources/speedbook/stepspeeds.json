@@ -1,0 +1,684 @@
+[
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-11-18T18:00:00Z",
+  "mode": "turbo",
+  "rate": 1.5146,
+  "title": "Group pairs and write FASTQ in parts side by side"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-11-18T18:00:00Z",
+  "mode": "turbo",
+  "rate": 0.2282,
+  "title": "Join the parts into R1 and R2"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-11-18T18:00:00Z",
+  "mode": "standard",
+  "rate": 1.825,
+  "title": "Group pairs and write FASTQ in parts side by side"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-11-18T18:00:00Z",
+  "mode": "standard",
+  "rate": 0.955,
+  "title": "Join the parts into R1 and R2"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-18T18:00:00Z",
+  "mode": "turbo",
+  "rate": 0.776,
+  "title": "Group pairs and write FASTQ in parts side by side"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-18T18:00:00Z",
+  "mode": "turbo",
+  "rate": 0.166,
+  "title": "Join the parts into R1 and R2"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T01:33:34Z",
+  "rate": 4.736322963551543,
+  "title": "Call genotypes at the panel's positions"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T01:39:58Z",
+  "rate": 4.857224230311217,
+  "title": "Call genotypes at the panel's positions"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T01:48:45Z",
+  "rate": 4.851073098840276,
+  "title": "Call genotypes at the panel's positions"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T14:21:18Z",
+  "rate": 1.8927699559343716,
+  "title": "Align \u2026 to T2T with minibwa (lane 1 of 1)"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T14:21:18Z",
+  "rate": 2.8362890568740133,
+  "title": "Pick the pairs on Y, MT, and X's X-transposed region"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T14:21:18Z",
+  "rate": 0.5429577299473127,
+  "title": "Write the pairs as FASTQ (R1 + R2)"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T16:11:36Z",
+  "rate": 0.6253171026706695,
+  "title": "Call CYP2D6 with Cyrius"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T16:13:49Z",
+  "rate": 1.461388897895813,
+  "title": "Read the genome\u2019s coding variants"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T16:13:49Z",
+  "rate": 1.1110105007886886,
+  "title": "Look each variant up in AlphaMissense"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T16:29:05Z",
+  "rate": 0.025290658454218046,
+  "title": "Convert to CRAM with the reference embedded"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T16:29:05Z",
+  "rate": 0.019920536132153173,
+  "title": "Index the CRAM (.crai)"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T16:29:05Z",
+  "rate": 0.04552091131540279,
+  "title": "Count the BAM's reads"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T16:29:05Z",
+  "rate": 0.030658415367216803,
+  "title": "Count the CRAM's reads"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T16:54:02Z",
+  "rate": 1.4871288944477756,
+  "title": "Call genotypes at the panel's positions"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T16:54:02Z",
+  "rate": 0.7566198521922642,
+  "title": "Call every base of the genome (gVCF)"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T16:54:02Z",
+  "rate": 0.9724879754839785,
+  "title": "Take the whole genome's variants out of the gVCF"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T17:11:30Z",
+  "rate": 38.698460936546326,
+  "title": "Measure chromosome depth (idxstats)"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T17:11:30Z",
+  "rate": 5.563934280196852,
+  "title": "Call genotypes at the panel's positions"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T22:47:08Z",
+  "rate": 1.496009794317454,
+  "title": "Unpack the reads of \u2026 in 4 parts side by side"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T22:47:08Z",
+  "rate": 11.534974486326693,
+  "title": "Align part 1 of 4 of the unpacked reads with minibwa (unsorted BAM)"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T22:47:08Z",
+  "rate": 0.336579449748075,
+  "title": "Sort by position"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T22:47:08Z",
+  "rate": 11.528830449000948,
+  "title": "Align part 2 of 4 of the unpacked reads with minibwa (unsorted BAM)"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T22:47:08Z",
+  "rate": 0.3309137868067331,
+  "title": "Sort by position"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T22:47:08Z",
+  "rate": 7.674524929403264,
+  "title": "Align part 3 of 4 of the unpacked reads with minibwa (unsorted BAM)"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T22:47:08Z",
+  "rate": 0.2136096195107771,
+  "title": "Sort by position"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T22:47:08Z",
+  "rate": 7.644490415368119,
+  "title": "Align part 4 of 4 of the unpacked reads with minibwa (unsorted BAM)"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T22:47:08Z",
+  "rate": 0.21452710396684319,
+  "title": "Sort by position"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T22:47:08Z",
+  "rate": 0.4787739812176395,
+  "title": "Merge lanes and mark duplicates"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T22:47:08Z",
+  "rate": 0.17765301539753875,
+  "title": "Index"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-17T22:47:08Z",
+  "rate": 0.17152296237002815,
+  "title": "Count reads (flagstat)"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-18T11:47:27Z",
+  "rate": 1.3404928059760925,
+  "title": "Unpack part 1 of 4 of the reads of \u2026"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-18T11:47:27Z",
+  "rate": 28.560119087809014,
+  "title": "Align part 1 of 4 of the unpacked reads with minibwa, unpacking the other parts beside it"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-18T11:47:27Z",
+  "rate": 12.404738296875683,
+  "title": "Align part 2 of 4 of the unpacked reads with minibwa, sorting part 1 beside it"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-18T11:47:27Z",
+  "rate": 8.535970135146295,
+  "title": "Align part 3 of 4 of the unpacked reads with minibwa, sorting part 2 beside it"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-18T11:47:27Z",
+  "rate": 8.097439229006492,
+  "title": "Align part 4 of 4 of the unpacked reads with minibwa, sorting part 3 beside it"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-18T11:47:27Z",
+  "rate": 0.23069864850873553,
+  "title": "Sort by position"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-18T11:47:27Z",
+  "rate": 0.47743389404648395,
+  "title": "Merge lanes and mark duplicates"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-18T11:47:27Z",
+  "rate": 0.16974367591581385,
+  "title": "Index"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-18T11:47:27Z",
+  "rate": 0.17146653886905852,
+  "title": "Count reads (flagstat)"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-18T12:40:12Z",
+  "rate": 1.4733315007108236,
+  "title": "Unpack the reads of \u2026 in 4 parts side by side"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-18T12:40:12Z",
+  "rate": 11.515232314915028,
+  "title": "Align part 1 of 4 of the unpacked reads with minibwa"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-18T12:40:12Z",
+  "rate": 12.37833804657642,
+  "title": "Align part 2 of 4 of the unpacked reads with minibwa, sorting part 1 beside it"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-18T12:40:12Z",
+  "rate": 8.509665075073002,
+  "title": "Align part 3 of 4 of the unpacked reads with minibwa, sorting part 2 beside it"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-18T12:40:12Z",
+  "rate": 8.095724227361455,
+  "title": "Align part 4 of 4 of the unpacked reads with minibwa, sorting part 3 beside it"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-18T12:40:12Z",
+  "rate": 0.2151538826146546,
+  "title": "Sort by position"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-18T12:40:12Z",
+  "rate": 0.4791215990946035,
+  "title": "Merge lanes and mark duplicates"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-18T12:40:12Z",
+  "rate": 0.17688753854496217,
+  "title": "Index"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-18T12:40:12Z",
+  "rate": 0.1782911802911805,
+  "title": "Count reads (flagstat)"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-18T18:06:12Z",
+  "rate": 0.7764411121944989,
+  "title": "Group pairs and write FASTQ in 6 parts side by side"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "date": "2026-11-18T18:06:12Z",
+  "rate": 0.16598508150591496,
+  "title": "Join the parts into R1 and R2"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-18T18:35:49Z",
+  "rate": 0.7864619522298342,
+  "title": "Group pairs and write FASTQ in parts side by side"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-18T18:35:49Z",
+  "rate": 0.1668898595377162,
+  "title": "Join the parts into R1 and R2"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-19T09:36:11Z",
+  "mode": "turbo",
+  "rate": 1.8939588389382633,
+  "title": "Unpack the reads of \u2026 in 6 parts side by side"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-19T09:36:11Z",
+  "mode": "turbo",
+  "rate": 3.3513404019594764,
+  "title": "Align part 1 of 6 of the unpacked reads with minibwa"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-19T09:36:11Z",
+  "mode": "turbo",
+  "rate": 7.650477263129913,
+  "title": "Align part 2 of 6 of the unpacked reads with minibwa, sorting part 1 beside it"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-19T09:36:11Z",
+  "mode": "turbo",
+  "rate": 2.386183055277694,
+  "title": "Align part 3 of 6 of the unpacked reads with minibwa, sorting part 2 beside it"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-19T09:36:11Z",
+  "mode": "turbo",
+  "rate": 1.9876784935399272,
+  "title": "Align part 4 of 6 of the unpacked reads with minibwa, sorting part 3 beside it"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-19T09:36:11Z",
+  "mode": "turbo",
+  "rate": 2.9054349906468566,
+  "title": "Align part 5 of 6 of the unpacked reads with minibwa, sorting part 4 beside it"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-19T09:36:11Z",
+  "mode": "turbo",
+  "rate": 3.6692382520839604,
+  "title": "Align part 6 of 6 of the unpacked reads with minibwa, sorting part 5 beside it"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-19T09:36:11Z",
+  "mode": "turbo",
+  "rate": 0.09940611290312305,
+  "title": "Sort by position"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-19T09:36:11Z",
+  "mode": "turbo",
+  "rate": 0.17244724934615416,
+  "title": "Merge lanes and mark duplicates"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-19T09:36:11Z",
+  "mode": "turbo",
+  "rate": 0.06319515209197754,
+  "title": "Index"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-19T09:36:11Z",
+  "mode": "turbo",
+  "rate": 0.06374625303455961,
+  "title": "Count reads (flagstat)"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-19T10:26:43Z",
+  "mode": "turbo",
+  "rate": 0.42152148123204697,
+  "title": "Group pairs and write FASTQ in parts side by side"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-19T10:26:43Z",
+  "mode": "turbo",
+  "rate": 0.16081161782466394,
+  "title": "Join the parts into R1 and R2"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-19T12:01:22Z",
+  "mode": "turbo",
+  "rate": 0.6037803497783499,
+  "title": "Group pairs and write FASTQ in parts side by side"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-19T12:01:22Z",
+  "mode": "turbo",
+  "rate": 0.21023701136474401,
+  "title": "Join the parts into R1 and R2"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-19T16:54:48Z",
+  "mode": "turbo",
+  "rate": 0.4195578590120212,
+  "title": "Group pairs and write FASTQ in parts side by side"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-19T16:54:48Z",
+  "mode": "turbo",
+  "rate": 0.15604858393566298,
+  "title": "Join the parts into R1 and R2"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-21T14:44:47Z",
+  "mode": "turbo",
+  "rate": 1.9923265117316638,
+  "title": "Align \u2026 with minibwa\u2026 (unsorted BAM)"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-21T14:44:47Z",
+  "mode": "turbo",
+  "rate": 0.08613872952596821,
+  "title": "Sort by position"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-21T14:44:47Z",
+  "mode": "turbo",
+  "rate": 0.10807050604776346,
+  "title": "Mark duplicates"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-21T15:18:49Z",
+  "mode": "turbo",
+  "rate": 4.782744648562492,
+  "title": "Call genotypes at the panel's positions"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-21T15:33:37Z",
+  "mode": "turbo",
+  "rate": 3.5547540045270503,
+  "title": "Align \u2026 with bwa mem\u2026 (unsorted BAM)"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-21T15:33:37Z",
+  "mode": "turbo",
+  "rate": 0.0978619200136218,
+  "title": "Sort by position"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-21T15:33:37Z",
+  "mode": "turbo",
+  "rate": 0.13674562081306457,
+  "title": "Mark duplicates"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-21T15:44:33Z",
+  "mode": "turbo",
+  "rate": 5.014159443304237,
+  "title": "Align \u2026 with minibwa\u2026 (unsorted BAM)"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-21T15:44:33Z",
+  "mode": "turbo",
+  "rate": 0.11999277708317466,
+  "title": "Sort by position"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-21T15:44:33Z",
+  "mode": "turbo",
+  "rate": 0.18486599520780697,
+  "title": "Mark duplicates"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-21T15:45:34Z",
+  "mode": "turbo",
+  "rate": 13.87242559196893,
+  "title": "Call genotypes at the panel's positions"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-21T15:52:56Z",
+  "mode": "turbo",
+  "rate": 7.088573173111674,
+  "title": "Align \u2026 with bwa mem\u2026 (unsorted BAM)"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-21T15:52:56Z",
+  "mode": "turbo",
+  "rate": 0.13917869502287689,
+  "title": "Sort by position"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-11-21T15:52:56Z",
+  "mode": "turbo",
+  "rate": 0.2031333770922739,
+  "title": "Mark duplicates"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-11-27T10:50:20Z",
+  "mode": "standard",
+  "rate": 2.12768639922142,
+  "title": "Call CYP2D6 with Cyrius"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-11-27T10:55:40Z",
+  "mode": "standard",
+  "rate": 2.1750830988089245,
+  "title": "Find the coding bases AlphaMissense covers (once)"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-11-27T10:55:40Z",
+  "mode": "standard",
+  "rate": 1.1794404665629068,
+  "title": "Read the genome\u2019s coding variants"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-11-27T10:55:40Z",
+  "mode": "standard",
+  "rate": 1.912296324968338,
+  "title": "Look each variant up in AlphaMissense"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-11-27T11:16:12Z",
+  "mode": "standard",
+  "rate": 0.9406350970268249,
+  "title": "Call CYP2D6 with Cyrius"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-11-27T11:19:22Z",
+  "mode": "standard",
+  "rate": 1.9332162871956826,
+  "title": "Look each variant up in AlphaMissense"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-11-27T20:48:56Z",
+  "mode": "standard",
+  "rate": 6.5564,
+  "title": "List the pairs on Y, MT, or the X-transposed region (from \u2026)"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-11-27T21:30:55Z",
+  "mode": "standard",
+  "rate": 5.2705,
+  "title": "Align the Y and MT reads to T2T with bwa mem"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-11-27T21:31:54Z",
+  "mode": "standard",
+  "rate": 1.3248,
+  "title": "Cut chrY and chrM"
+ }
+]

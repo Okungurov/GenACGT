@@ -1,0 +1,21 @@
+{
+  "fill" : "none",
+  "groups" : [
+    {
+      "layers" : [
+        { "glass" : true, "image-name" : "letters.svg", "name" : "letters" }
+      ],
+      "shadow" : { "kind" : "neutral", "opacity" : 0.5 },
+      "translucency" : { "enabled" : false, "value" : 0.5 }
+    },
+    {
+      "layers" : [
+        { "glass" : false, "image-name" : "circles.svg", "name" : "circles" },
+        { "glass" : false, "image-name" : "bonds.svg", "name" : "bonds" }
+      ],
+      "shadow" : { "kind" : "neutral", "opacity" : 0.3 },
+      "translucency" : { "enabled" : false, "value" : 0.5 }
+    }
+  ],
+  "supported-platforms" : { "squares" : [ "macOS" ] }
+}
