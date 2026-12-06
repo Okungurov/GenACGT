@@ -32,3 +32,12 @@ jobs:
       # while all tests pass on a Mac; run in order, the last test started before the crash names the one to look at.
       - name: Unit tests
         run: tools/test.sh --no-parallel
+      # When the test process dies, macOS writes its crash report: the stack names the test and the line.
+      - name: Crash reports
+        if: failure()
+        run: |
+          for f in ~/Library/Logs/DiagnosticReports/*.ips /Library/Logs/DiagnosticReports/*.ips; do
+            [ -f "$f" ] || continue
+            echo "=== $f"
+            head -c 60000 "$f"
+          done
