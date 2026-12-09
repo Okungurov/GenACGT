@@ -77,12 +77,13 @@ public struct AppRelease: Decodable, Equatable, Sendable {
     }
 }
 
-/// Whether a newer GenACGT is out, and how this copy is updated. GenACGT never downloads or installs itself: it asks
-/// GitHub for the newest release (one request: nothing about the Mac or the kits goes with it) and says how to update,
-/// with Homebrew when it was installed so (`brew upgrade genacgt`, or `--cask` for the cask), else from the release's page.
+/// Whether a newer GenACGT is out, and how this copy is updated. It asks GitHub for the newest release (one request:
+/// nothing about the Mac or the kits goes with it); a copy Homebrew installed is updated through Homebrew
+/// (`HomebrewInstall`: `brew upgrade genacgt`, or `--cask` for the cask), else the release's page has it.
 public enum AppUpdate {
-    /// The formula's and the cask's name in GenACGT's tap. The formula is the way in (3 December 2026): what a formula
-    /// installs carries no quarantine mark, so an app signed ad hoc opens at once; the cask's needs Open Anyway.
+    /// The formula's and the cask's name in GenACGT's tap. The cask is the way in (9 December 2026): one command puts
+    /// GenACGT in Applications, and its postflight takes off the quarantine mark so an app signed ad hoc opens at once;
+    /// the formula (3 December 2026) stays for those who installed it.
     public static let brewName = "genacgt"
     /// The formula's command, the one the README gives.
     public static let formulaCommand = "brew upgrade \(brewName)"
@@ -139,5 +140,58 @@ public enum AppUpdate {
     public static func isDue(lastCheck: Date?, now: Date = Date(), beta: Bool = false) -> Bool {
         guard let lastCheck else { return true }
         return now.timeIntervalSince(lastCheck) >= (beta ? betaInterval : interval) || lastCheck > now
+    }
+}
+
+/// A copy Homebrew installed, and how GenACGT updates it itself (9 December 2026, the person's wish: an update with no
+/// Terminal, and the app in Applications with no second command). The formula's app lies in Homebrew's Cellar, where
+/// Launchpad and Spotlight don't look: GenACGT links itself into /Applications through Homebrew's opt link, which
+/// follows every upgrade. An update is `brew upgrade` run by GenACGT, so Homebrew always knows the version it has.
+public struct HomebrewInstall: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable { case formula, cask }
+    public let kind: Kind
+    /// Homebrew's prefix: /opt/homebrew on Apple silicon.
+    public let prefix: URL
+
+    public var brew: URL { prefix.appending(path: "bin/brew") }
+    /// The formula's app through opt/genacgt, the link Homebrew moves to each new version; the cask's stays where it is.
+    public var optApp: URL? { kind == .formula ? prefix.appending(path: "opt/\(AppUpdate.brewName)/GenACGT.app") : nil }
+    public var upgradeArguments: [String] {
+        kind == .formula ? ["upgrade", AppUpdate.brewName] : ["upgrade", "--cask", AppUpdate.brewName]
+    }
+    /// brew's own cleanup would delete the version still running (its Cellar folder) the moment the new one is in:
+    /// it goes at Homebrew's next cleanup instead, after GenACGT has restarted.
+    public static let environment = ["HOMEBREW_NO_INSTALL_CLEANUP": "1", "HOMEBREW_NO_ENV_HINTS": "1", "HOMEBREW_NO_COLOR": "1"]
+
+    public init(kind: Kind, prefix: URL) { self.kind = kind; self.prefix = prefix }
+
+    /// nil when Homebrew did not install this copy, or its brew is not there to run.
+    public static func detect(bundle: URL = Bundle.main.bundleURL,
+                              prefixes: [URL] = [URL(fileURLWithPath: "/opt/homebrew"), URL(fileURLWithPath: "/usr/local")],
+                              fileManager: FileManager = .default) -> HomebrewInstall? {
+        let path = bundle.resolvingSymlinksInPath().path
+        if let range = path.range(of: "/Cellar/\(AppUpdate.brewName)/") {
+            let install = HomebrewInstall(kind: .formula, prefix: URL(fileURLWithPath: String(path[..<range.lowerBound])))
+            return fileManager.isExecutableFile(atPath: install.brew.path) ? install : nil
+        }
+        for prefix in prefixes where fileManager.fileExists(atPath: prefix.appending(path: "Caskroom/\(AppUpdate.brewName)").path) {
+            let install = HomebrewInstall(kind: .cask, prefix: prefix)
+            if fileManager.isExecutableFile(atPath: install.brew.path) { return install }
+        }
+        return nil
+    }
+
+    public enum LinkStep: Equatable, Sendable { case none, create, replace }
+
+    /// What to do at `link` (/Applications/GenACGT.app) so it opens `target`: make it when nothing is there, put it
+    /// right when it is a link to nothing or to another Homebrew copy; never touch an app or a link of the person's own.
+    public static func linkStep(at link: URL, target: URL, fileManager: FileManager = .default) -> LinkStep {
+        guard let destination = try? fileManager.destinationOfSymbolicLink(atPath: link.path) else {
+            return (try? fileManager.attributesOfItem(atPath: link.path)) == nil ? .create : .none
+        }
+        if destination == target.path { return .none }
+        let dangling = !fileManager.fileExists(atPath: link.path)
+        let homebrews = destination.contains("/Cellar/\(AppUpdate.brewName)/") || destination.contains("/opt/\(AppUpdate.brewName)/")
+        return dangling || homebrews ? .replace : .none
     }
 }

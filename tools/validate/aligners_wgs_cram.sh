@@ -11,7 +11,7 @@
 set -euo pipefail
 cram="$1"; cram_ref="$2"; ref="$3"; out="$4"; shift 4
 ways=("${@:-minibwa bwa}"); ways=(${ways[@]})
-bin="${GENACGT_BIN_DIR:-$HOME/Applications/GenACGT.app/Contents/Resources/BundledResources/bin}"
+bin="${GENACGT_BIN_DIR:-/Applications/GenACGT.app/Contents/Resources/BundledResources/bin}"
 temp="${TEMP_DIR:-$HOME/GenACGT-data/WGS/temp}"
 S="$bin/samtools"; B="$bin/bcftools"
 # GenACGT's Turbo on this Mac: every core but one for the aligner; sort alone with 12 threads.

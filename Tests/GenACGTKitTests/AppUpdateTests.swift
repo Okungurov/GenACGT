@@ -80,3 +80,68 @@ import Testing
         #expect(AppUpdate.isDue(lastCheck: now.addingTimeInterval(-25 * 3600), now: now, beta: true))
     }
 }
+
+@Suite struct HomebrewInstallTests {
+    private let fm = FileManager.default
+
+    private func temp() throws -> URL {
+        let dir = fm.temporaryDirectory.appending(path: "genacgt-brew-\(UUID().uuidString)")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func fakeBrew(_ prefix: URL) throws {
+        try fm.createDirectory(at: prefix.appending(path: "bin"), withIntermediateDirectories: true)
+        fm.createFile(atPath: prefix.appending(path: "bin/brew").path, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
+    }
+
+    @Test("A formula's app in the Cellar is updated by brew upgrade genacgt and opened through opt")
+    func formula() throws {
+        let prefix = try temp(); defer { try? fm.removeItem(at: prefix) }
+        let app = prefix.appending(path: "Cellar/genacgt/26.3/GenACGT.app")
+        try fm.createDirectory(at: app, withIntermediateDirectories: true)
+        #expect(HomebrewInstall.detect(bundle: app, prefixes: []) == nil, "no brew to run")
+        try fakeBrew(prefix)
+        let install = try #require(HomebrewInstall.detect(bundle: app, prefixes: []))
+        #expect(install.kind == .formula)
+        #expect(install.upgradeArguments == ["upgrade", "genacgt"])
+        #expect(install.optApp?.path == prefix.appending(path: "opt/genacgt/GenACGT.app").path)
+        #expect(HomebrewInstall.environment["HOMEBREW_NO_INSTALL_CLEANUP"] == "1")
+    }
+
+    @Test("A cask is told by its Caskroom; a build of one's own is no Homebrew copy")
+    func caskAndOwnBuild() throws {
+        let prefix = try temp(); defer { try? fm.removeItem(at: prefix) }
+        let own = prefix.appending(path: "Applications/GenACGT.app")
+        #expect(HomebrewInstall.detect(bundle: own, prefixes: [prefix]) == nil)
+        try fakeBrew(prefix)
+        try fm.createDirectory(at: prefix.appending(path: "Caskroom/genacgt"), withIntermediateDirectories: true)
+        let install = try #require(HomebrewInstall.detect(bundle: own, prefixes: [prefix]))
+        #expect(install.kind == .cask && install.optApp == nil)
+        #expect(install.upgradeArguments == ["upgrade", "--cask", "genacgt"])
+    }
+
+    @Test("The link into Applications is made, put right, or left alone")
+    func linkSteps() throws {
+        let dir = try temp(); defer { try? fm.removeItem(at: dir) }
+        let target = dir.appending(path: "opt/genacgt/GenACGT.app")
+        try fm.createDirectory(at: target, withIntermediateDirectories: true)
+        let link = dir.appending(path: "GenACGT.app")
+        #expect(HomebrewInstall.linkStep(at: link, target: target) == .create)
+        try fm.createSymbolicLink(atPath: link.path, withDestinationPath: target.path)
+        #expect(HomebrewInstall.linkStep(at: link, target: target) == .none)
+        // An older link straight into the Cellar, or a dangling one: put right.
+        try fm.removeItem(at: link)
+        try fm.createSymbolicLink(atPath: link.path, withDestinationPath: dir.appending(path: "Cellar/genacgt/26.2/GenACGT.app").path)
+        #expect(HomebrewInstall.linkStep(at: link, target: target) == .replace)
+        // The person's own link elsewhere, and a real app: never touched.
+        try fm.removeItem(at: link)
+        let other = dir.appending(path: "Mine/GenACGT.app")
+        try fm.createDirectory(at: other, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: link.path, withDestinationPath: other.path)
+        #expect(HomebrewInstall.linkStep(at: link, target: target) == .none)
+        try fm.removeItem(at: link)
+        try fm.createDirectory(at: link, withIntermediateDirectories: true)
+        #expect(HomebrewInstall.linkStep(at: link, target: target) == .none)
+    }
+}

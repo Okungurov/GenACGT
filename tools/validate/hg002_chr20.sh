@@ -9,7 +9,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 folder="${1:-$HOME/GenACGT-data/WGS/validation/HG002}"
-bin="${GENACGT_BIN_DIR:-$HOME/Applications/GenACGT.app/Contents/Resources/BundledResources/bin}"
+bin="${GENACGT_BIN_DIR:-/Applications/GenACGT.app/Contents/Resources/BundledResources/bin}"
 ref="${REF:-$HOME/GenACGT-data/WGS/ref/genomes/hs37d5.fa}"
 cd "$folder"
 

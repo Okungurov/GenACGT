@@ -4,9 +4,12 @@ import SwiftUI
 
 /// Whether a newer GenACGT is out (Kit `AppUpdate`): 30 s after launch, when a week (a day for a beta) has passed since the last check, GenACGT asks
 /// GitHub for its newest release, one request with nothing of the Mac or the kits in it, and says so in the bottom bar.
-/// GenACGT › Check for Updates… asks at once. It never downloads or installs itself: Homebrew updates it
-/// (`brew upgrade genacgt`, the command copied for the person), else the release's page has the app.
-/// Off in Settings › General (updates.check). A build whose Info.plist names no repository (GenACGTRepository) asks nothing.
+/// GenACGT › Check for Updates… asks at once. A copy Homebrew installed updates itself through Homebrew (9 December
+/// 2026, the person's wish; Kit `HomebrewInstall`): Update Now runs `brew upgrade genacgt` and restarts, and with
+/// updates.install on (the default) it does so by itself while nothing runs, restarting only while GenACGT is not the
+/// app in front (else the bar says Restart). A copy from the zip still gets the release's page. The formula's copy
+/// links itself into /Applications (~/Applications when it can't write there). Off in Settings › General (updates.check). A build whose Info.plist names no
+/// repository (GenACGTRepository) asks nothing.
 @Observable
 final class AppUpdater {
     static let enabledKey = "updates.check"
@@ -17,6 +20,11 @@ final class AppUpdater {
     static let repositoryKey = "updates.repository"
     /// The answer served on this Mac in place of GitHub's (`AppUpdate.localTestURL`): the update path tried with nothing published.
     static let testURLKey = "updates.url"
+    /// Install a new version by itself through Homebrew while nothing runs (on unless turned off).
+    static let installKey = "updates.install"
+    static var installsByItself: Bool { UserDefaults.standard.object(forKey: installKey) as? Bool ?? true }
+    /// How Homebrew installed this copy; nil for the zip's copy or a build of one's own.
+    static let homebrew = HomebrewInstall.detect()
     /// Where the check asks: the local test's address, else the repository's latest release on GitHub.
     static var releaseURL: URL? {
         AppUpdate.localTestURL(UserDefaults.standard.string(forKey: testURLKey))
@@ -28,6 +36,10 @@ final class AppUpdater {
         case checking
         case upToDate
         case available(AppRelease)
+        /// brew upgrade is running.
+        case installing(AppRelease)
+        /// Installed: GenACGT restarts into it (now, or when the person is not working in it).
+        case installed(AppRelease)
         case failed(String)
     }
 
@@ -54,8 +66,11 @@ final class AppUpdater {
 
     /// A newer release the person has not put away: what the bottom bar shows.
     var offer: AppRelease? {
-        guard case .available(let release) = state, dismissed != release.tag else { return nil }
-        return release
+        switch state {
+        case .available(let release) where dismissed != release.tag: return release
+        case .installing(let release), .installed(let release): return release
+        default: return nil
+        }
     }
 
     /// A beta (Info.plist's GenACGTStage "beta") asks GitHub every day, a release every week.
@@ -63,16 +78,103 @@ final class AppUpdater {
         ((Bundle.main.object(forInfoDictionaryKey: "GenACGTStage") as? String) ?? "").trimmingCharacters(in: .whitespaces).lowercased() == "beta"
     }
 
+    /// Whether GenACGT may install and restart now: no run, nothing in Active (set by `start`).
+    @ObservationIgnored private var isQuiet: () -> Bool = { false }
+
     /// Once, from the main window: never in a test store, never when this build names no repository.
-    func start() {
+    func start(isQuiet: @escaping () -> Bool) {
         guard !Store.isOverridden, loop == nil else { return }
+        self.isQuiet = isQuiet
+        Self.linkIntoApplications()
         loop = Task { [weak self] in
             try? await Task.sleep(for: .seconds(30))
             while !Task.isCancelled {
                 guard let self else { return }
                 if Self.isEnabled, Self.releaseURL != nil, AppUpdate.isDue(lastCheck: lastCheck, beta: Self.isBeta) { await check() }
-                try? await Task.sleep(for: .seconds(3600))
+                await installByItself()
+                try? await Task.sleep(for: .seconds(60))
             }
+        }
+    }
+
+    /// The new version through Homebrew while nothing runs, then a restart while the person is not in GenACGT.
+    private func installByItself() async {
+        guard Self.installsByItself, Self.homebrew != nil, isQuiet() else { return }
+        switch state {
+        case .available(let release) where dismissed != release.tag: await install(release, announce: false)
+        case .installed where !NSApp.isActive: restart()
+        default: break
+        }
+    }
+
+    /// Update Now: `brew upgrade genacgt`, then GenACGT restarts into the new version when nothing runs.
+    func install(_ release: AppRelease, announce: Bool) async {
+        guard let homebrew = Self.homebrew else { return }
+        if case .installing = state { return }
+        guard isQuiet() else {
+            if announce { Self.say("GenACGT updates when nothing runs", "A run or a reading is going on. Update Now again once it ends, or leave it: GenACGT updates by itself then.") }
+            return
+        }
+        state = .installing(release)
+        let result = await Task.detached { Self.runBrew(homebrew) }.value
+        if let failure = result {
+            state = .failed(failure)
+            AppModel.log.error("brew upgrade: \(failure, privacy: .public)")
+            if announce { Self.say("Homebrew could not update GenACGT", failure + "\n\nIn Terminal: \(AppUpdate.brewCommand() ?? AppUpdate.formulaCommand)") }
+            return
+        }
+        state = .installed(release)
+        if announce || !NSApp.isActive, isQuiet() { restart() }
+    }
+
+    /// brew upgrade with Homebrew's cleanup held back (the running version's folder stays); nil, or the failure's last lines.
+    nonisolated private static func runBrew(_ homebrew: HomebrewInstall) -> String? {
+        let process = Process()
+        process.executableURL = homebrew.brew
+        process.arguments = homebrew.upgradeArguments
+        process.environment = ProcessInfo.processInfo.environment.merging(HomebrewInstall.environment) { $1 }
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        process.standardInput = FileHandle.nullDevice
+        do { try process.run() } catch { return error.localizedDescription }
+        let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        guard process.terminationStatus != 0 else { return nil }
+        return output.split(separator: "\n").suffix(6).joined(separator: "\n")
+    }
+
+    /// Quit, and open the new version once this process has ended (Homebrew's opt link for the formula).
+    func restart() {
+        let app = Self.homebrew?.optApp ?? Bundle.main.bundleURL
+        let waiter = Process()
+        waiter.executableURL = URL(fileURLWithPath: "/bin/sh")
+        waiter.arguments = ["-c", "while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.3; done; /usr/bin/open \"$2\"",
+                            "genacgt-restart", String(ProcessInfo.processInfo.processIdentifier), app.path]
+        waiter.standardInput = FileHandle.nullDevice
+        waiter.standardOutput = FileHandle.nullDevice
+        waiter.standardError = FileHandle.nullDevice
+        guard (try? waiter.run()) != nil else { return }
+        NSApp.terminate(nil)
+    }
+
+    /// The formula's copy in /Applications (an admin writes it with no password; else ~/Applications), as a link through
+    /// opt, so Finder's Applications, Launchpad, and Spotlight have it with no second command; a real app or a link of
+    /// the person's own there is left alone.
+    static func linkIntoApplications() {
+        guard let target = homebrew?.optApp else { return }
+        let fm = FileManager.default
+        let system = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        let folder = fm.isWritableFile(atPath: system.path) ? system
+            : fm.homeDirectoryForCurrentUser.appending(path: "Applications", directoryHint: .isDirectory)
+        let link = folder.appending(path: "GenACGT.app")
+        switch HomebrewInstall.linkStep(at: link, target: target) {
+        case .none: return
+        case .replace: try? fm.removeItem(at: link)
+        case .create: try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        do { try fm.createSymbolicLink(at: link, withDestinationURL: target) } catch {
+            AppModel.log.error("link into Applications: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -121,6 +223,12 @@ final class AppUpdater {
             Self.say("GenACGT \(Self.shownText) is the newest version", "There is no newer release on GitHub.")
         case .failed(let reason):
             Self.say("GenACGT could not look for a new version", "\(reason)\n\nTry again when the Mac is online.")
+        case .installing(let release):
+            Self.say("Installing GenACGT \(release.version?.description ?? release.tag)…", "Homebrew is installing it. GenACGT restarts into it when nothing runs.")
+        case .installed(let release):
+            if isQuiet() { restart() } else {
+                Self.say("GenACGT \(release.version?.description ?? release.tag) is installed", "It starts once the run or reading going on now ends and GenACGT restarts.")
+            }
         case .idle, .checking: break
         }
     }
@@ -128,14 +236,14 @@ final class AppUpdater {
     private func offerAlert(_ release: AppRelease) {
         let alert = NSAlert()
         alert.messageText = "GenACGT \(release.version?.description ?? release.tag) is out"
-        let command = AppUpdate.brewCommand(), brew = command != nil
+        let brew = Self.homebrew != nil
         var text = "You have \(Self.shownText)."
         if let notes = release.notesExcerpt() { text += "\n\n" + notes }
         text += brew
-            ? "\n\nTo update, quit GenACGT and run in Terminal:\n\(command ?? "")\n\nYour kits, settings, and downloads stay. macOS may ask again for access to your folders."
+            ? "\n\nUpdate Now has Homebrew install it and restarts GenACGT. Your kits, settings, and downloads stay. macOS may ask again for access to your folders."
             : "\n\nDownload it from the release’s page and put it in place of this copy. Your kits, settings, and downloads stay. macOS may ask again for access to your folders."
         alert.informativeText = text
-        alert.addButton(withTitle: brew ? "Copy Command" : "Open Release Page")
+        alert.addButton(withTitle: brew ? "Update Now" : "Open Release Page")
         alert.addButton(withTitle: brew ? "Open Release Page" : "Later")
         if brew { alert.addButton(withTitle: "Later") }
         alert.showsSuppressionButton = true
@@ -148,8 +256,7 @@ final class AppUpdater {
         }
         switch (answer, brew) {
         case (.alertFirstButtonReturn, true):
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(command ?? "", forType: .string)
+            Task { await install(release, announce: true) }
         case (.alertFirstButtonReturn, false), (.alertSecondButtonReturn, true):
             NSWorkspace.shared.open(release.page)
         default: break
@@ -171,8 +278,13 @@ struct UpdateOffer: View {
 
     var body: some View {
         if let release = model.updater.offer {
+            let title = switch model.updater.state {
+            case .installing: "Installing"
+            case .installed: "Restart"
+            default: "Update"
+            }
             Button { model.updater.announceState() } label: {
-                BarItem(title: "Update", systemImage: "arrow.down.circle", centered: true) {
+                BarItem(title: title, systemImage: "arrow.down.circle", centered: true) {
                     Text(release.version?.description ?? release.tag).foregroundStyle(Palette.accentText)
                 }
                 .contentShape(Rectangle())
@@ -187,6 +299,7 @@ struct UpdateOffer: View {
 struct UpdateSettings: View {
     @Environment(AppModel.self) private var model
     @AppStorage(AppUpdater.enabledKey) private var checks = true
+    @AppStorage(AppUpdater.installKey) private var installs = true
 
     var body: some View {
         let updater = model.updater
@@ -196,6 +309,11 @@ struct UpdateSettings: View {
             }
             Toggle(AppUpdater.isBeta ? "Look for new versions every day (beta)" : "Look for new versions once a week", isOn: $checks)
                 .disabled(AppUpdater.repository == nil)
+            if AppUpdater.homebrew != nil {
+                Toggle("Install new versions by itself", isOn: $installs)
+                    .disabled(!checks || AppUpdater.repository == nil)
+                    .help("Homebrew installs a new version while nothing runs, and GenACGT restarts into it when you are not working in it")
+            }
             LabeledContent("Last looked") {
                 Text(status(updater)).foregroundStyle(.secondary)
             }
@@ -206,7 +324,9 @@ struct UpdateSettings: View {
         } footer: {
             Text(AppUpdater.repository == nil
                  ? "This copy names no place to look for new versions."
-                 : "GenACGT asks GitHub for its newest release, and nothing about this Mac or your kits goes with the question. It never installs anything itself: with Homebrew, \(AppUpdate.brewCommand() ?? AppUpdate.formulaCommand) updates it.")
+                 : AppUpdater.homebrew != nil
+                    ? "GenACGT asks GitHub for its newest release, and nothing about this Mac or your kits goes with the question. Homebrew installed this copy: a new version is installed with \(AppUpdate.brewCommand() ?? AppUpdate.formulaCommand), never during a run."
+                    : "GenACGT asks GitHub for its newest release, and nothing about this Mac or your kits goes with the question. This copy is not Homebrew’s: a new version comes from the release’s page.")
         }
     }
 
@@ -214,6 +334,8 @@ struct UpdateSettings: View {
         switch updater.state {
         case .checking: return "Looking…"
         case .available(let release): return "\(release.version?.description ?? release.tag) is out"
+        case .installing(let release): return "Installing \(release.version?.description ?? release.tag)…"
+        case .installed(let release): return "\(release.version?.description ?? release.tag) installed: restart"
         case .failed: return "Not reached"
         case .idle, .upToDate:
             guard let date = updater.lastCheck else { return "Never" }

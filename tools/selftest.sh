@@ -4,4 +4,4 @@ set -u
 rm -rf ~/Library/Saved\ Application\ State/com.genacgt.app.savedState
 store=/tmp/GenACGT-self.sqlite
 rm -f $store $store-shm $store-wal
-APP_STORE=$store ~/Applications/GenACGT.app/Contents/MacOS/GenACGT --selftest
+APP_STORE=$store /Applications/GenACGT.app/Contents/MacOS/GenACGT --selftest

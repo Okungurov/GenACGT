@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds GenACGT and installs it to ~/Applications/GenACGT.app.
+# Builds GenACGT and installs it to /Applications/GenACGT.app (~/Applications when this user can't write there).
 # Build products live in ~/Library/Developer/GenACGT, outside the repo
 # (and outside Dropbox or iCloud, which would try to sync them).
 #
@@ -53,8 +53,10 @@ if [[ -n "$stale" ]]; then
   touch "$bin"
 fi
 
-app="$HOME/Applications/$name.app"
-mkdir -p "$HOME/Applications"
+# The Applications folder Finder shows (9 December 2026, the person's wish); an admin writes it with no password.
+apps=/Applications; [[ -w "$apps" ]] || apps="$HOME/Applications"
+app="$apps/$name.app"
+mkdir -p "$apps"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/$name"
@@ -146,7 +148,18 @@ if [[ " $* " == *" --open "* ]]; then
       sleep 30
     done
   fi
-  osascript -e "quit app \"$name\"" 2>/dev/null || true
+  # Each running copy quits by its process, wherever it was opened from: "quit app" by name reached the copy Launch
+  # Services knows by that name, and left one opened from ~/Applications running.
+  for pid in $(pgrep -x "$name"); do
+    osascript -l JavaScript -e "ObjC.import('AppKit'); \$.NSRunningApplication.runningApplicationWithProcessIdentifier($pid).terminate" >/dev/null 2>&1 || true
+  done
   for _ in {1..40}; do pgrep -x "$name" >/dev/null || break; sleep 0.5; done
+  # The copy an earlier build.sh put in ~/Applications goes once it has quit, so Launchpad and Spotlight list one GenACGT
+  # (a link there, Homebrew's, is not this script's).
+  old="$HOME/Applications/$name.app"
+  if [[ "$app" != "$old" && -d "$old" && ! -L "$old" ]]; then
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$old" >/dev/null 2>&1
+    rm -rf "$old" && echo "removed the earlier copy in ~/Applications"
+  fi
   open "$app"
 fi

@@ -16,7 +16,7 @@ set -u
 here="$(cd "$(dirname "$0")/.." && pwd)"
 input=""; ref=""; region="chr1"; parts="2 4 6 8"; threads="2 4"; files="64"; nice_level=0
 temp="${TMPDIR:-/tmp}/genacgt-bench"; out="$here/docs/measurements/bench.csv"
-samtools="$HOME/Applications/GenACGT.app/Contents/Resources/BundledResources/bin/samtools"
+samtools="/Applications/GenACGT.app/Contents/Resources/BundledResources/bin/samtools"
 [ -x "$samtools" ] || samtools="$here/BundledResources/bin/samtools"
 while [ $# -gt 0 ]; do
   case "$1" in

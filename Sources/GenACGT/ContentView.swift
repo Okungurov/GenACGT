@@ -67,7 +67,7 @@ struct ContentView: View {
             model.scheduleSpeedTest()
             model.startIndexSpaceChecks()
             DownloadTempFiles.sweepAtLaunch()
-            model.updater.start()
+            model.updater.start { model.isQuietForSpeedTest }
             // The Dock icon reads its ladder while GenACGT works.
             DockReader.shared.start(model: model)
         }

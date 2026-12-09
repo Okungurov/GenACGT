@@ -10,7 +10,7 @@
 # wake-up lateness median/p99/max in ms, mean load), and <out>/summary.tsv.
 set -euo pipefail
 cram="$1"; cram_ref="$2"; ref="$3"; out="$4"; contig="${5:-chr20}"
-bin="${GENACGT_BIN_DIR:-$HOME/Applications/GenACGT.app/Contents/Resources/BundledResources/bin}"
+bin="${GENACGT_BIN_DIR:-/Applications/GenACGT.app/Contents/Resources/BundledResources/bin}"
 S="$bin/samtools"; repeat="${REPEAT:-2}"
 mkdir -p "$out"; cd "$out"
 

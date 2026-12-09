@@ -19,7 +19,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 out="${1:-/Volumes/External/validation/HG002-t2t}"; src="${2:-/Volumes/External/validation/HG002-wgs/minibwa/final.bam}"; shift 2 2>/dev/null || true
 ways=("${@:-minibwa bwa}"); ways=(${ways[@]})
-bin="${GENACGT_BIN_DIR:-$HOME/Applications/GenACGT.app/Contents/Resources/BundledResources/bin}"
+bin="${GENACGT_BIN_DIR:-/Applications/GenACGT.app/Contents/Resources/BundledResources/bin}"
 ref="${REF_DIR:-$HOME/GenACGT-data/WGS/ref/genomes}/chm13v2.0.fa"
 temp="${TEMP_DIR:-$HOME/GenACGT-data/WGS/temp}"
 markers="$HOME/Library/Application Support/GenACGT/yfull/markers_hg38.tsv"

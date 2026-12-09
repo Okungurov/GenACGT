@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 import SwiftUI
 
 /// Screenshot mode for agents.
-///   APP_STORE=/tmp/test.store APP_SNAPSHOT=/tmp/shots ~/Applications/GenACGT.app/Contents/MacOS/GenACGT
+///   APP_STORE=/tmp/test.store APP_SNAPSHOT=/tmp/shots /Applications/GenACGT.app/Contents/MacOS/GenACGT
 /// writes <page>-light.png and <page>-dark.png for every sidebar page, and
 /// settings-<tab>-light.png and settings-<tab>-dark.png for every Settings tab, then quits.
 /// Each PNG gets a <page>-<mode>-layout.json with the grid probes (tools/check-layout.swift).

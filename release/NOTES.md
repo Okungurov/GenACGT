@@ -41,15 +41,14 @@ anywhere.
 ## Install
 
 ```sh
-brew install okungurov/genacgt/genacgt
-ln -sf "$(brew --prefix)/opt/genacgt/GenACGT.app" ~/Applications/GenACGT.app
+brew install --cask okungurov/genacgt/genacgt
 ```
 
-Installed so, it opens at once, and `brew upgrade genacgt` updates it.
+Installed so, GenACGT is in your Applications folder, opens at once, and updates itself through Homebrew.
 
 ## Or the zip below
 
-GenACGT is signed ad hoc, not with an Apple Developer ID, so a downloaded copy (this zip, or the cask) is refused by
+GenACGT is signed ad hoc, not with an Apple Developer ID, so the zip's copy is refused by
 macOS the first time it opens. Once:
 
 1. Open GenACGT; macOS refuses it. Choose Done.

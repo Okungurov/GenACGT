@@ -4,7 +4,7 @@
 # it by AirDrop or a download refuses it until `xattr -dr com.apple.quarantine GenACGT.app` (README.txt says so).
 set -eu
 here=${0:A:h:h}
-app=~/Applications/GenACGT.app
+app=/Applications/GenACGT.app
 out=${1:-$HOME/Desktop/GenACGT-test}
 [[ -d $app ]] || { echo "no $app: run ./build.sh first"; exit 1; }
 rm -rf "$out" "$out.zip"; mkdir -p "$out"

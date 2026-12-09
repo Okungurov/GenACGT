@@ -23,7 +23,7 @@ set -u
 here="$(cd "$(dirname "$0")/.." && pwd)"
 input=""; ref=""; srcref=""; region="chr20"; threads=""; sort_threads="4 8"; sort_memory="256M 512M 768M"; beside=""; engine="minibwa"
 nice_level=0; temp="${TMPDIR:-/tmp}/genacgt-bench-build"; out="$here/docs/measurements/bench_build.csv"
-bin="$HOME/Applications/GenACGT.app/Contents/Resources/BundledResources/bin"
+bin="/Applications/GenACGT.app/Contents/Resources/BundledResources/bin"
 [ -d "$bin" ] || bin="$here/BundledResources/bin"
 samtools="$bin/samtools"; aligner=""
 while [ $# -gt 0 ]; do

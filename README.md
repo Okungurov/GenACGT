@@ -140,25 +140,28 @@ travels inside the app. If you use GenACGT's results in your work, please cite t
 
 ## Install
 
-With [Homebrew](https://brew.sh):
+With [Homebrew](https://brew.sh), one command:
 
 ```sh
-brew install okungurov/genacgt/genacgt
-ln -sf "$(brew --prefix)/opt/genacgt/GenACGT.app" ~/Applications/GenACGT.app
+brew install --cask okungurov/genacgt/genacgt
 ```
 
-The second line puts GenACGT in Applications, Launchpad, and Spotlight. Later, `brew upgrade genacgt` updates it.
-GenACGT looks for a new version once a week (Settings › General › Updates) and, when there is one, says what it
-brings and gives you that command. It never downloads or installs anything itself.
+GenACGT goes into your Applications folder (Launchpad and Spotlight find it) and opens at once. Later,
+`brew upgrade --cask genacgt` updates it; from 26.4 on, GenACGT does that itself while nothing runs (Update Now in the
+bottom bar, or by itself; Settings › General › Updates turns it off), so Homebrew always knows the version you have.
 
-GenACGT is signed ad hoc, not with an Apple Developer ID, and is not notarized by Apple. Installed as above it opens
-at once: Homebrew marks only what a cask downloads as quarantined, and macOS checks an app's signature with Apple
-only when it carries that mark. GenACGT cannot be in the App Store at all, since it carries GPL-3 tools (bwa,
-minibwa) and installs PharmCAT and Cyrius when you ask for health reports.
+GenACGT is signed ad hoc, not with an Apple Developer ID, and is not notarized by Apple. Homebrew marks what a cask
+downloads as quarantined, and macOS would then refuse an app without Apple's signature until Open Anyway; GenACGT's
+cask takes that mark off the app it has just installed, since you asked for it with that command. GenACGT cannot be in
+the App Store at all, since it carries GPL-3 tools (bwa, minibwa) and installs PharmCAT and Cyrius when you ask for
+health reports.
 
-### The release's zip, or the cask
+Installed earlier with `brew install okungurov/genacgt/genacgt` (the formula, in Homebrew's own folder)? Move to the
+cask: `brew uninstall genacgt && brew install --cask okungurov/genacgt/genacgt`. Your kits and settings stay.
 
-Downloaded from the [release page](https://github.com/Okungurov/GenACGT/releases/latest) (`GenACGT-<version>.zip` under Assets; or with `brew install --cask okungurov/genacgt/genacgt`), GenACGT carries the
+### The release's zip
+
+Downloaded from the [release page](https://github.com/Okungurov/GenACGT/releases/latest) (`GenACGT-<version>.zip` under Assets), GenACGT carries the
 quarantine mark, and the first time you open it macOS refuses it with a warning that it cannot check the app. Once:
 
 1. Open GenACGT from Applications; macOS refuses it. Choose Done (not Move to Trash).
@@ -179,7 +182,7 @@ repository, so you can check what you run, or build it yourself (below): a build
 ```sh
 git clone https://github.com/Okungurov/GenACGT GenACGT
 cd GenACGT
-scripts/bundle_binaries.sh --open    # builds the bundled tools, then the app; installs it in ~/Applications
+scripts/bundle_binaries.sh --open    # builds the bundled tools, then the app; installs it in /Applications
 ```
 
 The steps that need data from outside the repository:

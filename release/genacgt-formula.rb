@@ -24,9 +24,9 @@ class Genacgt < Formula
 
   def caveats
     <<~EOS
-      GenACGT.app is in #{opt_prefix}. To have it in Launchpad and Spotlight:
-        ln -sf #{opt_prefix}/GenACGT.app ~/Applications/GenACGT.app
-      Or open it now: open #{opt_prefix}/GenACGT.app
+      Open it: open #{opt_prefix}/GenACGT.app
+      The first time it opens, GenACGT puts itself in Applications (Launchpad, Spotlight), and later it updates
+      itself through Homebrew while nothing runs.
       Before `brew uninstall genacgt`, use GenACGT > Uninstall GenACGT… to remove the data it keeps.
     EOS
   end

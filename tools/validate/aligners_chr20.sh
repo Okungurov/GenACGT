@@ -18,7 +18,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 folder="${1:-$HOME/GenACGT-data/WGS/validation/HG002}"; shift || true
 ways=("${@:-minibwa bwa strobealign minibwa-sb}"); ways=(${ways[@]})
-bin="${GENACGT_BIN_DIR:-$HOME/Applications/GenACGT.app/Contents/Resources/BundledResources/bin}"
+bin="${GENACGT_BIN_DIR:-/Applications/GenACGT.app/Contents/Resources/BundledResources/bin}"
 refdir="${REF_DIR:-$HOME/GenACGT-data/WGS/ref/genomes}"
 strobealign="${STROBEALIGN:-$HOME/GenACGT-data/WGS/tools-src/strobealign}"
 samblaster="${SAMBLASTER:-$HOME/GenACGT-data/WGS/tools-src/samblaster}"

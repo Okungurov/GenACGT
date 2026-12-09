@@ -15,7 +15,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 out="${1:-/Volumes/External/validation/HG002-wgs}"; shift || true
 ways=("${@:-minibwa bwa}"); ways=(${ways[@]})
-bin="${GENACGT_BIN_DIR:-$HOME/Applications/GenACGT.app/Contents/Resources/BundledResources/bin}"
+bin="${GENACGT_BIN_DIR:-/Applications/GenACGT.app/Contents/Resources/BundledResources/bin}"
 refdir="${REF_DIR:-$HOME/GenACGT-data/WGS/ref/genomes}"
 truthdir="$HOME/GenACGT-data/WGS/validation/HG002"
 temp="${TEMP_DIR:-$HOME/GenACGT-data/WGS/temp}"

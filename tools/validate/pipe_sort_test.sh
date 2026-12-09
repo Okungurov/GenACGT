@@ -9,7 +9,7 @@
 # (sampled every second), and the result: md5 of its records, flagstat, markdup's statistics.
 # Waits until no GenACGT run goes (no bundled tool running for a minute) before it starts.
 set -u
-BIN=${BIN:-~/Applications/GenACGT.app/Contents/Resources/BundledResources/bin}
+BIN=${BIN:-/Applications/GenACGT.app/Contents/Resources/BundledResources/bin}
 REF=${REF:-~/1DNA/WGS/ref/GCA_000001405.15_GRCh38_no_alt_analysis_set.fna}
 THREADS=${THREADS:-$(sysctl -n hw.ncpu)}
 # The separate sort as the app plans it alone: M5 Pro 12 x 442M (24 GB), M1 Pro 8 x 512M (16 GB) unless set.
