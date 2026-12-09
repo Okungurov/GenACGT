@@ -519,3 +519,81 @@ and duplicates):
   the hour remembered from earlier pipe sorts. On a chromosome the sorts hold much of it in memory, so the peaks here
   understate what a whole genome writes; a whole genome with the 256 MB pipe sort is the next measure, after the
   application (the person's word: the aligning does not sort until then).
+
+## 23. The export's memory and time (M5 Pro, 24 GB, and M1 Pro, 16 GB, 7–8 December 2026)
+
+PersonC's GRCh38 BAM (28.9x as named, 48.0x by its reads, 46.2 GB), one export of everything: 23andMe v5, GEDmatch, the
+panel VCF, the whole-genome VCF, and the gVCF, in a test store (`APP_STORE`) with the BAM's clones as Source. Each run's log
+says GenACGT's own memory after every step and, inside the panel step, after each part (`memoryNote`: what the app holds
+and what is left once malloc gave freed pages back; the two were always the same, so what was measured is live data or
+pages a few live allocations pin, not memory malloc only keeps).
+
+| Change | Mac | Export | App's peak | Panel step: before → after its chunks → end |
+|---|---|---:|---:|---|
+| none (the CRAM, 16.3 GB) | M1 | 41.6 min | 636 MB | — |
+| none | M1 | 33.9 min | 1,049 MB | 174 → 1,046 (one line) |
+| integer keys, no second calls table (9205945) | M1 | 33.3 min | 905 MB | 254 → 384 → 905 |
+| no second sort of the records (e63a739) | M1 | 43.6 min | 947 MB | 319 → 427 → 947 |
+| the panel VCF streamed (ff5ecf4) | M1 | 43.4 min | 931 MB | 246 → 394 → 931 |
+| the same, a fresh test instance | M5 | 12.5 min | 1,068 MB | 482 → 669 → 1,068 |
+| the panel read without a String per field (d5c324b) | M5 | 12.6 min | 880 MB | 449 → 421 → 880 |
+| the same, the log says which path the panel VCF took | M5 | 13.1 min | 934 MB | 292 → 400 → 934, "out of order" |
+| only the header's contigs in the panel VCF (94e03a1) | M5 | 12.8 min | 550 MB | 252 → 400 → 520, "streamed" |
+| the chip's genotypes sorted and small, the tables streamed (7368c0f) | M5 | 12.4 min | 459 MB | 287 → 314 → 377 |
+| positions as integers, Y sites as positions alone (82afcd8) | M5 | 12.8 min | 459 MB | 219 → 244 → 284 |
+| malloc's large cache off for the app and on for its tools | M5 | 12.6 min | 244 MB | 142 → 152 → 153 |
+| the same | M1 | 43.4 min | 196 MB | — (151 at the step's end) |
+| the BAM read before the CRAM (54675bb) | M1 | 33.3 min | 187 MB | — (151 at the step's end) |
+
+- The streamed panel VCF had fallen back every time to gathering all 1,068,521 records and sorting them (+413 MB): 164 chip
+  positions the hg19 → hg38 liftover places on unplaced contigs (14_GL000009v2_random 62, 4_GL000008v2_random 57,
+  1_KI270706v1_random 25, Un_KI270742v1 20) have no rank among the 25 contigs the header declares, so the order check
+  failed. Those lines were also outside the header: a VCF naming contigs it never declared. They are left out now.
+- The M1's exports of 43 minutes read the kit's CRAM, made on 7 December at 17:57, and every one of 33 minutes the BAM:
+  the sheet took the newest file of the build first. The panel step's `mpileup -R` makes about 53,000 region jumps a
+  piece, and each decodes a CRAM slice: 11:11 against 2:42 (the gVCF step reads in order, 30:47 against 30:20). The
+  export now takes the BAM of a build before its CRAM (54675bb). The run's log says a step's pieces now (`PieceTimes`):
+  gVCF 167 pieces, 125 s median, 1.8–140 s, load 21.6 → 12.1; panel 40 pieces, 19 s median, 0.6–75 s; thermal nominal.
+- With 7368c0f the panel step is no longer the peak (377 MB at most; the export's 459 MB is the gVCF step's), and the
+  23andMe v5, GEDmatch, and panel VCF files are the run before's byte for byte but the date line.
+- With 82afcd8 the panel step holds 284 MB at most. What is left is outside it: the app went from 72 to 324 MB in the three
+  seconds the export started (sampled every 3 s), and the gVCF step adds about 130 MB more (459 MB, the export's peak).
+- The rest was malloc's large cache: what the app freed in large blocks it kept as "Malloc Large (empty)" (175 MB dirty
+  3 s into the export, in a debug build's vmmap; the live heap was the 46 MB panel and 14 MB of extra sites), and
+  `malloc_zone_pressure_relief` returned none of it. A test program that made and freed large blocks held 1,179 MB, and
+  1 MB with `MallocLargeCache=0`. The app is now launched with it (Info.plist LSEnvironment) and takes it out of its
+  environment at once (`MallocLargeCache.keepToThisProcess`), since bcftools with it ran a gVCF piece in 65–66 s against
+  55–57 (two rounds each): the first export with the cache off for everything took 14.8 minutes, its gVCF step 13:09.
+  With the app alone: 12.6 minutes, gVCF 10:57, peak 244 MB, about 140 MB on every step, the files the same.
+- Where the rest went (M5, 94e03a1): the dictionary of the chip's calls, 1,070,155 keys, +148 MB; the 23andMe table rendered
+  as one text with a String per line and a sorted copy of the sites, +104 MB; the 638,466-site panel itself held about
+  150 MB of parsing litter (75 MB after d5c324b; the sites are 72 bytes each, 46 MB).
+- Time: the gVCF step is 86% of the export (10 min 57 s of 12 min 46 s on the M5, 30 min of 33 on the M1). One 20 Mb piece
+  of it (chr20:20–40 Mb, mpileup | call --gvcf 1,4,10 as the export runs them) took 54.5 s; with BAQ off (`mpileup -B`)
+  36.8 s, a third less, but 4,287 of its 124,380 variant records went and 3,746 others came: not adopted without
+  `tools/validate/hg002_chr20.sh` against GIAB's truth.
+
+## 24. The app's memory while kits are opened during a build (M5 Pro, 24 GB, 9 December 2026)
+
+A 5.6-minute GRCh38 build of a Genopoisk kit (minibwa, six parts) said GenACGT's own peak was 552 MB. Its steps added
+nothing of their own: the app went 191 → 307 → 490 → 552 MB in the three minutes in which the person opened six new kits
+of the same delivery (08:50:26 to 08:52:01, from `created_at` in the database), and each new kit's first analysis runs a
+Y search. Measured with `APP_SWITCH_KITS` (`SwitchMemoryTest.swift`: the folders opened as File › Open Kit… does, in a
+test store, the footprint every second with the tools that run): the six samples' folders cloned into /tmp.
+
+| What | Before | After |
+|---|---|---|
+| One Y search on a T2T file, its data alone (`callY` with no pileup), the app's peak over a bare process | +166 MB | +128 MB |
+| the GRCh38 → T2T chain inside it (2.2 MB gz), loaded twice a search | 69 MB each | chrY's chains, about 0 (the text, 12 MB, while read) |
+| YFull's tree / markers_hg38.tsv / yleaf's markers | 40 / 26 / 21 MB | the same |
+| six kits opened 15 s apart, peak (37 MB at the start) | 203–240 MB | 190–193 MB |
+| six kits opened 3 s apart, peak; Y searches running at once | — | 225 MB; never more than one |
+| `yStates` kept in memory with every searched kit's results | about 3 MB a kit | none when the reads are kept |
+
+- `ChainFile(text:only:)` keeps the chains of the contigs asked for and skips the others' blocks as it reads, line by line
+  with no array of every line (the whole chain read that way held 32 MB, not 69). A Y search and the export's Y sites
+  read chrY's alone; the export's hg19 → hg38 liftover still reads the whole chain.
+- Y searches take turns app-wide (`HaplogroupFinder.yTurns`, Kit `TurnGate`): during a build every search runs far
+  longer than its 5 s, and searches started one after another held their data together.
+- Left: about 20 MB for a few seconds after the last search with no tool running (the calls' own work), and the app's
+  90 MB at rest after the six kits.

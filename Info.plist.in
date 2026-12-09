@@ -8,12 +8,13 @@
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleIconName</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>26.2</string>
+<key>CFBundleShortVersionString</key><string>26.3</string>
 <key>GenACGTStage</key><string>beta</string>
 <key>GenACGTRepository</key><string>Okungurov/GenACGT</string>
 <key>CFBundleVersion</key><string>__BUILD__</string>
 <key>NSHumanReadableCopyright</key><string>© 2026 Oleg Kungurov. Free software under the GNU GPL, version 3.</string>
 <key>LSMinimumSystemVersion</key><string>26.0</string>
+<key>LSEnvironment</key><dict><key>MallocLargeCache</key><string>0</string></dict>
 <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSAppleEventsUsageDescription</key><string>GenACGT writes to you in Messages about a run when you turn that on in Settings.</string>

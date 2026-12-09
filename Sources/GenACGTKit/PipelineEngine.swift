@@ -356,6 +356,8 @@ public actor PipelineRunner {
     private var running: [Int32: String] = [:]
     private(set) var isCancelled = false
     private var isPaused = false
+    /// The most memory the run's tools held together, sampled while they run (`MemoryPeak`), written at the run's end.
+    nonisolated let memoryPeak = MemoryPeak()
 
     public init(plan: PipelinePlan) {
         self.plan = plan
@@ -366,6 +368,18 @@ public actor PipelineRunner {
 
     public func run() async -> RunOutcome {
         let cpuAtStart = CPUTime.children()
+        // GenACGT's own footprint every 3 s for the whole run, so growth between steps is kept too.
+        // One sampler for the whole run: every tool running at that moment, parallel pieces included, and GenACGT's footprint.
+        let peak = memoryPeak
+        let me = getpid()
+        let watcher = Task {
+            while !Task.isCancelled {
+                peak.record(self.toolSamples())
+                if let bytes = MemoryPeak.footprintBytes(of: me) { peak.recordApp(bytes) }
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+        defer { watcher.cancel() }
         sink.write("# GenACGT \(plan.title) — \(Date.now.formatted(date: .abbreviated, time: .standard))")
         for note in plan.notes { sink.write("# \(note)") }
         var outcome: RunOutcome
@@ -393,6 +407,11 @@ public actor PipelineRunner {
                     try await body(StepContext(runner: self))
                 }
                 sink.write("   done in \(Duration.seconds(Date.now.timeIntervalSince(started)).formatted(.units(allowed: [.hours, .minutes, .seconds])))")
+                // What a step freed goes back to macOS: malloc otherwise keeps it (after the panel step of a 30x export,
+                // about 270 MB with almost nothing in it, 6 December 2026).
+                malloc_zone_pressure_relief(nil, 0)
+                if let bytes = MemoryPeak.footprintBytes(of: getpid()) { memoryPeak.recordApp(bytes) }
+                if let line = memoryPeak.appLine { sink.write(line) }
             }
             outcome = .succeeded
         } catch PipelineError.cancelled {
@@ -421,6 +440,7 @@ public actor PipelineRunner {
         }
         // The processor time the run's tools used, so a slowdown can be told apart later (user, system) from the log alone.
         sink.write(CPUTime.children().since(cpuAtStart).logLine)
+        if let peak = memoryPeak.summary { sink.write(peak) }
         switch outcome {
         case .succeeded: sink.write("# Finished")
         case .cancelled: sink.write("# Cancelled")
@@ -434,6 +454,13 @@ public actor PipelineRunner {
     }
 
     var runningPIDs: [Int32] { Array(running.keys) }
+
+    /// The resident memory of every tool running now, each under its name.
+    func toolSamples() -> [MemoryPeak.Sample] {
+        running.compactMap { pid, name in
+            MemoryPeak.residentBytes(of: pid).map { MemoryPeak.Sample(name: name, bytes: $0) }
+        }
+    }
 
     /// Why GenACGT stopped the run itself (`stop(because:)`), said as the run's end.
     private var stopReason: String?
@@ -479,11 +506,15 @@ public actor PipelineRunner {
     func runChains(_ chains: [CommandChain], parallel: Int, onEach: (@Sendable (PieceProgress) -> Void)? = nil) async throws {
         let limit = max(1, parallel)
         var progress = PieceProgress(total: chains.count)
+        var started: [Int: Date] = [:]
+        var times = PieceTimes()
+        let state = PieceTimes.State.now
         try await withThrowingTaskGroup(of: Int.self) { group in
             var next = 0
             func startNext() {
                 guard next < chains.count else { return }
                 let index = next, chain = chains[index]
+                started[index] = .now
                 group.addTask { try await self.runChain(chain); return index }
                 progress.running.insert(index)
                 next += 1
@@ -493,9 +524,13 @@ public actor PipelineRunner {
                 while let index = try await group.next() {
                     progress.running.remove(index)
                     progress.done.insert(index)
+                    if let start = started[index] {
+                        times.add(PieceTimes.label(chains[index], index: index), seconds: Date.now.timeIntervalSince(start))
+                    }
                     startNext()
                     onEach?(progress)
                 }
+                if let line = times.summary(start: state, end: .now) { sink.write(line) }
             } catch {
                 group.cancelAll()
                 cancelRunningAfterFailure()

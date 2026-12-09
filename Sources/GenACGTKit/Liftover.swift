@@ -21,30 +21,45 @@ public struct ChainFile: Sendable {
     private var chains: [String: [Chain]] = [:]
     public private(set) var chainCount = 0
 
-    public init(text: String) {
+    /// `only`: the canonical source contigs to keep ("Y"); the other chains' blocks are skipped as they are read
+    /// (9 December 2026: a Y search lifts chrY's markers only, and the whole GRCh38 → T2T chain held 69 MB; two loads of
+    /// it in one search, six kits opened one after another, and GenACGT reached 552 MB).
+    public init(text: String, only: Set<String>? = nil) {
         var current: Chain?
         var sourceCursor = 0
         var targetCursor = 0
         var sourceName = ""
+        var skipping = false
         func finish() {
             if let chain = current { chains[sourceName, default: []].append(chain) }
             current = nil
         }
-        for line in text.split(whereSeparator: \.isNewline) {
+        // Line by line, with no array of every line (a chain file has about a million).
+        var rest = Substring(text)
+        while !rest.isEmpty {
+            let end = rest.firstIndex(where: \.isNewline) ?? rest.endIndex
+            let line = rest[rest.startIndex..<end]
+            rest = end == rest.endIndex ? "" : rest[rest.index(after: end)...]
+            if line.isEmpty { continue }
             if line.hasPrefix("chain") {
                 finish()
+                skipping = false
                 // UCSC separates the header with spaces; some chains (WGS Extract's CHM13 ones) use tabs.
                 let f = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
                 guard f.count >= 12, let score = Int64(f[1]), let tStart = Int(f[5]), let tEnd = Int(f[6]),
                       let qSize = Int(f[8]), let qStart = Int(f[10]) else { continue }
                 sourceName = BuildDetector.canonical(String(f[2]))
+                if let only, !only.contains(sourceName) {
+                    skipping = true
+                    continue
+                }
                 current = Chain(score: score, sourceStart: tStart, sourceEnd: tEnd,
                                 target: BuildDetector.canonical(String(f[7])), targetSize: qSize,
                                 reverse: f[9] == "-", blocks: [])
                 sourceCursor = tStart
                 targetCursor = qStart
                 chainCount += 1
-            } else if current != nil {
+            } else if current != nil, !skipping {
                 let f = line.split(whereSeparator: { $0 == "\t" || $0 == " " })
                 guard let size = Int(f[0]) else { continue }
                 current!.blocks.append((sourceCursor, targetCursor, size))
@@ -60,11 +75,11 @@ public struct ChainFile: Sendable {
         for key in chains.keys { chains[key]!.sort { $0.score > $1.score } }
     }
 
-    /// Reads a .chain or .chain.gz file.
-    public static func load(_ url: URL) -> ChainFile? {
+    /// Reads a .chain or .chain.gz file; `only`, the chains of those canonical source contigs alone.
+    public static func load(_ url: URL, only: Set<String>? = nil) -> ChainFile? {
         guard let text = url.pathExtension == "gz" ? Gzip.text(of: url) : try? String(contentsOf: url, encoding: .utf8),
               !text.isEmpty else { return nil }
-        let chain = ChainFile(text: text)
+        let chain = ChainFile(text: text, only: only)
         return chain.chainCount > 0 ? chain : nil
     }
 

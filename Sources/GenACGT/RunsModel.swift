@@ -694,13 +694,16 @@ extension AppModel {
     /// yleaf's Y markers for the build, YFull's (when downloaded), and the mitochondrion: the panel VCF's sites beyond the chip's.
     nonisolated static func panelSites(build: GenomeBuild?, mitochondrionLength: Int?, data: URL?, yfull: YFullData?) -> [(chrom: String, position: Int)] {
         let name = build == .grch38 ? "WGS_hg38.txt" : "WGS_hg19.txt"
-        let yleaf = data.flatMap { Gzip.text(of: $0.appending(path: "yleaf/\(name).gz")) }.map(YMarkerFile.parse) ?? []
-        var yfullMarkers: [YFullMarker] = []
+        // Positions only: the markers' names and haplogroups (YFull's 415,000) are not needed here.
+        let yleaf = data.flatMap { Gzip.text(of: $0.appending(path: "yleaf/\(name).gz")) }.map(YMarkerFile.parse).map { $0.map(\.position) } ?? []
+        var yfullPositions: [Int] = []
         var chain: ChainFile?
-        if let yfull, yfull.isReady, let markers = YFullMarkers.read(yfull.markersURL) {
-            yfullMarkers = markers
-            if build == .grch37 { chain = ChainFile.load(yfull.hg19ChainURL) }
+        if let yfull, yfull.isReady, let positions = YFullMarkers.positions(yfull.markersURL) {
+            yfullPositions = positions
+            // YFull's positions are all on Y: chrY's chains alone.
+            if build == .grch37 { chain = ChainFile.load(yfull.hg19ChainURL, only: ["Y"]) }
         }
-        return VCFPanel.extraSites(build: build, mitochondrionLength: mitochondrionLength, yleaf: yleaf, yfull: yfullMarkers, chainHg38ToHg19: chain)
+        return VCFPanel.extraSites(build: build, mitochondrionLength: mitochondrionLength, yleafPositions: yleaf,
+                                   yfullPositions: yfullPositions, chainHg38ToHg19: chain)
     }
 }

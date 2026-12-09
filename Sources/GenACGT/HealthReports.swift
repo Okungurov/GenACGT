@@ -528,7 +528,7 @@ extension AppModel {
     /// A genome only on a build ClinVar has no positions for (T2T): the reads must be built on GRCh38 first. Nil when
     /// the kit has a GRCh37 or GRCh38 genome, is a chip, or holds nothing to build from; else the file that is in the way.
     func healthNeedsBuild(_ workspace: SessionWorkspace, session: WGSSession) -> URL? {
-        guard !workspace.isChipSession, let source = healthSource(workspace), !source.isChip,
+        guard !workspace.isChipSession, !kitCard(for: session).isYTest, let source = healthSource(workspace), !source.isChip,
               source.build != .grch37, source.build != .grch38, source.build != nil,
               buildInputs(workspace, session: session).contains(where: { !$0.isCandidates }) else { return nil }
         return source.url

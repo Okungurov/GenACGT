@@ -22,18 +22,18 @@ struct SessionDetail: View {
                 VStack(alignment: .leading, spacing: Space.xs) {
                     ReadsTile(sessionID: session.id, ref: session.folders[.input])
                         .gridProbe("source", area: "session")
+                    if let workspace = model.workspace, workspace.sessionID == session.id {
+                        // Make right under Source (9 December 2026, the person's wish): what Make writes shows in Source.
+                        MakeSection(workspace: workspace, session: session)
+                    }
                     ReferenceNotice(session: session)
                     if let workspace = model.workspace, workspace.sessionID == session.id {
                         // What stands in the way, with its fix; the person decides.
                         SessionProblems(workspace: workspace, session: session)
-                        // Source → Quality (how good it is) → Make → Run: what Make writes shows in Source, under the lab's files.
                         LaneCheckRow(workspace: workspace, session: session)
-                        // A Big Y VCF has no reads to judge; a Big Y reads the Y alone, which no health report reads.
-                        if !workspace.isBigYVCFSession { HealthSection(workspace: workspace, session: session) }
                         // A Big Y is left out by the row itself: the kit card read here made the whole page depend on
                         // everything the card reads, and drew it again with each.
                         if healthOn { HealthReportRow(workspace: workspace, session: session) }
-                        MakeSection(workspace: workspace, session: session)
                         RunSection(session: session)
                             .gridProbe("run", area: "session", edge: "set-in")
                             .padding(.leading, Space.xl)
@@ -227,16 +227,19 @@ struct ReadsTile: View {
     /// Source, its path, and its buttons; click it (or drop a folder on the window) to choose another folder.
     private var header: some View {
         HStack(spacing: Space.sm) {
-            Image(systemName: FolderRole.input.symbol).foregroundStyle(.tint).frame(width: 20)
+            // Finder's icon leads, the folder's path its help (9 December 2026, the person's rule).
+            if let url = ref?.url {
+                FinderButton(url: url)
+            } else {
+                Image(systemName: FolderRole.input.symbol).foregroundStyle(.tint).frame(width: 20)
+            }
             VStack(alignment: .leading, spacing: 1) {
                 HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
                     Text(FolderRole.input.title).font(.callout.weight(.semibold))
-                    Text(ref.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? "Choose or drop a folder")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(ref?.path ?? FolderRole.input.detail)
+                        .help(ref.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? FolderRole.input.detail)
+                    if ref == nil {
+                        Text("Choose or drop a folder").font(.caption).foregroundStyle(.tertiary).lineLimit(1)
+                    }
                 }
                 if workspace?.isBigYVCFSession == true {
                     Text("FTDNA’s Big Y VCF: calls on Y, no reads").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
@@ -314,6 +317,13 @@ struct ReadsTile: View {
             .help("More for Source")
         }
         .padding(Space.sm)
+        // Source Quality sits in the middle of Source's title (9 December 2026, the person's wish): its checks open in a
+        // window of their own. A Big Y VCF has no reads to judge.
+        .overlay {
+            if let workspace, let session, ref != nil, !workspace.isBigYVCFSession {
+                HealthSection(workspace: workspace, session: session, inline: true)
+            }
+        }
         .contentShape(Rectangle())
         .onTapGesture { choose() }
     }

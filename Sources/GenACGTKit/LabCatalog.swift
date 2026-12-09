@@ -11,6 +11,8 @@ public struct LabCatalog: Sendable, Codable {
         public var kitID: String?
         public var tests: [String]
         public var note: String?
+        /// The lab's Y capture test's name (Genopoisk's Strelka): a library enriched for the Y, like FTDNA's Big Y.
+        public var yCapture: String?
     }
 
     public struct Panel: Sendable, Codable {
@@ -64,6 +66,12 @@ public struct LabCatalog: Sendable, Codable {
             guard let pattern = lab.kitID, let expression = try? NSRegularExpression(pattern: "^(?:\(pattern))$") else { return false }
             return expression.firstMatch(in: kit, range: NSRange(kit.startIndex..., in: kit)) != nil
         }?.name
+    }
+
+    /// The name of a lab's Y capture test (Genopoisk: Strelka).
+    public func yCaptureName(lab: String?) -> String? {
+        guard let lab else { return nil }
+        return labs.first { $0.name.caseInsensitiveCompare(lab) == .orderedSame }?.yCapture
     }
 
     /// The panels a report text names, in the catalog's order.

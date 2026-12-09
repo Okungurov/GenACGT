@@ -63,7 +63,8 @@ public enum BinaryCatalog {
                 .map { $0.url.deletingLastPathComponent().path }
                 .filter { seen.insert($0).inserted }
         }
-        var env = base
+        // The app's malloc setting is the app's: the tools keep their own (`MallocLargeCache`).
+        var env = MallocLargeCache.forTools(base)
         let bins = folders([.program, .script])
         if !bins.isEmpty {
             env["PATH"] = (bins + [base["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"]).joined(separator: ":")

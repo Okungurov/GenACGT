@@ -106,6 +106,10 @@ struct ForensicsTests {
         ("NB501234:55:HXXXXBGXB:2:11101:1:1", "Illumina", "NextSeq 500/550", "HXXXXBGXB", "2"),
         ("V300012345L2C001R0010000123/1", "MGI", "DNBSEQ-G400", "V300012345", "2"),
         ("E100001234L1C001R0010000001", "MGI", "DNBSEQ-T7", "E100001234", "1"),
+        // GeneMind SURFSeq (Genopoisk), as sequenced and as a pipeline renamed it (the flow cell first).
+        ("AE01000000001:9:4P261111001US200001S2:L00:R005C024:0121:4416", "GeneMind", "SURFSeq 5000", "4P261111001US200001S2", "00"),
+        ("4P261111002US200002D2:9:strelka:L00:R018C035:0233:2328", "GeneMind", "SURFSeq 5000", "4P261111002US200002D2", "00"),
+        ("AE01-000000002:9:4P261111003US200003A2:L03:R001C003:0000:0132 1:N:0:TAACCTGC+AGTGGTAG", "GeneMind", "SURFSeq 5000", "4P261111003US200003A2", "03"),
     ])
     func instruments(name: String, vendor: String, model: String, flowcell: String, lane: String) {
         let instrument = InstrumentDetector.detect(readName: name)
@@ -113,6 +117,20 @@ struct ForensicsTests {
         #expect(instrument?.model == model)
         #expect(instrument?.flowcell == flowcell)
         #expect(instrument?.lane == lane)
+    }
+
+    @Test func surfSeqMachineAndPlatform() {
+        #expect(InstrumentDetector.detect(readName: "AE01000000001:9:4P261111001US200001S2:L00:R005C024:0121:4416")?.instrumentID == "AE01000000001")
+        #expect(InstrumentDetector.detect(readName: "4P261111002US200002D2:9:strelka:L00:R018C035:0233:2328")?.instrumentID == nil)
+        // The SAM specification has no PL for GeneMind: none is written, never ILLUMINA.
+        #expect(Pipelines.platformTag("GeneMind") == "")
+        #expect(KitCard.lab(forKitID: "GS123456") == "Genopoisk")
+        // Strelka is a Y capture, like Big Y-700: never a low-pass genome.
+        #expect(KitCard.yCaptureTest(lab: "Genopoisk") == "Y capture · Strelka")
+        #expect(KitCard.yCaptureTest(lab: "Nebula") == "Y capture")
+        var card = KitCard()
+        card.add(.testType, KitCard.yCaptureTest(lab: "Genopoisk"), source: "test")
+        #expect(card.isYCapture && card.isYTest && !card.isCapture)
     }
 
     @Test func sraNames() {
@@ -934,9 +952,17 @@ struct EndToEndTests {
         let export = Pipelines.export(request, folders: folders, plan: plan, tools: tools)
         #expect(await PipelineRunner(plan: export).run() == .succeeded, "log: \(export.logURL.path)")
         let output = Pipelines.exportOutput(request, .gedmatch, folders: folders)
-        #expect(output.lastPathComponent.hasSuffix(".GEDmatch.txt"))
-        let text = try String(contentsOf: output, encoding: .utf8)
-        #expect(FileManager.default.fileExists(atPath: output.path + ".zip"))
+        // GEDmatch's file is its zip alone, holding the table under its own name (no .txt beside it).
+        #expect(output.lastPathComponent.hasSuffix(".GEDmatch.zip"))
+        #expect(!FileManager.default.fileExists(atPath: output.deletingPathExtension().appendingPathExtension("txt").path))
+        let unzip = Process()
+        unzip.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        unzip.arguments = ["-p", output.path]
+        let pipe = Pipe()
+        unzip.standardOutput = pipe
+        try unzip.run()
+        let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        unzip.waitUntilExit()
         var got: [String: String] = [:]
         for row in text.split(separator: "\n") where !row.hasPrefix("#") {
             let f = row.split(separator: "\t").map(String.init)
@@ -955,7 +981,7 @@ struct EndToEndTests {
         #expect(await PipelineRunner(plan: allPlan).run() == .succeeded, "log: \(allPlan.logURL.path)")
         let exported = ProducedArtifact.read(log: allPlan.logURL)
         #expect(Set(exported.map { $0.url.lastPathComponent.components(separatedBy: "x.").last ?? "" })
-                == ["23andMe_v5.txt", "GEDmatch.txt", "panel.vcf", "genome.vcf.gz", "genome.g.vcf.gz"])
+                == ["23andMe_v5.txt", "GEDmatch.zip", "panel.vcf", "genome.vcf.gz", "genome.g.vcf.gz"])
         #expect(exported.count == 5)
         let table = try String(contentsOf: Pipelines.exportOutput(all, .twentyThreeAndMeV5, folders: allFolders), encoding: .utf8)
         var fromTable: [String: String] = [:]

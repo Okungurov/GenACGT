@@ -11,6 +11,8 @@ struct MakeSection: View {
     let workspace: SessionWorkspace
     let session: WGSSession
     @AppStorage("make.open") private var open = true
+    /// Read so the Health Report tile comes and goes with Settings › Health.
+    @AppStorage(HealthModule.key) private var healthEnabled = false
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
@@ -74,12 +76,12 @@ struct MakeSection: View {
             Text("In one click").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             HStack(alignment: .center, spacing: Space.sm) {
                 goalTile(.yfull, help: "The file YFull takes, with every step this kit still lacks (⌃⌥⌘Y): T2T with minibwa, the Y and MT reads picked from it, those aligned with bwa mem, then the Y and MT cut. Genomes and indexes are downloaded on the way; what is made already is not made again.")
-                goalTile(.health, help: "A health report, with every step this kit still lacks (⌃⇧⌘H): the person’s consent first, then ClinVar, PharmCAT, and AlphaMissense downloaded while a GRCh38 build runs when the kit has none, then the reading. Not a diagnosis.")
+                // Only once the person turned Health Reports on (Settings › Health; 9 December 2026, the person's
+                // rule), and never for a Y test: a Y capture or Big Y holds no genome to read for health.
+                if healthEnabled || HealthModule.isOn, !model.kitCard(for: session).isYTest {
+                    goalTile(.health, help: "A health report, with every step this kit still lacks (⌃⇧⌘H): the person’s consent first, then ClinVar, PharmCAT, and AlphaMissense downloaded while a GRCh38 build runs when the kit has none, then the reading. Not a diagnosis.")
+                }
             }
-            HealthModuleToggle()
-                .toggleStyle(.switch)
-                .font(.callout)
-                .help("Turns the Health Reports module on or off, as in Settings › Health. Off, the Health Report tile above does nothing.")
             if let goal = model.goal, goal.session == session.id {
                 HStack(spacing: Space.sm) {
                     ProgressView().controlSize(.small)

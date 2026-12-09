@@ -10,7 +10,7 @@ public struct MadeFile: Equatable, Sendable {
     /// The files that go with it (index, zip, the other mate).
     public var companions: [String]
 
-    private static let exports = [".23andMe_v5.txt", ".GEDmatch.txt", ".panel.vcf", ".genome.vcf.gz", ".genome.g.vcf.gz"]
+    private static let exports = [".23andMe_v5.txt", ".GEDmatch.txt", ".GEDmatch.zip", ".panel.vcf", ".genome.vcf.gz", ".genome.g.vcf.gz"]
 
     /// What `name` is, or nil when it is not GenACGT's naming (a lab's file, a name with no build or no coverage).
     public static func classify(_ name: String) -> MadeFile? {

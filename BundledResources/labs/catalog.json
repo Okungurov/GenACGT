@@ -109,6 +109,15 @@
       "tests": [
         "WGS"
       ]
+    },
+    {
+      "name": "Genopoisk",
+      "kitID": "GS\\d{6}",
+      "tests": [
+        "Y capture"
+      ],
+      "note": "GS + 6 digits (GS123456); Strelka, a Y capture like Big Y-700 (chrY read at about 50x, the rest of the genome at about 2x by off-target reads), on GeneMind SURFSeq 5000, told by its read names.",
+      "yCapture": "Strelka"
     }
   ],
   "panels": [

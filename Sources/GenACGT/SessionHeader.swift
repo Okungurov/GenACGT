@@ -41,7 +41,7 @@ struct SessionHeader: View {
                     let chip = model.workspace?.sessionID == session.id && (model.workspace?.isChipSession == true || model.workspace?.isBigYVCFSession == true)
                     let notForChips: Set<KitCard.Key> = [.instrument, .testDate, .coverage, .yCoverage, .readLength, .flowcells]
                     // A Big Y reads the Y alone: no genome coverage to measure or build (no Needs BAM), only Y coverage.
-                    let bigY = card[.testType]?.hasPrefix("Big Y") == true
+                    let bigY = card.isYTest
                     ForEach(orderedKeys.filter { !hidden.contains($0.rawValue) && !(chip && notForChips.contains($0)) && !(bigY && $0 == .coverage) && !(card.isCapture && ($0 == .coverage || $0 == .yCoverage)) && !(Self.methodKeys.contains($0) && card[$0] == nil) }, id: \.self) { key in
                         Group {
                             if key == .testType {

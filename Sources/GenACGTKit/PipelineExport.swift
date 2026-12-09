@@ -55,7 +55,7 @@ extension Pipelines {
         public var fileExtension: String {
             switch self {
             case .twentyThreeAndMeV5: "\(MicroarrayFormat.twentyThreeAndMeV5.fileSuffix).txt"
-            case .gedmatch: "\(MicroarrayFormat.gedmatch.fileSuffix).txt"
+            case .gedmatch: "\(MicroarrayFormat.gedmatch.fileSuffix).zip"
             case .panelVCF: "panel.vcf"
             case .genomeVCF: "genome.vcf.gz"
             case .genomeGVCF: "genome.g.vcf.gz"
@@ -224,20 +224,17 @@ extension Pipelines {
                 let groups = work.appending(path: "readgroups.txt")
                 try "*\t\(input.path)\t\(sample)\n".write(to: groups, atomically: true, encoding: .utf8)
 
-                // The chip's sites, and for the panel VCF every Y and mitochondrial one too: one pileup for all outputs.
-                var sites = request.manifest
-                if outputs.contains(.panelVCF) {
-                    sites.sites += request.panelSites.map {
-                        ManifestSite(rsid: ".", chrom: $0.chrom, position: $0.position, outputChrom: $0.chrom, outputPosition: $0.position)
-                    }
-                }
-                let regions = MicroarrayExport.regions(for: sites, contigs: request.contigs)
-                context.log("\(regions.count.formatted()) positions to read (\(request.manifest.sites.count.formatted()) on the panel\(outputs.contains(.panelVCF) ? ", \(request.panelSites.count.formatted()) Y and mitochondrial" : ""))")
-                guard !regions.isEmpty else { throw PipelineError.message("No manifest position lies on the input's chromosomes. Check the manifest's contig names and build.") }
+                // The chip's sites, and for the panel VCF every Y and mitochondrial one too: one pileup for all outputs. Kept as
+                // one integer a position, sorted and once each (`regionKeys`: the same positions as `regions(for:contigs:)`).
+                let keys = MicroarrayExport.regionKeys(manifest: request.manifest, extra: outputs.contains(.panelVCF) ? request.panelSites : [],
+                                                       contigs: request.contigs)
+                context.log("\(keys.count.formatted()) positions to read (\(request.manifest.sites.count.formatted()) on the panel\(outputs.contains(.panelVCF) ? ", \(request.panelSites.count.formatted()) Y and mitochondrial" : ""))")
+                guard !keys.isEmpty else { throw PipelineError.message("No manifest position lies on the input's chromosomes. Check the manifest's contig names and build.") }
 
-                let chunks = MicroarrayExport.chunks(regions, count: parallel * 2)
+                let chunks = MicroarrayExport.chunkRanges(keys.count, count: parallel * 2)
                 var chains: [CommandChain] = []
-                for (index, chunk) in chunks.enumerated() {
+                for (index, range) in chunks.enumerated() {
+                    let chunk = keys[range].map { MicroarrayExport.region($0, contigs: request.contigs) }
                     let regionFile = work.appending(path: String(format: "regions_%03d.tsv", index))
                     let calls = work.appending(path: String(format: "calls_%03d.tsv", index))
                     try MicroarrayExport.regionLines(chunk).joined(separator: "\n").appending("\n")
@@ -258,6 +255,17 @@ extension Pipelines {
                             ToolCommand(tools.bcftools, ["view", "-T", spans.path, "-Ou"]),
                             ToolCommand(tools.bcftools, ["query", "-f", "%CHROM\\t%POS\\t%REF\\t%ALT\\t[%GT]\\t[%DP]\\n"]),
                         ], stdout: calls))
+                        // The panel VCF's depths come from the reads themselves: a gVCF's block gives one depth for all of its
+                        // bases (chr1:630128 read 47 times, its block said 10), so the file would differ from the reads' own.
+                        if outputs.contains(.panelVCF) {
+                            let depth = work.appending(path: String(format: "depth_%03d.tsv", index))
+                            chains.append(CommandChain([
+                                ToolCommand(tools.bcftools, ["mpileup", "-f", request.reference.fasta.path, "-R", regionFile.path, "-G", groups.path,
+                                                             "-q", "20", "-Q", "20", "-d", "500", "-I", "-a", "FORMAT/AD,FORMAT/DP", "-Ou", input.path]),
+                                ToolCommand(tools.bcftools, ["call", "-m", "--ploidy-file", ploidy.path, "-S", samples.path, "-Ou"]),
+                                ToolCommand(tools.bcftools, ["query", "-f", "%CHROM\\t%POS\\t%REF\\t%ALT\\t[%GT]\\t[%DP]\\n"]),
+                            ], stdout: depth))
+                        }
                         continue
                     }
                     // -I: no indels. A chip's genotype is two letters, and an indel starting at its SNP was a second record
@@ -275,47 +283,85 @@ extension Pipelines {
                     context.progress(Double(done) / Double(total), "\(done) of \(total) chunks")
                 }
 
-                var text = ""
-                for index in 0..<chunks.count {
-                    text += (try? String(contentsOf: work.appending(path: String(format: "calls_%03d.tsv", index)), encoding: .utf8)) ?? ""
+                context.log(memoryNote("before reading the panel's chunks"))
+                let readsOnly = chipFromGVCF == nil
+                let callFiles = (0..<chunks.count).map { work.appending(path: String(format: "calls_%03d.tsv", $0)) }
+                let depthFiles = (0..<chunks.count).map { work.appending(path: String(format: "depth_%03d.tsv", $0)) }
+                // The chip's genotypes kept small and sorted (`PanelGenotypes`); one chromosome under two names, or a call of
+                // more than two letters, is read into the dictionary as before.
+                let genotypes = PanelGenotypes.read(callFiles, anchorIndels: !readsOnly)
+                let calls: [String: String] = genotypes == nil
+                    ? PanelCalls.read(callFiles, anchorIndels: !readsOnly, manifest: nil, minDepth: MicroarrayExport.minDepth).calls : [:]
+                let lookup: (String, Int) -> String? = { chrom, position in
+                    if let genotypes { return genotypes.genotype(chrom, position) }
+                    return calls["\(chrom):\(position)"]
                 }
-                if chipFromGVCF != nil { text = MicroarrayExport.anchorIndels(text) }
-                let calls = MicroarrayExport.parseCalls(text)
+                if let genotypes {
+                    context.log("The chip's genotypes: \(genotypes.count.formatted()) positions read")
+                } else {
+                    context.log("The chip's genotypes: read as before (a chromosome under two names, or a call of more than two letters)")
+                }
+                context.log(memoryNote("after reading the panel's chunks"))
                 // Not one SNP read is no file to hand on: a reference whose chromosomes are named or built unlike the BAM's
                 // reads nothing, and bcftools says nothing about it (a 23andMe file of 638,466 "--" once passed as made).
-                if let why = MicroarrayExport.nothingRead(calls: calls, sites: request.manifest.sites.count, source: request.bam,
+                if let why = MicroarrayExport.nothingRead(anyCalled: genotypes?.anyCalled ?? calls.values.contains(where: { $0 != "--" }),
+                                                          sites: request.manifest.sites.count, source: request.bam,
                                                           reference: request.reference.fasta) {
                     throw PipelineError.message(why)
                 }
+                // 23andMe v5 and GEDmatch are one table (they differ in the format's name on line 5): written once, a line at
+                // a time, beside the work, and each format's file is that table under its own header.
+                var table: (url: URL, header: String, summary: ExportSummary)?
                 for output in outputs {
                     let file = exportOutput(request, output, folders: folders)
                     if let format = output.microarray {
-                        var (table, summary) = MicroarrayExport.render(manifest: request.manifest, calls: calls, sex: sex, format: format,
-                                                                       source: "\(request.bam.lastPathComponent), panel \(request.manifestName)")
-                        try table.write(to: file, atomically: true, encoding: .utf8)
+                        if table == nil {
+                            let url = work.appending(path: "chip-table.txt")
+                            let written = try MicroarrayExport.writeTable(manifest: request.manifest, sex: sex, format: .twentyThreeAndMeV5,
+                                                                          source: "\(request.bam.lastPathComponent), panel \(request.manifestName)",
+                                                                          to: url, lookup: lookup)
+                            table = (url, written.header, written.summary)
+                            context.log(memoryNote("after writing the chip's table"))
+                        }
+                        guard let table else { continue }
+                        var summary = table.summary
+                        // GEDmatch's file is its zip alone: the table is written beside the work, zipped under its own name, and
+                        // the text goes (no second copy of the same table in the kit's folder).
+                        let text = format == .gedmatch ? work.appending(path: file.deletingPathExtension().lastPathComponent + ".txt") : file
+                        try MicroarrayExport.copyTable(table.url, header: table.header, as: format, to: text)
                         summary.output = file.path
                         // The summary goes into the database with the file (file_results kind export), not beside it.
                         FileResults.write("export", try JSONEncoder().encode(summary), for: file)
                         context.log("\(output.title): \(summary.called.formatted()) of \(summary.sites.formatted()) SNPs called (\(summary.callRate.formatted(.percent.precision(.fractionLength(1))))), \(summary.heterozygous.formatted()) heterozygous")
-                        var companions: [String] = []
                         if format == .gedmatch {
-                            let zip = URL(fileURLWithPath: file.path + ".zip")
-                            try? FileManager.default.removeItem(at: zip)
-                            try await context.run([CommandChain([ToolCommand(URL(fileURLWithPath: "/usr/bin/zip"), ["-j", "-q", zip.path, file.path])])], parallel: 1)
-                            companions.append(zip.path)
+                            try? FileManager.default.removeItem(at: file)
+                            try await context.run([CommandChain([ToolCommand(URL(fileURLWithPath: "/usr/bin/zip"), ["-j", "-q", file.path, text.path])])], parallel: 1)
+                            try? FileManager.default.removeItem(at: text)
                         }
                         try record(ProducedArtifact(stage: .export, assembly: request.assembly(for: output), path: file.path,
-                                                    companions: companions, coverage: request.coverage), log: log)
+                                                    coverage: request.coverage), log: log)
                     } else if output == .panelVCF {
-                        let records = VCFExport.panelRecords(query: text, manifest: request.manifest, minDepth: MicroarrayExport.minDepth)
                         let contigs = VCFExport.mainContigs(request.contigs)
-                        let vcf = VCFExport.header(sample: sample, build: request.build?.title ?? "unknown", contigs: contigs,
-                                                   source: "\(request.bam.lastPathComponent), panel \(request.manifestName) with Y and MT", kind: "panel VCF",
-                                                   sites: "the chip's positions (\(request.manifestName)); Y markers of yleaf (Erasmus MC, GPL-3.0) and of YFull's YTree (YFull, CC BY 4.0) placed by YBrowse (YSEQ); the mitochondrion on rCRS (NCBI)")
-                            + VCFExport.body(records, order: contigs.map(\.name))
-                        try vcf.write(to: file, atomically: true, encoding: .utf8)
-                        let called = records.filter { $0.genotype != nil }.count
-                        context.log("Panel VCF: \(records.count.formatted()) sites with reads, \(called.formatted()) called")
+                        let header = VCFExport.header(sample: sample, build: request.build?.title ?? "unknown", contigs: contigs,
+                                                      source: "\(request.bam.lastPathComponent), panel \(request.manifestName) with Y and MT", kind: "panel VCF",
+                                                      sites: "the chip's positions (\(request.manifestName)); Y markers of yleaf (Erasmus MC, GPL-3.0) and of YFull's YTree (YFull, CC BY 4.0) placed by YBrowse (YSEQ); the mitochondrion on rCRS (NCBI)")
+                        // The panel VCF's lines: from the reads' pileup of the same positions (the depth chunks beside a gVCF, the
+                        // calls themselves without one), written as they are read.
+                        let lines = readsOnly ? callFiles : depthFiles
+                        let streamed = try PanelVCFStream.write(header: header, files: lines, manifest: request.manifest,
+                                                                minDepth: MicroarrayExport.minDepth, order: contigs.map(\.name), to: file)
+                        if let disorder = streamed.outOfOrder {
+                            // The chunks were out of the genome's order: the records are gathered and sorted as before.
+                            context.log("Panel VCF: the chunks are out of the genome's order (\(disorder)); gathered and sorted instead")
+                            let records = PanelCalls.read(lines, anchorIndels: false, manifest: request.manifest,
+                                                          minDepth: MicroarrayExport.minDepth, wantCalls: false).records
+                            try VCFExport.write(header: header, records: records, order: contigs.map(\.name), to: file)
+                            let called = records.filter { $0.genotype != nil }.count
+                            context.log("Panel VCF: \(records.count.formatted()) sites with reads, \(called.formatted()) called")
+                        } else {
+                            context.log("Panel VCF: \(streamed.sites.formatted()) sites with reads, \(streamed.called.formatted()) called (streamed)")
+                        }
+                        context.log(memoryNote("after the panel VCF"))
                         try record(ProducedArtifact(stage: .export, assembly: request.assembly(for: output), path: file.path,
                                                     coverage: request.coverage), log: log)
                     }
@@ -402,4 +448,15 @@ extension Pipelines {
         result.reference = request.build?.rawValue
         return result
     }
+}
+
+
+/// The app's own memory now, for the run's log: where in a step the footprint grows (7 December 2026: PersonC's export
+/// panel step went from 174 to 1,046 MB, and the log could not say which part).
+func memoryNote(_ stage: String) -> String {
+    // Both what the app holds and what is left once malloc gives its freed pages back: the gap is memory nothing uses.
+    let held = (MemoryPeak.footprintBytes(of: getpid()) ?? 0) >> 20
+    malloc_zone_pressure_relief(nil, 0)
+    let live = (MemoryPeak.footprintBytes(of: getpid()) ?? 0) >> 20
+    return "   GenACGT's memory \(stage): \(held) MB, \(live) MB once freed memory went back"
 }

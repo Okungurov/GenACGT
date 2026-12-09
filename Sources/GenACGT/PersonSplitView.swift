@@ -90,15 +90,13 @@ struct PeopleInSample: View {
             if let split = model.personSplit(for: file) {
                 ForEach(split.men + [split.woman].compactMap { $0 }, id: \.label) { man in
                     HStack(spacing: Space.sm) {
+                        FinderButton(url: URL(fileURLWithPath: man.file))
                         Image(systemName: man.yfull == nil && man.yleaf == nil ? "person" : "y.circle").foregroundStyle(.secondary)
                         Text(man.label).font(.callout.weight(.medium))
                         if man.yfull != nil || man.yleaf != nil { Text("Y \(man.branch)").font(.callout) }
                         if let mt = man.mt { Text("mt \(mt)?").font(.callout).help("Given by share: the biggest mtDNA to man 1, the next to man 2, the next to the woman. The reads can’t prove whose it is.") }
                         if let f = man.yfull { Text(String(format: "%.0f%% of its markers agree", f.pathAgreement * 100)).font(.caption).foregroundStyle(.secondary) }
                         Spacer(minLength: 0)
-                        Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: man.file)]) }
-                            .labelStyle(.iconOnly).buttonStyle(.borderless)
-                            .help(URL(fileURLWithPath: man.file).lastPathComponent)
                     }
                 }
                 if !split.mt.isEmpty {

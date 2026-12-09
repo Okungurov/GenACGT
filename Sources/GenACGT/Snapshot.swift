@@ -141,6 +141,18 @@ enum Snapshot {
                 print("SOURCE-BACK inputs \(model.workspace?.inputs.count ?? -1); last history lines: \(history)")
             }
         }
+        // source-quality: the kit's Source Quality in its own window.
+        if only?.contains("source-quality") ?? true, let session = model.selectedSessionID {
+            model.openWindowAction?(id: SourceQualityWindow.id, value: session)
+            try? await Task.sleep(for: .seconds(1.5))
+            let window = NSApp.windows.first { $0.title.hasPrefix("Source Quality") && $0.isVisible }
+            for mode in ["light", "dark"] {
+                NSApp.appearance = NSAppearance(named: mode == "light" ? .aqua : .darkAqua)
+                try? await Task.sleep(for: .seconds(1))
+                capture(to: "\(dir)/source-quality-\(mode).png", window: window)
+            }
+            window?.close()
+        }
         // health-preparing: the Health Report window while what it reads with comes (ClinVar, AlphaMissense half-way).
         if only?.contains("health-preparing") ?? true, let session = model.selectedSessionID {
             model.recordHealthConsent(session, person: "A. Example")
@@ -319,7 +331,7 @@ enum Snapshot {
                 .overlay(alignment: .topTrailing) {
                     // The tests' colours beside the builds', as TestKindBadge draws them.
                     HStack(spacing: Space.xs) {
-                        ForEach([("WGS", TestKind.genome), ("WGS", .lowPass), ("Chip", .chip), ("Big Y-700", .yOnly), ("Capture", .capture), ("WGS", .mixed), ("WGS", .cutOut)], id: \.1) { text, kind in
+                        ForEach([("WGS", TestKind.genome), ("WGS", .lowPass), ("Chip", .chip), ("Big Y-700", .onBuild(.grch38)), ("Capture", .capture), ("Strelka", .onBuild(.t2t)), ("WGS", .mixed), ("WGS", .cutOut)], id: \.1) { text, kind in
                             Text(text).font(.caption2.weight(.bold)).foregroundStyle(Palette.test(kind))
                         }
                         ForEach(ReferenceBuild.allCases, id: \.self) { BuildTag(build: $0) }

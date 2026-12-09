@@ -515,9 +515,11 @@ private struct DrawerRow: View {
         VStack(alignment: .leading, spacing: Space.xs) {
             ForEach(made) { artifact in
                 HStack(spacing: Space.sm) {
-                    Image(systemName: artifact.isDeleted ? "trash.slash" : "doc")
-                        .foregroundStyle(artifact.isDeleted ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.tint))
-                        .frame(width: 16)
+                    if artifact.isDeleted {
+                        Image(systemName: "trash.slash").foregroundStyle(.tertiary).frame(width: 20)
+                    } else {
+                        FinderButton(url: artifact.url)
+                    }
                     Text(artifact.url.lastPathComponent)
                         .strikethrough(artifact.isDeleted)
                         .lineLimit(1).truncationMode(.middle)
@@ -525,11 +527,6 @@ private struct DrawerRow: View {
                           artifact.isDeleted ? "deleted" : nil].compactMap { $0 }.joined(separator: " · "))
                         .foregroundStyle(.secondary).lineLimit(1).fixedSize()
                     Spacer(minLength: Space.sm)
-                    if !artifact.isDeleted {
-                        Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([artifact.url]) }
-                            .labelStyle(.iconOnly).buttonStyle(.borderless)
-                            .help("Show \(artifact.url.lastPathComponent) in Finder")
-                    }
                 }
                 .font(.caption)
             }
@@ -674,12 +671,19 @@ struct TestKindBadge: View {
     static func describe(_ card: KitCard) -> (text: String, help: String, kind: TestKind) {
         let test = card[.testType] ?? ""
         if test.hasPrefix("Microarray") { return ("Chip", "A chip test (\(test)): chosen SNPs, not a genome", .chip) }
-        if test.hasPrefix("Big Y") { return (test, "\(test): FTDNA’s Y test, the Y chromosome only", .yOnly) }
+        // A Y test wears its reference's colour (9 December 2026, the person's rule: Big Y on GRCh38 orange, Strelka on T2T red);
+        // teal when the build is not known.
+        let yKind = reference(of: card).map(TestKind.onBuild) ?? .yOnly
+        if test.hasPrefix("Big Y") { return (test, "\(test): FTDNA’s Y test, the Y chromosome only", yKind) }
+        if card.isYCapture {
+            let name = test.components(separatedBy: " · ").dropFirst().first ?? "Y capture"
+            return (name, "\(test)\(card[.lab].map { " (\($0))" } ?? ""): a library enriched for the Y chromosome, a Y test like Big Y-700. The rest of the genome is read thinly by reads the capture let through, so it is not a whole genome and not low pass.\(reference(of: card).map { " Its reads are on \($0.short), whose colour it wears." } ?? "")", yKind)
+        }
         if test.hasPrefix(KitCard.captureTest) {
             let report = card[.labReport].map { "\n\n" + $0 } ?? ""
             return ("Capture", "\(test): the library was enriched by hybridisation capture, so the reads sit on chosen sites (a panel such as 1240K, the Y, the mitochondrion) and a mean depth over the whole genome says nothing. Typical of ancient DNA; not a whole genome and not low pass." + report, .capture)
         }
-        if test.hasPrefix("Y and MT") { return ("Y cut", "Y and MT only, cut from a genome (for YFull)", .yOnly) }
+        if test.hasPrefix("Y and MT") { return ("Y cut", "Y and MT only, cut from a genome (for YFull)", yKind) }
         // Cards stored before Health held it said so in Test ("Whole genome · mixed sample").
         if test.contains("mixed") || card[.health]?.hasPrefix("Unusable") == true {
             return ("WGS", "Whole genome, but the sample holds DNA of more than one person: unusable", .mixed)

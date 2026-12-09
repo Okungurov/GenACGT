@@ -53,10 +53,6 @@ struct FoldersSettings: View {
         let url = Store.url
         return LabeledContent {
             HStack(spacing: Space.sm) {
-                Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .help("Show \(url.lastPathComponent) in the Finder")
                 Button("Move…") { chooseDatabaseFolder() }
                     .fixedSize()
                     .disabled(model.runs.isBusy || Store.isOverridden)
@@ -70,7 +66,7 @@ struct FoldersSettings: View {
                 }
                 .help(url.path)
             } icon: {
-                Image(systemName: "externaldrive").foregroundStyle(.tint)
+                FinderButton(url: url)
             }
         }
     }
@@ -107,12 +103,6 @@ struct FoldersSettings: View {
         let url = model.sharedFolder(role)
         return LabeledContent {
             HStack(spacing: Space.sm) {
-                if let url {
-                    Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .help("Show \(url.lastPathComponent) in the Finder")
-                }
                 if let move, url != nil {
                     Button("Move…") {
                         Task { if let target = await FolderPicker.choose(role: role, current: url, message: "Choose the new Reference Genome folder. Its files move there.") { move(target) } }
@@ -136,7 +126,7 @@ struct FoldersSettings: View {
                     .foregroundStyle(url == nil ? .secondary : .primary)
                     .help(url?.path ?? fallback)
             } icon: {
-                Image(systemName: role.symbol).foregroundStyle(.tint)
+                if let url { FinderButton(url: url) } else { Image(systemName: role.symbol).foregroundStyle(.tint) }
             }
         }
     }
@@ -300,15 +290,7 @@ struct ReferencesSettings: View {
     private var folderHeader: some View {
         let exists = FileManager.default.fileExists(atPath: shownFolder.path)
         return HStack(spacing: Space.sm) {
-            Button { NSWorkspace.shared.activateFileViewerSelecting([shownFolder]) } label: {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: "/System/Library/CoreServices/Finder.app"))
-                    .resizable()
-                    .frame(width: 20, height: 20)
-            }
-            .buttonStyle(.borderless)
-            .disabled(!exists)
-            .help(exists ? "Show the folder in Finder" : "The folder is made with the first download")
-            .accessibilityLabel("Show in Finder")
+            FinderButton(url: shownFolder, help: exists ? "Show the folder in Finder" : "The folder is made with the first download")
             Text((shownFolder.path as NSString).abbreviatingWithTildeInPath)
                 .lineLimit(1)
                 .truncationMode(.middle)

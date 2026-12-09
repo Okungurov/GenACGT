@@ -103,6 +103,10 @@ struct ExportSheet: View {
     /// A gVCF made before from a BAM (by the BAM's id), with the chip's blocks: the microarray files are read from it.
     @State private var baseGVCF: [String: URL] = [:]
     @State private var loaded = false
+    /// The kit's export files already here, by name, and when each was made (`findMade`).
+    @State private var made: [String: Date] = [:]
+    /// Files here already that the person asked to make again (Make Again).
+    @State private var remake: Set<Item> = []
 
     @State private var panelChoice: String?
     @State private var panels: [PanelLibrary.Entry] = []
@@ -174,6 +178,7 @@ struct ExportSheet: View {
         .noInitialFocus()
         .task { await load() }
         .onChange(of: source(.microarray)?.id) { rebuildManifest() }
+        .onChange(of: Item.allCases.map { fileName($0) ?? "" }) { findMade() }
     }
 
     // MARK: Sources
@@ -195,16 +200,25 @@ struct ExportSheet: View {
 
     /// The BAM and CRAM files a kind can read, the one that suits it first.
     private func candidates(_ group: Kind) -> [AlignedSource] {
-        func on(_ wanted: GenomeBuild?...) -> [AlignedSource] { wanted.flatMap { build in wholes.filter { self.build($0) == build } } }
+        // Of one build, a BAM before a CRAM: reading by region decodes a whole CRAM slice at every jump, and the panel's
+        // million positions are a jump each (PersonC on the M1, 8 December 2026: the panel step 11 minutes from the CRAM,
+        // 2:45 from the BAM, the whole export 43 against 33). The person can still pick the CRAM under From.
+        func on(_ wanted: GenomeBuild?...) -> [AlignedSource] {
+            wanted.flatMap { build in
+                let same = wholes.filter { self.build($0) == build }
+                return same.filter { !$0.url.isCRAM } + same.filter { $0.url.isCRAM }
+            }
+        }
         switch group {
         // Any file with a Y: T2T reads it best, and the candidates' build is made for this.
         // Any file with a Y: T2T reads it best, the candidates' build (bwa mem, made for this) before a whole T2T.
         case .yfull:
             let t2t = sources.filter(\.isT2T)
             return t2t.filter { AssemblyPart.isCandidates($0.assembly) } + t2t.filter { !AssemblyPart.isCandidates($0.assembly) } + sources.filter { !$0.isT2T }
-        // The chip's positions are GRCh37's; a GRCh38 BAM is read through the liftover; any other build takes a BED
-        // panel of its own (the panel then says whether it fits).
-        case .microarray: return on(.grch37, .grch38, nil, .t2t, .ncbi36)
+        // GRCh38 first, the kit's main build (its BAM or its CRAM): the chip's GRCh37 positions are read through the
+        // liftover (99.937% against HG002's truth, the same as from a GRCh37 build); any other build takes a BED panel of
+        // its own (the panel then says whether it fits).
+        case .microarray: return on(.grch38, .grch37, nil, .t2t, .ncbi36)
         case .genome: return on(.grch38, .grch37, .t2t, nil, .ncbi36)
         case .archive: return sources.filter { $0.url.pathExtension.lowercased() == "bam" }
         }
@@ -299,6 +313,9 @@ struct ExportSheet: View {
     /// Why this file can't be made from the BAM its kind reads, or nil.
     private func whyNot(_ item: Item) -> String? {
         guard let source = source(item.kind) else { return nil }
+        if let date = madeAlready(item) {
+            return "Here already: made \(date.formatted(date: .abbreviated, time: .shortened)) from this kit’s \(build(source)?.short ?? "") file"
+        }
         let build = build(source)
         switch item {
         case .panelVCF:
@@ -315,12 +332,28 @@ struct ExportSheet: View {
 
     private func toggle(_ item: Item) -> some View {
         let unavailable = whyNot(item.kind) != nil ? "" : whyNot(item)
-        return Toggle(isOn: Binding(get: { chosen.contains(item) && unavailable == nil }, set: { choose(item, $0) })) {
-            Text(item.title)
-            Text(unavailable.flatMap { $0.isEmpty ? nil : $0 } ?? item.detail)
+        let here = whyNot(item.kind) == nil && madeAlready(item) != nil
+        return HStack(spacing: Space.sm) {
+            Toggle(isOn: Binding(get: { chosen.contains(item) && unavailable == nil }, set: { choose(item, $0) })) {
+                if here {
+                    // As References marks a genome that is in the folder: the green check.
+                    Label { Text(item.title) } icon: { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
+                } else {
+                    Text(item.title)
+                }
+                Text(unavailable.flatMap { $0.isEmpty ? nil : $0 } ?? item.detail)
+            }
+            .disabled(unavailable != nil)
+            .help(here ? "This file is in the kit’s folder already; Make Again makes it once more and replaces it" : item.detail)
+            if here {
+                Button("Make Again") {
+                    remake.insert(item)
+                    choose(item, true)
+                }
+                .controlSize(.small)
+                .help("Make \(item.title) once more from this file; the one here is replaced")
+            }
         }
-        .disabled(unavailable != nil)
-        .help(item.detail)
     }
 
     /// A mixed sample: its men's Y apart, not one cut of them all.
@@ -374,32 +407,54 @@ struct ExportSheet: View {
 
     /// What the export writes: each ticked item and its file's name.
     private var files: [File] {
+        Item.allCases.filter { ticked($0.kind).contains($0) }.compactMap { item in
+            guard let name = fileName(item) else { return nil }
+            let companion = item.output.map { $0.readsGenome ? " + .tbi" : "" } ?? ""
+            return File(item: item, name: name + companion)
+        }
+    }
+
+    /// The name of the file an item writes from the file its kind reads, ticked or not; nil when it can't be named yet.
+    private func fileName(_ item: Item) -> String? {
         let kit = model.kit(for: session)
-        var result: [File] = []
-        for item in Item.allCases where ticked(item.kind).contains(item) {
-            let source = source(item.kind)
-            let depth = source.flatMap { model.coverage(of: $0, known: coverage) }
-            switch item {
-            case .yfull:
-                if usesChain {
-                    result.append(File(item: item, name: "Named when its T2T is built"))
-                } else if let source {
-                    result.append(File(item: item, name: ArtifactNaming.fileName(kit: kit, assembly: source.assembly + AssemblyPart.yAndMT,
-                                                                                 coverage: depth ?? model.kitCard(for: session).coverage, ext: "bam")))
-                }
-            case .cram:
-                if let source { result.append(File(item: item, name: ArtifactNaming.fileName(kit: kit, assembly: source.assembly, coverage: depth, ext: "cram"))) }
-            default:
-                guard let output = item.output, let source else { continue }
-                // Same rule as Pipelines.ExportRequest.assembly(for:), so the sheet shows the real name.
-                let assembly = output.microarray != nil
-                    ? manifest.map { ($0.outputBuild ?? $0.build)?.rawValue ?? "unknown" } ?? "GRCh37"
-                    : build(source)?.rawValue ?? "unknown"
-                result.append(File(item: item, name: ArtifactNaming.fileName(kit: kit, assembly: assembly, coverage: depth, ext: output.fileExtension)
-                                   + (output == .gedmatch ? " + .zip" : output.readsGenome ? " + .tbi" : "")))
+        guard let source = source(item.kind) else { return nil }
+        let depth = model.coverage(of: source, known: coverage)
+        switch item {
+        case .yfull:
+            if usesChain { return item == .yfull && ticked(.yfull).contains(.yfull) ? "Named when its T2T is built" : nil }
+            return ArtifactNaming.fileName(kit: kit, assembly: source.assembly + AssemblyPart.yAndMT,
+                                           coverage: depth ?? model.kitCard(for: session).coverage, ext: "bam")
+        case .cram:
+            return ArtifactNaming.fileName(kit: kit, assembly: source.assembly, coverage: depth, ext: "cram")
+        default:
+            guard let output = item.output else { return nil }
+            // Same rule as Pipelines.ExportRequest.assembly(for:), so the sheet shows the real name.
+            let assembly = output.microarray != nil
+                ? manifest.map { ($0.outputBuild ?? $0.build)?.rawValue ?? "unknown" } ?? "GRCh37"
+                : build(source)?.rawValue ?? "unknown"
+            return ArtifactNaming.fileName(kit: kit, assembly: assembly, coverage: depth, ext: output.fileExtension)
+        }
+    }
+
+    /// The kit's files of these names already here (recorded, not deleted, on the disk), with when they were made: the
+    /// Export sheet shows them as made and does not make them again unless asked (6 December 2026: an export ticked by
+    /// habit made a 30x kit's every file again, twelve minutes, when they lay in its Microarray folder).
+    private func findMade() {
+        var found: [String: Date] = [:]
+        for item in Item.allCases {
+            guard let name = fileName(item), name != "Named when its T2T is built" else { continue }
+            let records = workspace.artifacts.filter { !$0.isDeleted && URL(fileURLWithPath: $0.path).lastPathComponent == name }
+            if let record = records.max(by: { $0.createdAt < $1.createdAt }), FileManager.default.fileExists(atPath: record.path) {
+                found[name] = record.createdAt
             }
         }
-        return result
+        made = found
+    }
+
+    /// When this item's file was made, if it is here already and not asked for again.
+    private func madeAlready(_ item: Item) -> Date? {
+        guard !remake.contains(item), let name = fileName(item) else { return nil }
+        return made[name]
     }
 
     // MARK: Checks
@@ -415,7 +470,14 @@ struct ExportSheet: View {
                 continue
             }
             let reference = workspace.reference(matching: forensics) ?? workspace.reference
+            // No reference here yet, but its build can be fetched: the export is not blocked; it fetches the genome first.
+            let fetchable = reference == nil && [GenomeBuild.grch37, .grch38, .t2t].contains(forensics.identity.build ?? .ncbi36)
             findings += workspace.findings(for: .export, session: session, input: forensics, reference: reference)
+                .filter { !(fetchable && $0.title == "No reference genome") }
+            if fetchable {
+                findings.append(GuardianFinding(level: .note, title: "Downloads the reference first",
+                    detail: "The \(forensics.identity.build?.short ?? "") reference is not in the Reference Genome folder: GenACGT fetches it (shown in Active), then starts the export by itself."))
+            }
             if let depth = model.coverage(of: source, known: coverage), depth < 10 {
                 findings.append(GuardianFinding(level: .note, title: "Low coverage: \(ArtifactNaming.coverageText(depth))",
                     detail: "Below 10x many SNPs have fewer than \(MicroarrayExport.minDepth) reads and become --. Low-pass kits (MyHeritage CRAMs are about 2x) need imputation for a complete file; GEDmatch still matches on the SNPs that are called."))
@@ -492,7 +554,22 @@ struct ExportSheet: View {
             else { requests.append((source, genomeOutputs)) }
         }
         for (source, outputs) in requests {
-            guard let request = request(source, outputs: outputs) else { continue }
+            // No reference in the Reference Genome folder yet: the export starts by fetching it, shown in Active (it was
+            // silently dropped before, so the button did nothing). Export again once it is here.
+            guard let request = request(source, outputs: outputs) else {
+                // No reference yet: fetch it, then the export starts by itself (not a second click).
+                if let build = build(source), workspace.reference(for: build) == nil, let forensics = source.forensics {
+                    jobs.append(.init(title: "Download the \(build.short) reference, then export") { model in
+                        model.offerReferenceDownload(build, why: "Export", startNow: true) { [self] in
+                            guard let workspace = model.workspace,
+                                  let reference = workspace.reference(matching: forensics) ?? workspace.reference(for: build),
+                                  let request = request(source, outputs: outputs, reference: reference) else { return }
+                            model.startExport(request)
+                        }
+                    })
+                }
+                continue
+            }
             let title = "Export " + outputs.map(\.runTitle).joined(separator: ", ")
             jobs.append(.init(title: title) { $0.startExport(request) })
         }
@@ -506,8 +583,8 @@ struct ExportSheet: View {
         return jobs
     }
 
-    private func request(_ source: AlignedSource, outputs: [Pipelines.ExportOutput]) -> Pipelines.ExportRequest? {
-        guard let forensics = source.forensics, let reference = workspace.reference(matching: forensics) ?? workspace.reference else { return nil }
+    private func request(_ source: AlignedSource, outputs: [Pipelines.ExportOutput], reference given: ReferenceStatus? = nil) -> Pipelines.ExportRequest? {
+        guard let forensics = source.forensics, let reference = given ?? workspace.reference(matching: forensics) ?? workspace.reference else { return nil }
         // The whole-genome VCFs read no panel: a run of them alone carries an empty one.
         let needsPanel = outputs.contains(where: \.readsPanelSites)
         guard let panel = needsPanel ? manifest : manifest ?? MicroarrayManifest.parse("") else { return nil }
@@ -538,6 +615,7 @@ struct ExportSheet: View {
             panelChoice = panels.first?.id
         }
         baseGVCF = await findBaseGVCFs()
+        findMade()
         // Run › Export › one file: that one alone. Else the gVCF is the base everything else is read from: ticked when the
         // sheet opens, unless its BAM has one already.
         if let only = model.exportOnly {

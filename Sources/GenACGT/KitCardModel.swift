@@ -179,7 +179,14 @@ extension AppModel {
                     card.facts.removeAll { $0.key == .coverage }
                 } else {
                     // What the test is; what is wrong with the sample (mixed) is Health's.
-                    if !card.isCapture { card.replace(.testType, "Whole genome", source: "the lab's reads (FASTQ, BAM, or CRAM)") }
+                    // A Y capture (Genopoisk's Strelka) reads Y many times deeper than the rest: a Y test, not a low-pass genome.
+                    if !card.isCapture, let genome = measured.first(where: \.coversGenome), let y = genome.yDepth,
+                       let depth = genome.meanDepth, depth > 0, y / depth >= KitCard.yCaptureRatio {
+                        card.replace(.testType, KitCard.yCaptureTest(lab: card[.lab]),
+                                     source: String(format: "chrY read at %.1fx against %.1fx over the genome: a library enriched for the Y", y, depth))
+                    } else if !card.isCapture {
+                        card.replace(.testType, "Whole genome", source: "the lab's reads (FASTQ, BAM, or CRAM)")
+                    }
                 }
             }
             // Statistics of the session's files: the lab's file first, then GenACGT's builds.

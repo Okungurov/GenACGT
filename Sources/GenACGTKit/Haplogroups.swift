@@ -737,7 +737,9 @@ public struct HaplogroupResults: Sendable, Equatable, Codable {
         chipRule = Self.currentChipRule
         yfull = calls.yfull
         yfullChip = calls.yfullChip
-        yStates = calls.yfullStates
+        // With the reads kept, the counts per branch say nothing they don't, and held about 3 MB a kit in memory
+        // (30,000 branch names and pairs; 9 December 2026): only a search without its reads keeps them.
+        yStates = calls.pileup == nil ? calls.yfullStates : nil
         yAnchor = calls.yfullAnchor
         if let pileup = calls.pileup { yPileup = pileup; pileupRef = nil }
     }
@@ -763,6 +765,10 @@ public struct HaplogroupResults: Sendable, Equatable, Codable {
 }
 
 public enum HaplogroupFinder {
+    /// Y searches take turns, app-wide: each holds YFull's tree and markers (about 120 MB) while samtools reads chrY, and
+    /// six kits opened one after another ran six at once (9 December 2026).
+    public static let yTurns = TurnGate()
+
     public enum Failure: Error, LocalizedError {
         case noIndex(String), needsReference(String), noChromosome(String), notOnMTree, missingData(String), tool(String)
         public var errorDescription: String? {
@@ -873,11 +879,18 @@ public enum HaplogroupFinder {
             }
             return YMarkerFile.parse(text)
         }
+        // Only Y's markers are lifted: chrY's chains alone (the whole GRCh38 → T2T chain held 69 MB), each loaded once.
         func chain(_ url: URL, _ name: String) throws -> ChainFile {
-            guard let chain = ChainFile.load(url) else { throw Failure.missingData(name) }
+            guard let chain = ChainFile.load(url, only: ["Y"]) else { throw Failure.missingData(name) }
             return chain
         }
-        let toT2T = { try chain(data.appending(path: "grch38-chm13v2.chain.gz"), "GRCh38 to T2T chain") }
+        var t2tChain: ChainFile?
+        func toT2T() throws -> ChainFile {
+            if let t2tChain { return t2tChain }
+            let loaded = try chain(data.appending(path: "grch38-chm13v2.chain.gz"), "GRCh38 to T2T chain")
+            t2tChain = loaded
+            return loaded
+        }
         var markers: [YMarker]
         switch build {
         case .grch37: markers = try markerFile("WGS_hg19.txt")

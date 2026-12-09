@@ -22,7 +22,8 @@ extension AppModel {
         return fileReadable ? .file : results.hasPileup ? .kept : nil
     }
 
-    /// The Y read one way or the other into the results; throws what stopped it. Returns why YFull's tree gave nothing
+    /// The Y read one way or the other into the results; throws what stopped it. Y searches take turns, app-wide
+    /// (`HaplogroupFinder.yTurns`): each holds YFull's tree and markers while samtools reads. Returns why YFull's tree gave nothing
     /// while yleaf worked, if it did.
     @discardableResult
     func readY(_ source: StatsSource?, into results: inout HaplogroupResults, how: YReading, chip: ChipPanel?, purpose: String) async throws -> String? {
@@ -35,21 +36,27 @@ extension AppModel {
         switch how {
         case .kept:
             guard let kept = results.keptPileup() else { return nil }
-            calls = try await ToolLog.$purpose.withValue(purpose + " from the kept reads") {
-                try await HaplogroupFinder.replayY(kept, data: data, yfull: yfullData, chip: chip)
+            calls = try await HaplogroupFinder.yTurns.run {
+                try await ToolLog.$purpose.withValue(purpose + " from the kept reads") {
+                    try await HaplogroupFinder.replayY(kept, data: data, yfull: yfullData, chip: chip)
+                }
             }
         case .file:
             guard let source else { return nil }
             if BigYVCF.isBigY(source.url) {
-                calls = try await ToolLog.$purpose.withValue(purpose) {
-                    try await HaplogroupFinder.findY(bigYVCF: source.url, data: data, yfull: yfullData, chip: chip)
+                calls = try await HaplogroupFinder.yTurns.run {
+                    try await ToolLog.$purpose.withValue(purpose) {
+                        try await HaplogroupFinder.findY(bigYVCF: source.url, data: data, yfull: yfullData, chip: chip)
+                    }
                 }
                 break
             }
             guard let build = source.build else { throw HaplogroupFinder.Failure.tool("GenACGT can’t tell which build \(source.url.lastPathComponent) is aligned to.") }
-            calls = try await ToolLog.$purpose.withValue(purpose) {
-                try await HaplogroupFinder.findY(source.url, build: build, reference: source.reference, samtools: samtools,
-                                                 environment: environment, data: data, yfull: yfullData, chip: chip)
+            calls = try await HaplogroupFinder.yTurns.run {
+                try await ToolLog.$purpose.withValue(purpose) {
+                    try await HaplogroupFinder.findY(source.url, build: build, reference: source.reference, samtools: samtools,
+                                                     environment: environment, data: data, yfull: yfullData, chip: chip)
+                }
             }
         }
         if calls.yleaf == nil, calls.yfull == nil { throw HaplogroupFinder.Failure.tool("Too few Y markers could be read: the file may be female, or the coverage on Y too low.") }

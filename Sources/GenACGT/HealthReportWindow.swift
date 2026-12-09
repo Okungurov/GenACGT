@@ -526,8 +526,8 @@ struct HealthReportRow: View {
     let session: WGSSession
 
     var body: some View {
-        // A Big Y reads the Y alone, which no health report reads.
-        if model.kitCard(for: session)[.testType]?.hasPrefix("Big Y") != true { row }
+        // A Big Y reads the Y alone, which no health report reads; a Y capture's genome is too thin for one.
+        if !model.kitCard(for: session).isYTest { row }
     }
 
     @ViewBuilder

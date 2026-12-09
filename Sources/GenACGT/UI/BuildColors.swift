@@ -124,6 +124,7 @@ extension Palette {
         // A genome the lab cut Y and MT out of: grey, a WGS that tells no haplogroup.
         case .cutOut: .gray
         case .none: .secondary
+        case .onBuild(let build): Palette.build(build)
         }
     }
 
@@ -202,4 +203,9 @@ struct BuildText: View {
 
 
 /// The kind of test a kit is, for its badge's color.
-enum TestKind { case genome, lowPass, chip, yOnly, capture, mixed, cutOut, none }
+enum TestKind: Hashable {
+    case genome, lowPass, chip, yOnly, capture, mixed, cutOut, none
+    /// A Y test (Big Y, a Y capture, a Y cut) in the colour of the build its reads are on: Big Y on GRCh38 orange, Strelka on
+    /// T2T red (9 December 2026, the person's rule); `yOnly`'s teal when the build is not known.
+    case onBuild(ReferenceBuild)
+}

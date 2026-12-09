@@ -18,6 +18,14 @@ struct GenACGTApp: App {
     @State private var model = AppModel(vault: Store.openVault())
     @ObservedObject private var menu = MenuState.shared
 
+    init() {
+        // Launched with malloc's large cache off (Info.plist LSEnvironment): that stays this process's, its tools start
+        // without it (`MallocLargeCache`).
+        let off = MallocLargeCache.isOffForThisProcess
+        MallocLargeCache.keepToThisProcess()
+        AppModel.log.notice("malloc's large cache \(off ? "off" : "on", privacy: .public) for GenACGT itself")
+    }
+
     var body: some Scene {
         Window("GenACGT", id: "main") {
             ContentView()
@@ -307,6 +315,16 @@ struct GenACGTApp: App {
             }
         }
         .defaultSize(width: 680, height: 760)
+
+        // One per kit: its Source Quality (View › Show Source Quality ⇧⌘I, its line on the kit's page).
+        WindowGroup("Source Quality", id: SourceQualityWindow.id, for: UUID.self) { $id in
+            if let id {
+                SourceQualityWindow(sessionID: id)
+                    .environment(model)
+                    .themed()
+            }
+        }
+        .defaultSize(width: 760, height: 640)
 
         // Listed in the Window menu by itself.
         Window("Activity", id: ActivityWindow.id) {

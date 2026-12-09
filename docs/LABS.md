@@ -21,6 +21,7 @@ line in the file, with no change to the code. Entries marked a guess rest on few
 | [23andMe](https://23andme.com) | chip | told otherwise |  |
 | [AncestryDNA](https://ancestry.com) | chip | told otherwise |  |
 | Wegen | WGS | told otherwise |  |
+| Genopoisk | Y capture | `GS\d{6}` | GS + 6 digits (GS123456); Strelka, a Y capture like Big Y-700 (chrY read at about 50x, the rest of the genome at about 2x by off-target reads), on GeneMind SURFSeq 5000, told by its read names. |
 
 ## Enrichment (capture) panels
 

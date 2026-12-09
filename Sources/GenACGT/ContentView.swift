@@ -62,6 +62,7 @@ struct ContentView: View {
             AppDelegate.address = { url in model.runAddress(url) }
             AppDelegate.stopRun = { model.runs.clearQueue(); model.runs.cancel() }
             Snapshot.runIfRequested(model: model, openSettings: openSettings)
+            SwitchMemoryTest.runIfRequested(model: model)
             model.startTreeUpdates()
             model.scheduleSpeedTest()
             model.startIndexSpaceChecks()

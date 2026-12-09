@@ -63,6 +63,20 @@ the release's minibwa, scores SNV precision 99.49% and recall 99.20%, indel 94.5
 with the same index and the same samtools and bcftools, gives 99.47%, 99.20%, 94.30%, and 91.89%: r429 finds 56 more of
 the true indels and makes 6 more false ones. The two indexes of the hs37d5 FASTA are byte-identical (docs/INDEXES.md).
 
+BAQ on and off (8 December 2026, the person's question: an export a third faster?). The same BAM and truth, calls as
+`hg002_chr20.sh` makes them, the reference's chromosome 20 taken from UCSC's hg19 `chr20.fa.gz` renamed 20 (63,025,520
+bases, M5 0dec9660ec1efaaf33281c0d5ea2560f, GRCh37's; hs37d5 is no longer on this Mac). With BAQ, as GenACGT calls, the
+figures above came out again to the digit. With `mpileup -B`:
+
+| | SNV TP | GT | FP | FN | precision | recall | indel precision | recall | call time |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| BAQ (now) | 70,376 | 56 | 344 | 472 | 99.43% | 99.26% | 95.60% | 93.77% | 113 s |
+| no BAQ (`-B`) | 70,448 | 70 | 482 | 386 | 99.22% | 99.36% | 95.69% | 93.66% | 86 s |
+
+Without BAQ the call is a quarter faster here (one 20 Mb piece of PersonC's BAM: 54.5 s against 36.8 s, a third) and
+finds 86 more true SNVs, but makes 138 more false ones (+40%) and 14 more wrong genotypes: 938 errors against 872. The
+false SNVs are what a health report would show as findings, so BAQ stays on.
+
 ## minibwa against bwa mem on a whole genome
 
 11 November 2026, `tools/validate/aligners_wgs_cram.sh`: a 30x Nebula kit (MGI, 150 bp pairs, 742 million reads,

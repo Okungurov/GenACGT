@@ -61,8 +61,11 @@ public struct MicroarrayManifest: Sendable, Equatable {
         var skipped = 0
         var outputColumns = false
 
+        // Read without a copy of each line and field: the manifest is 638,466 sites, and a String per field left about
+        // 150 MB of freed pieces in the app's memory (PersonC's export, 8 December 2026).
+        sites.reserveCapacity(text.utf8.reduce(into: 0) { count, byte in if byte == 0x0A { count += 1 } })
         for raw in text.split(whereSeparator: \.isNewline) {
-            let line = raw.trimmingCharacters(in: .whitespaces)
+            let line = raw.drop(while: { $0 == " " || $0 == "\t" })
             if line.isEmpty { continue }
             if line.hasPrefix("#") || line.hasPrefix("track") || line.hasPrefix("browser") {
                 let lower = line.lowercased()
@@ -73,16 +76,17 @@ public struct MicroarrayManifest: Sendable, Equatable {
                 }
                 continue
             }
-            let fields = line.split(whereSeparator: { $0 == "\t" || $0 == " " }).map(String.init)
+            let fields = line.split(whereSeparator: { $0 == "\t" || $0 == " " })
             guard fields.count >= 3, let start = Int(fields[1]), let end = Int(fields[2]), end - start == 1 else {
                 skipped += 1
                 continue
             }
-            let rsid = fields.count >= 4 ? fields[3] : "\(fields[0]):\(end)"
-            var site = ManifestSite(rsid: rsid, chrom: fields[0], position: end,
-                                    outputChrom: BuildDetector.canonical(fields[0]), outputPosition: end)
+            let chrom = String(fields[0])
+            let rsid = fields.count >= 4 ? String(fields[3]) : "\(chrom):\(end)"
+            var site = ManifestSite(rsid: rsid, chrom: chrom, position: end,
+                                    outputChrom: BuildDetector.canonical(chrom), outputPosition: end)
             if fields.count >= 6, let outPosition = Int(fields[5]) {
-                site.outputChrom = BuildDetector.canonical(fields[4])
+                site.outputChrom = BuildDetector.canonical(String(fields[4]))
                 site.outputPosition = outPosition
                 outputColumns = true
             }
@@ -268,6 +272,42 @@ public enum MicroarrayExport {
         .map { ($0.0, $0.1) }
     }
 
+    /// The positions to read, as `regions(for:contigs:)` gives them, from the panel and the extra Y and mitochondrial sites
+    /// at once, each one integer (its contig's index in the header and its position), sorted and once each: no copy of the
+    /// panel with the extra sites added, no "1:12345" key per position (PersonC's 1,070,155: about 150 MB, 8 December 2026).
+    public static func regionKeys(manifest: MicroarrayManifest, extra: [(chrom: String, position: Int)], contigs: [Contig]) -> [UInt64] {
+        var order: [String: Int] = [:]
+        for (index, contig) in contigs.enumerated() { order[BuildDetector.canonical(contig.name)] = index }
+        var keys: [UInt64] = []
+        keys.reserveCapacity(manifest.sites.count + extra.count)
+        func add(_ chrom: String, _ position: Int) {
+            guard let index = order[BuildDetector.canonical(chrom)], position >= 0, position <= Int(UInt32.max) else { return }
+            keys.append(UInt64(index) << 32 | UInt64(position))
+        }
+        for site in manifest.sites { add(site.chrom, site.position) }
+        for site in extra { add(site.chrom, site.position) }
+        keys.sort()
+        var unique = 0
+        for key in keys where unique == 0 || keys[unique - 1] != key {
+            keys[unique] = key
+            unique += 1
+        }
+        keys.removeLast(keys.count - unique)
+        return keys
+    }
+
+    /// A key of `regionKeys` as the contig's name in the header and the position.
+    public static func region(_ key: UInt64, contigs: [Contig]) -> (contig: String, position: Int) {
+        (contigs[Int(key >> 32)].name, Int(key & 0xFFFF_FFFF))
+    }
+
+    /// The index ranges `chunks(_:count:)` cuts `total` positions into, without copying them.
+    public static func chunkRanges(_ total: Int, count: Int) -> [Range<Int>] {
+        guard total > 0 else { return [] }
+        let size = max(1, Int((Double(total) / Double(max(1, count))).rounded(.up)))
+        return stride(from: 0, to: total, by: size).map { $0..<min($0 + size, total) }
+    }
+
     /// The lines of bcftools' -R file for sorted positions: each run of neighbouring positions is one range (chrM: every base
     /// of it, one line). A line per position made mpileup read again every read over it for each of them: all 16,569 of chrM
     /// at 5,000x held the last chunk back for more than six minutes while the other 33 took two.
@@ -329,7 +369,11 @@ public enum MicroarrayExport {
 
     /// Why a chip export read nothing, or nil: no call at all among a panel of 100 SNPs or more.
     public static func nothingRead(calls: [String: String], sites: Int, source: URL, reference: URL) -> String? {
-        guard sites >= 100, !calls.values.contains(where: { $0 != "--" }) else { return nil }
+        nothingRead(anyCalled: calls.values.contains(where: { $0 != "--" }), sites: sites, source: source, reference: reference)
+    }
+
+    public static func nothingRead(anyCalled: Bool, sites: Int, source: URL, reference: URL) -> String? {
+        guard sites >= 100, !anyCalled else { return nil }
         return "Not one of the panel's \(sites.formatted()) SNPs was read from \(source.lastPathComponent) with \(reference.lastPathComponent): their chromosomes are named or built differently, or the file holds no reads there. No file was written."
     }
 
@@ -399,11 +443,86 @@ public enum MicroarrayExport {
     }()
 
     /// The raw data text in 23andMe v5 layout.
+    /// The same table with its format's name on the "# Format:" line (23andMe v5 and GEDmatch differ in that line only).
+    public static func named(_ text: String, _ format: MicroarrayFormat) -> String {
+        guard let start = text.range(of: "# Format: "), let end = text[start.upperBound...].firstIndex(of: ",") else { return text }
+        return text[..<start.upperBound] + format.title + text[end...]
+    }
+
     public static func render(manifest: MicroarrayManifest, calls: [String: String], sex: ChromosomalSex,
                               format: MicroarrayFormat, source: String, origin: [String]? = nil, date: Date = .now) -> (text: String, summary: ExportSummary) {
+        var lines = tableHeader(manifest: manifest, sex: sex, format: format, source: source, origin: origin, date: date)
+        var counts = TableCounts()
+        for index in tableOrder(manifest) {
+            let site = manifest.sites[Int(index)]
+            let genotype = tableGenotype(site, sex: sex) { calls["\($0):\($1)"] }
+            counts.add(genotype)
+            lines.append("\(site.rsid)\t\(site.outputChrom)\t\(site.outputPosition)\t\(genotype)")
+        }
+        return (lines.joined(separator: "\n") + "\n", counts.summary(manifest: manifest, sex: sex))
+    }
+
+    /// The table written to `url` a line at a time, the same bytes as `render`: the export's panel step held the whole text,
+    /// a String per line, and a sorted copy of the sites (about 100 MB of PersonC's 638,466). `lookup` gives a position's
+    /// genotype ("AG") by its canonical chromosome and position, nil when it was not read. Returns the header too, so a
+    /// second format can be made from the file (`copyTable`).
+    public static func writeTable(manifest: MicroarrayManifest, sex: ChromosomalSex, format: MicroarrayFormat, source: String,
+                                  origin: [String]? = nil, date: Date = .now, to url: URL,
+                                  lookup: (String, Int) -> String?) throws -> (summary: ExportSummary, header: String) {
+        let header = tableHeader(manifest: manifest, sex: sex, format: format, source: source, origin: origin, date: date)
+            .map { $0 + "\n" }.joined()
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        var buffer = Data(header.utf8)
+        buffer.reserveCapacity(1 << 21)
+        var counts = TableCounts()
+        for index in tableOrder(manifest) {
+            let site = manifest.sites[Int(index)]
+            let genotype = tableGenotype(site, sex: sex, lookup: lookup)
+            counts.add(genotype)
+            buffer.append(contentsOf: "\(site.rsid)\t\(site.outputChrom)\t\(site.outputPosition)\t\(genotype)\n".utf8)
+            if buffer.count >= 1 << 20 {
+                try handle.write(contentsOf: buffer)
+                buffer.removeAll(keepingCapacity: true)
+            }
+        }
+        try handle.write(contentsOf: buffer)
+        return (counts.summary(manifest: manifest, sex: sex), header)
+    }
+
+    /// The table of `source` (written by `writeTable` with `header`) under `format`'s name: its own header, then the same
+    /// lines, copied in pieces (23andMe v5 and GEDmatch differ only on line 5).
+    public static func copyTable(_ source: URL, header: String, as format: MicroarrayFormat, to url: URL) throws {
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        try input.seek(toOffset: UInt64(header.utf8.count))
+        // Written beside it and moved into place, as an atomic write: a run cut off leaves no half table in the kit's folder.
+        let scratch = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: url, create: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let partial = scratch.appending(path: url.lastPathComponent)
+        FileManager.default.createFile(atPath: partial.path, contents: nil)
+        let output = try FileHandle(forWritingTo: partial)
+        do {
+            try output.write(contentsOf: Data(named(header, format).utf8))
+            while let chunk = try input.read(upToCount: 8 << 20), !chunk.isEmpty { try output.write(contentsOf: chunk) }
+            try output.close()
+        } catch {
+            try? output.close()
+            throw error
+        }
+        if FileManager.default.fileExists(atPath: url.path) {
+            _ = try FileManager.default.replaceItemAt(url, withItemAt: partial)
+        } else {
+            try FileManager.default.moveItem(at: partial, to: url)
+        }
+    }
+
+    static func tableHeader(manifest: MicroarrayManifest, sex: ChromosomalSex, format: MicroarrayFormat, source: String,
+                            origin: [String]?, date: Date) -> [String] {
         let outputBuild = manifest.outputBuild ?? manifest.build
         let build37 = outputBuild == .grch37
-        var lines: [String] = [
+        return [
             "# This data file generated by GenACGT at: \(date.formatted(.iso8601))",
             "#",
         ] + (origin ?? [
@@ -416,23 +535,37 @@ public enum MicroarrayExport {
             "#",
             "# rsid\tchromosome\tposition\tgenotype",
         ]
-        let ordered = manifest.sites.enumerated().sorted { a, b in
-            let ca = chromosomeOrder[a.element.outputChrom] ?? 99, cb = chromosomeOrder[b.element.outputChrom] ?? 99
-            return ca != cb ? ca < cb : (a.element.outputPosition, a.offset) < (b.element.outputPosition, b.offset)
+    }
+
+    /// The sites' order in the table: by output chromosome, then position, then as listed (indices, not a copy of the sites).
+    static func tableOrder(_ manifest: MicroarrayManifest) -> [Int32] {
+        let sites = manifest.sites
+        return (0..<Int32(sites.count)).sorted { i, j in
+            let a = sites[Int(i)], b = sites[Int(j)]
+            let ca = chromosomeOrder[a.outputChrom] ?? 99, cb = chromosomeOrder[b.outputChrom] ?? 99
+            return ca != cb ? ca < cb : (a.outputPosition, i) < (b.outputPosition, j)
         }
+    }
+
+    /// A site's genotype in the table: what was read ("--" when nothing), none on Y for a woman, complemented on the other strand.
+    static func tableGenotype(_ site: ManifestSite, sex: ChromosomalSex, lookup: (String, Int) -> String?) -> String {
+        var genotype = site.chrom.isEmpty ? "--" : lookup(BuildDetector.canonical(site.chrom), site.position) ?? "--"
+        if site.outputChrom == "Y", sex == .female { genotype = "--" }
+        if site.reverseStrand, genotype != "--" { genotype = complement(genotype) }
+        return genotype
+    }
+
+    struct TableCounts {
         var called = 0, het = 0
-        for (_, site) in ordered {
-            var genotype = site.chrom.isEmpty ? "--" : calls["\(BuildDetector.canonical(site.chrom)):\(site.position)"] ?? "--"
-            if site.outputChrom == "Y", sex == .female { genotype = "--" }
-            if site.reverseStrand, genotype != "--" { genotype = complement(genotype) }
-            if genotype != "--" {
-                called += 1
-                if genotype.count == 2, genotype.first != genotype.last { het += 1 }
-            }
-            lines.append("\(site.rsid)\t\(site.outputChrom)\t\(site.outputPosition)\t\(genotype)")
+        mutating func add(_ genotype: String) {
+            guard genotype != "--" else { return }
+            called += 1
+            if genotype.count == 2, genotype.first != genotype.last { het += 1 }
         }
-        let summary = ExportSummary(sites: manifest.sites.count, called: called, noCalls: manifest.sites.count - called,
-                                    heterozygous: het, sex: sex, outputBuild: outputBuild?.rawValue ?? "unknown", output: "")
-        return (lines.joined(separator: "\n") + "\n", summary)
+        func summary(manifest: MicroarrayManifest, sex: ChromosomalSex) -> ExportSummary {
+            let outputBuild = manifest.outputBuild ?? manifest.build
+            return ExportSummary(sites: manifest.sites.count, called: called, noCalls: manifest.sites.count - called,
+                                 heterozygous: het, sex: sex, outputBuild: outputBuild?.rawValue ?? "unknown", output: "")
+        }
     }
 }

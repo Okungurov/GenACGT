@@ -135,6 +135,41 @@ public enum YFullMarkers {
         return read ? markers : nil
     }
 
+    /// markers_hg38.tsv's positions alone (its third column), read a line at a time: the export's Y sites need no more.
+    public static func positions(_ url: URL) -> [Int]? {
+        var positions: [Int] = []
+        positions.reserveCapacity(450_000)
+        func number(_ field: Slice<UnsafeBufferPointer<UInt8>>) -> Int? {
+            guard !field.isEmpty else { return nil }
+            var value = 0
+            for byte in field {
+                guard byte >= 0x30, byte <= 0x39 else { return nil }
+                value = value * 10 + Int(byte - 0x30)
+            }
+            return value
+        }
+        // The lines `read(_:)` keeps, by its rule (node, name, position, alleles), without making the markers.
+        let read = GzipPrefix.forEachLine(in: url) { line in
+            var fields: [Slice<UnsafeBufferPointer<UInt8>>] = []
+            fields.reserveCapacity(5)
+            var start = line.startIndex
+            for i in line.indices where line[i] == 0x09 {
+                fields.append(line[start..<i])
+                start = i + 1
+                if fields.count == 5 { break }
+            }
+            if fields.count < 5 {
+                var end = line.endIndex
+                if end > start, line[end - 1] == 0x0D { end -= 1 }
+                fields.append(line[start..<end])
+            }
+            guard fields.count >= 5, number(fields[0]) != nil, let position = number(fields[2]),
+                  !fields[3].isEmpty, !fields[4].isEmpty, !fields[1].isEmpty else { return }
+            positions.append(position)
+        }
+        return read ? positions : nil
+    }
+
     public static func parse(tsv text: String) -> [YFullMarker] {
         text.split(whereSeparator: \.isNewline).compactMap { line in
             let f = line.split(separator: "\t")

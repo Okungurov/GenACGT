@@ -37,18 +37,15 @@ struct ToolsSettings: View {
                 Text("Libraries inside the programs and GenACGT itself, not files of their own.")
             }
             Section {
-                LabeledContent {
-                    Button("Show in Finder", systemImage: "folder") {
-                        // The tools sit inside GenACGT.app, where Finder will not select an item: it opens the folder instead,
-                        // the programs' own (bin) when it is there.
-                        guard let folder = catalog.folder else { return }
+                HStack(spacing: Space.sm) {
+                    // The tools sit inside GenACGT.app, where Finder will not select an item: it opens the folder instead,
+                    // the programs' own (bin) when it is there.
+                    FinderButton(url: catalog.folder.map { folder in
                         let bin = folder.appending(path: "bin", directoryHint: .isDirectory)
-                        NSWorkspace.shared.open(FileManager.default.fileExists(atPath: bin.path) ? bin : folder)
-                    }
-                    .disabled(catalog.folder == nil)
-                    .help("Show the tools folder in Finder")
-                } label: {
+                        return FileManager.default.fileExists(atPath: bin.path) ? bin : folder
+                    }, opens: true)
                     Text(subtitle(catalog))
+                    Spacer(minLength: 0)
                 }
             } footer: {
                 Text("Each program is built from the release page named beside it. GenACGT runs them itself; nothing installs them.")

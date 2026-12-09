@@ -135,9 +135,15 @@ public enum Pipelines {
         return step
     }
 
-    /// @RG PL for a sequencer vendor: DNBSEQ (MGI), ULTIMA, else ILLUMINA.
+    /// @RG PL for a sequencer vendor: DNBSEQ (MGI), ULTIMA, else ILLUMINA; empty for a sequencer the SAM specification has
+    /// no value for (GeneMind's SURFSeq): no PL is written rather than a wrong one.
     public static func platformTag(_ vendor: String?) -> String {
-        switch vendor { case "MGI": "DNBSEQ"; case "Ultima": "ULTIMA"; default: "ILLUMINA" }
+        switch vendor { case "MGI": "DNBSEQ"; case "Ultima": "ULTIMA"; case "GeneMind": ""; default: "ILLUMINA" }
+    }
+
+    /// "\tPL:X", or nothing for an empty platform.
+    static func platformField(_ platform: String) -> String {
+        platform.isEmpty ? "" : "\\tPL:\(platform)"
     }
 
     /// Read group for one lane: ID, SM, PL, PU, LB from the FASTQ headers.
@@ -147,7 +153,8 @@ public enum Pipelines {
         let laneNumber = instrument?.lane ?? lane.input.lane ?? String(index + 1)
         let id = [flowcell, laneNumber].compactMap { $0 }.joined(separator: ".")
         let platform = platformTag(instrument?.vendor)
-        var fields = ["@RG", "ID:\(id.isEmpty ? "lane\(index + 1)" : id)", "SM:\(sample)", "LB:\(sample)", "PL:\(platform)"]
+        var fields = ["@RG", "ID:\(id.isEmpty ? "lane\(index + 1)" : id)", "SM:\(sample)", "LB:\(sample)"]
+        if !platform.isEmpty { fields.append("PL:\(platform)") }
         if let flowcell { fields.append("PU:\(flowcell).\(laneNumber).\(sample)") }
         if let model = instrument?.model { fields.append("PM:\(model)") }
         return (fields[1].dropFirst(3).description, fields.joined(separator: "\\t"))
@@ -717,7 +724,7 @@ public enum Pipelines {
             let filters = unpackExpressions(request.unpackParts, unplacedShare: request.unplacedShare)
             let parts = filters.count
             inputGB = gigabytes(size) * 1.3
-            let group = LabProvenance.adding(request.readGroupFields, to: "@RG\\tID:\(sample).\(request.assembly)\\tSM:\(sample)\\tLB:\(sample)\\tPL:\(request.sourcePlatform)")
+            let group = LabProvenance.adding(request.readGroupFields, to: "@RG\\tID:\(sample).\(request.assembly)\\tSM:\(sample)\\tLB:\(sample)\(platformField(request.sourcePlatform))")
             func pair(_ i: Int) -> (URL, URL) {
                 (work.appending(path: "part\(i + 1)_R1.fastq.gz"), work.appending(path: "part\(i + 1)_R2.fastq.gz"))
             }
@@ -801,7 +808,7 @@ public enum Pipelines {
             let laneBAM = work.appending(path: "realigned.bam")
             laneBAMs.append(laneBAM)
             inputGB = gigabytes(size) * 1.3
-            let group = LabProvenance.adding(request.readGroupFields, to: "@RG\\tID:\(sample).\(request.assembly)\\tSM:\(sample)\\tLB:\(sample)\\tPL:\(request.sourcePlatform)")
+            let group = LabProvenance.adding(request.readGroupFields, to: "@RG\\tID:\(sample).\(request.assembly)\\tSM:\(sample)\\tLB:\(sample)\(platformField(request.sourcePlatform))")
             let aligner = alignerCommand(request.engine, tools: tools, reference: request.reference, threads: threads,
                                          readGroup: group, inputs: ["-"], interleaved: true, header: header)
             steps += alignSteps(title: "Realign \(bam.lastPathComponent) with \(request.engine.title)", head: [

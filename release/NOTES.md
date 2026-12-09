@@ -2,7 +2,7 @@
      Publish it as a full release, never "Set as a pre-release" (gh release create without --prerelease): GenACGT's update
      check asks GitHub's releases/latest, which skips pre-releases, so people would never be told of it. The beta is said
      by Info.plist's GenACGTStage, the title, and the note below. Then the formula's and the cask's version and sha256. -->
-# GenACGT 26.2 beta
+# GenACGT 26.3 beta
 
 > **Beta.** GenACGT works on the kits it was tried on, but not yet on many Macs or many labs' files. Check what
 > matters against another tool, and report what goes wrong in Issues. (Drop this note, and GenACGTStage in Info.plist.in, when it is no longer a beta.)
@@ -13,21 +13,30 @@ anywhere.
 
 ## What is new
 
-- **Updates reach you the day they come out.** While GenACGT is a beta it asks GitHub for a newer version every day
-  (Settings › General), and `brew upgrade genacgt` takes it.
-- **Faster and lighter builds.** libdeflate 1.27 inside samtools, bcftools and GenACGT (the same bytes, about a fifth
-  less CPU in sorting and duplicate marking); no extra flagstat pass over the finished BAM; the unsorted BAM is emptied
-  as soon as the sort has read it, so Temp holds much less while the parts merge; a whole-genome build asks for 1.8 GB
-  of Temp per gigabase, not 2.4 (a 154 Gbp kit was refused with 385 GB free and needed 182 GB).
-- **Less memory.** The first look at a new BAM (its statistics and the Y search) reads samtools' output line by line:
-  a 50x BAM no longer takes GenACGT to 600 MB.
-- **Write Kit Card into Files** moves a BAM's index with its new header in about a second instead of reading the whole
-  BAM again; every index GenACGT builds uses the Mac's cores.
-- **A lab's facts stay the lab's.** A build GenACGT made under its earlier name is no longer taken for the lab's file
-  (it had carried that build's aligner and reference into the kit card as the lab's); kits affected are put right when
-  they open.
-- **Settings › Tools** lists the libraries built into the programs (libdeflate, htslib, htscodecs).
-- **A run's time left** starts with a margin and only counts down as the run goes.
+- **Much less memory while exporting.** An export of everything (23andMe v5, GEDmatch, the panel VCF, the whole-genome
+  VCF and gVCF) from a 48x genome took GenACGT to about 1 GB; it now stays under 250 MB, on a 16 GB Mac under 200 MB.
+  GenACGT also gives the memory it frees back to macOS at once (it had kept freed large blocks until it quit).
+- **Exports from a kit with both a BAM and its CRAM archive read the BAM:** reading by region from a CRAM made the
+  panel step four times slower (a whole export 43 minutes instead of 33 on an M1 Pro).
+- **The panel VCF names only the chromosomes its header declares.** A few chip positions the liftover places on
+  GRCh38's unplaced contigs (164 of a million) were lines on contigs the file never declared.
+- **Export no longer waits on a missing reference:** it fetches the genome itself, shown in Active, and starts.
+- **GEDmatch's export is its zip alone**, the same table as 23andMe v5's under its own name; files the kit already has
+  are marked with a green check and not made again.
+- **Each run's log says more:** the memory GenACGT and its tools held, and for steps run in pieces the pieces' times
+  with the Mac's load and temperature, so a slow run says why.
+- The 23andMe v5, GEDmatch, and panel VCF files are the same as before, byte for byte, but the date line and the
+  unplaced contigs' lines. Calls were checked again against GIAB's HG002 truth: unchanged.
+- **Opening several new kits while a build runs no longer swells GenACGT:** a Y search reads only chrY's part of the
+  liftover chain, and Y searches take turns (six kits opened at once: about 190 MB, was up to 550 MB).
+- **Genopoisk's kits:** their sequencer, GeneMind SURFSeq 5000, is told by its read names (machine and flow cells), and
+  their Strelka test shows as a Y test like Big Y-700, not as a low-pass genome.
+- **A Y test's badge wears its reference's colour:** Big Y on GRCh38 orange, Strelka on T2T red.
+- **Source Quality opens in a window of its own** (⇧⌘I, or its summary in the middle of Source's title), and Make sits
+  right under Source.
+- **Every link to a folder or file is Finder's icon**, first in its row, its path shown on hover.
+- **The Health Report tile shows only once Health Reports are turned on** in Settings › Health, and a Y test never asks
+  for a GRCh38 build for health.
 
 ## Install
 

@@ -68,6 +68,9 @@ struct YFullPositionsTests {
         try text.write(to: file, atomically: true, encoding: .utf8)
         let read = try #require(YFullMarkers.read(file))
         #expect(read == YFullMarkers.parse(tsv: text) && read.count == 3 && read[1].derived == "T" && read[2].name == "S7")
+        // The export's Y sites take the positions alone, by the same rule.
+        #expect(YFullMarkers.positions(file) == read.map(\.position))
+        #expect(YFullMarkers.positions(dir.appending(path: "none.tsv")) == nil)
         #expect(YFullMarkers.read(dir.appending(path: "none.tsv")) == nil)
     }
 

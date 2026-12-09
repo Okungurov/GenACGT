@@ -428,7 +428,7 @@ public final class SessionVault {
     /// An export GenACGT wrote (`MadeFile`'s names: x.23andMe_v5.txt, x.GEDmatch.txt and its .zip, x.panel.vcf,
     /// x.genome.vcf.gz, x.genome.g.vcf.gz), by its lowercased name. The lab's own VCFs (a chip's, a Big Y's) are not these.
     public static func isMadeExport(_ lowercasedName: String) -> Bool {
-        [".23andme_v5.txt", ".gedmatch.txt", ".gedmatch.txt.zip", ".panel.vcf", ".genome.vcf.gz", ".genome.g.vcf.gz"]
+        [".23andme_v5.txt", ".gedmatch.txt", ".gedmatch.txt.zip", ".gedmatch.zip", ".panel.vcf", ".genome.vcf.gz", ".genome.g.vcf.gz"]
             .contains { lowercasedName.hasSuffix($0) }
     }
 

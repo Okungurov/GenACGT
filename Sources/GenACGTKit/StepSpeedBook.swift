@@ -36,6 +36,11 @@ public enum StepSpeedBook {
         return key.trimmingCharacters(in: .whitespaces)
     }
 
+    /// A build's step as the book keeps it: with the kind of its source. A step's weight is the source's gigabytes, and a GB
+    /// of CRAM holds two to three times the reads of a GB of BAM: a realign from a BAM timed by one from a CRAM said 38
+    /// minutes left for a build of 5.6 (9 December 2026). Entries from before carry no source and are not used for builds.
+    public static func buildTitle(_ title: String, source: String) -> String { "\(title) · from \(source)" }
+
     public static func read(_ url: URL) -> [Entry] {
         guard let data = try? Data(contentsOf: url) else { return [] }
         let decoder = JSONDecoder()

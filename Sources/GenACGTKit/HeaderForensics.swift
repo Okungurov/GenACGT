@@ -284,8 +284,18 @@ public enum InstrumentDetector {
             return Instrument(vendor: "MGI", model: model, flowcell: flowcell, lane: String(match.lane))
         }
 
-        // Illumina Casava 1.8+: instrument:run:flowcell:lane:tile:x:y
         let parts = trimmed.split(separator: ":").map(String.init)
+        // GeneMind SURFSeq 5000 (Genopoisk's kits): instrument:9:flowcell:L00:R005C024:0121:4416, the flow cell 21 characters
+        // (4P 260523 158 US 293239 S2: model, a date, batch, origin, serial, slot), the field a row and column, not a tile.
+        // A pipeline that renamed the reads may put the flow cell first ("4P…D2:9:strelka:L00:…"). The 9 is the same on
+        // every run, so it is no run number.
+        if parts.count >= 7, parts[3].wholeMatch(of: /L\d{2}/) != nil, parts[4].wholeMatch(of: /R\d{3}C\d{3}/) != nil,
+           let flowcell = [parts[2], parts[0]].first(where: { $0.wholeMatch(of: /[0-9A-Z]{2}\d{9}[0-9A-Z]{2}\d{6}[0-9A-Z]{2}/) != nil }) {
+            let instrument = parts[0] == flowcell ? nil : parts[0]
+            return Instrument(vendor: "GeneMind", model: "SURFSeq 5000", instrumentID: instrument, flowcell: flowcell,
+                              lane: String(parts[3].dropFirst()))
+        }
+        // Illumina Casava 1.8+: instrument:run:flowcell:lane:tile:x:y
         if parts.count >= 7, Int(parts[1]) != nil, Int(parts[3]) != nil {
             let id = parts[0]
             let model = illumina.first { id.hasPrefix($0.prefix) && id.dropFirst($0.prefix.count).first?.isNumber == true }?.model

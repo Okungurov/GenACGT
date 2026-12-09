@@ -5,8 +5,12 @@ import SwiftUI
 /// Source since it judges the lab's files. From the statistics already measured; Full Statistics adds breadth and base
 /// quality. Not a diagnosis.
 extension AppModel {
-    /// View › Show Source Health: opens it (it holds what the Stats popover did).
-    func revealSourceHealth() { for key in ["health.open", "quality.open.good"] { UserDefaults.standard.set(true, forKey: key) } }
+    /// View › Show Source Quality (⇧⌘I): the open kit's Source Quality in a window of its own (9 December 2026, the person's
+    /// wish: the page keeps one line, so Make sits right under Source).
+    func revealSourceHealth() {
+        guard let id = selectedSessionID else { return }
+        openWindowAction?(id: SourceQualityWindow.id, value: id)
+    }
 }
 
 struct HealthSection: View {
@@ -14,10 +18,10 @@ struct HealthSection: View {
     @Environment(\.openWindow) private var openWindow
     let workspace: SessionWorkspace
     let session: WGSSession
-    /// Open or closed is remembered for two cases apart: a kit with something to look at opens (health.open), one whose
-    /// checks are all good stays one line, "✓ 14" (quality.open.good): fifteen green tiles took a third of the page.
-    @AppStorage("health.open") private var opensWithProblems = true
-    @AppStorage("quality.open.good") private var opensWhenGood = false
+    /// In its own window (`SourceQualityWindow`) it shows everything; on the kit's page it is one line that opens that window.
+    var inWindow = false
+    /// In Source's title row (9 December 2026, the person's wish): the seal and the summary, a click opens the window.
+    var inline = false
 
     /// The file it judges: the one picked in its header, else the lab's whole-genome file (a Y and MT cut is skipped).
     private var selected: StatsSource? {
@@ -32,7 +36,25 @@ struct HealthSection: View {
     }
 
     var body: some View {
-        if workspace.isChipSession { ChipHealth(workspace: workspace) } else { genomeHealth }
+        if workspace.isChipSession { ChipHealth(workspace: workspace, inWindow: inWindow, inline: inline) }
+        else if inline { genomeInline } else { genomeHealth }
+    }
+
+    /// Source Quality as it sits in Source's title row.
+    private var genomeInline: some View {
+        let measured = measured
+        let md5 = workspace.labBAM.flatMap { model.checksums.result($0.input.files[0], in: session)?.matches }
+        let report = measured.map { KitQuality.report($0.stats, md5Matches: md5, build: $0.source.build, file: workspace.fileStatus($0.source.url)) }
+        return SourceQualityInline {
+            if let report {
+                if report.isUnusable {
+                    Label("Unusable", systemImage: "xmark.octagon.fill")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.red)
+                }
+                summary(report)
+            }
+        }
     }
 
     @ViewBuilder
@@ -40,14 +62,12 @@ struct HealthSection: View {
         let measured = measured
         let md5 = workspace.labBAM.flatMap { model.checksums.result($0.input.files[0], in: session)?.matches }
         let report = measured.map { KitQuality.report($0.stats, md5Matches: md5, build: $0.source.build, file: workspace.fileStatus($0.source.url)) }
-        let calm = report?.isCalm == true
-        let open = calm ? opensWhenGood : opensWithProblems
+        let open = inWindow
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(.snappy) { if calm { opensWhenGood.toggle() } else { opensWithProblems.toggle() } }
+                if !inWindow { model.revealSourceHealth() }
             } label: {
                 HStack(spacing: Space.sm) {
-                    Image(systemName: "chevron.right").rotationEffect(.degrees(open ? 90 : 0)).imageScale(.small).foregroundStyle(.secondary)
                     Image(systemName: "checkmark.seal").foregroundStyle(.tint)
                     Text("Source Quality").font(.subheadline.weight(.semibold))
                     Text("how good the lab’s files are").font(.caption).foregroundStyle(.tertiary)
@@ -67,12 +87,14 @@ struct HealthSection: View {
                     if let source = selected {
                         if let build = source.build.flatMap({ ReferenceBuild(text: $0.rawValue) }) { BuildTag(build: build) }
                     }
+                    if !inWindow { SourceQualityWindow.openButton(model) }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .allowsHitTesting(!inWindow)
             .padding(Space.sm)
-            .accessibilityLabel(open ? "Hide Source Quality" : "Show Source Quality")
+            .accessibilityLabel(inWindow ? "Source Quality" : "Open Source Quality")
             if open {
                 Divider()
                 filePicker
@@ -136,11 +158,7 @@ struct HealthSection: View {
                 }
             }
         }
-        .background(RoundedRectangle(cornerRadius: 8).fill(.background))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .gridProbe("health", area: "session", edge: "set-in")
-        .padding(.leading, Space.xl)
+        .modifier(QualityCardFrame(onPage: !inWindow))
     }
 
     /// Which file is judged: the lab's (Original) or one of your builds; Per Chromosome and Full Statistics follow it.
@@ -253,14 +271,36 @@ struct HealthSection: View {
 /// Source Health for a chip test: not a genome, so its own checks (how many SNPs were called, sex, the mtDNA call) and
 /// what it is good for.
 private struct ChipHealth: View {
+    @Environment(AppModel.self) private var model
     let workspace: SessionWorkspace
-    @AppStorage("health.open") private var open = true
+    var inWindow = false
+    var inline = false
+    private var open: Bool { inWindow }
 
     var body: some View {
+        if inline {
+            SourceQualityInline {
+                if let chip = workspace.chip {
+                    let report = ChipQuality.report(chip.summary, lab: chip.file.lab, isVCF: chip.file.isVCF)
+                    ForEach([KitQuality.Verdict.good, .fair, .poor], id: \.self) { verdict in
+                        let count = report.count(verdict)
+                        if count > 0 {
+                            Label("\(count)", systemImage: HealthSection.symbol(verdict))
+                                .font(.caption.weight(.semibold)).monospacedDigit()
+                                .foregroundStyle(HealthSection.color(verdict))
+                        }
+                    }
+                }
+            }
+        } else {
+            card
+        }
+    }
+
+    private var card: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button { withAnimation(.snappy) { open.toggle() } } label: {
+            Button { if !inWindow { model.revealSourceHealth() } } label: {
                 HStack(spacing: Space.sm) {
-                    Image(systemName: "chevron.right").rotationEffect(.degrees(open ? 90 : 0)).imageScale(.small).foregroundStyle(.secondary)
                     Image(systemName: "checkmark.seal").foregroundStyle(.tint)
                     Text("Source Quality").font(.subheadline.weight(.semibold))
                     Text("a chip test, not a genome").font(.caption).foregroundStyle(.tertiary)
@@ -282,10 +322,12 @@ private struct ChipHealth: View {
                     if let chip = workspace.chip, let build = chip.file.build.flatMap(ReferenceBuild.init(text:)) {
                         BuildTag(build: build, context: "\(chip.file.url.lastPathComponent) gives its positions on it.")
                     }
+                    if !inWindow { SourceQualityWindow.openButton(model) }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .allowsHitTesting(!inWindow)
             .padding(Space.sm)
             if open, let chip = workspace.chip {
                 Divider()
@@ -315,11 +357,7 @@ private struct ChipHealth: View {
                 .padding(Space.sm)
             }
         }
-        .background(RoundedRectangle(cornerRadius: 8).fill(.background))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .gridProbe("health", area: "session", edge: "set-in")
-        .padding(.leading, Space.xl)
+        .modifier(QualityCardFrame(onPage: !inWindow))
     }
 
     private func use(_ title: String, _ verdict: KitQuality.Verdict, _ note: String) -> some View {
@@ -346,5 +384,91 @@ private struct ChipHealth: View {
         }
         .padding(Space.sm)
         .background(RoundedRectangle(cornerRadius: 8).fill(.quinary))
+    }
+}
+
+/// Source Quality in Source's title row: its seal, its name, and the checks' summary; a click opens its window.
+private struct SourceQualityInline<Summary: View>: View {
+    @Environment(AppModel.self) private var model
+    @ViewBuilder var summary: Summary
+
+    var body: some View {
+        Button { model.revealSourceHealth() } label: {
+            HStack(spacing: Space.xs) {
+                Image(systemName: "checkmark.seal").foregroundStyle(.tint)
+                Text("Source Quality").font(.caption.weight(.semibold))
+                summary
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help("Source Quality: how good the lab’s files are. Click for every check in a window of its own (Shift-Command-I)")
+        .accessibilityLabel("Open Source Quality")
+    }
+}
+
+/// Source Quality's frame on the kit's page: a card set in by one step, like Health Report's row. In its window, none.
+private struct QualityCardFrame: ViewModifier {
+    let onPage: Bool
+    func body(content: Content) -> some View {
+        if onPage {
+            content
+                .background(RoundedRectangle(cornerRadius: 8).fill(.background))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .gridProbe("health", area: "session", edge: "set-in")
+                .padding(.leading, Space.xl)
+        } else {
+            content
+        }
+    }
+}
+
+/// One kit's Source Quality in a window of its own (View › Show Source Quality ⇧⌘I, or its line on the kit's page): how good
+/// the lab's files are, every check, Per Chromosome and Full Statistics. It reads the open kit's files, as Health Report does.
+struct SourceQualityWindow: View {
+    static let id = "source-quality"
+    @Environment(AppModel.self) private var model
+    let sessionID: UUID
+
+    /// The page's button that opens it.
+    @MainActor static func openButton(_ model: AppModel) -> some View {
+        Button("Open Source Quality…") { model.revealSourceHealth() }
+            .controlSize(.small)
+            .help("Every check of the lab’s files in a window of its own (Shift-Command-I)")
+    }
+
+    var body: some View {
+        Group {
+            if let session = model.sessions.first(where: { $0.id == sessionID }) {
+                content(session)
+                    .navigationTitle("Source Quality — \(session.name)")
+            } else {
+                ContentUnavailableView("Kit Not Found", systemImage: "questionmark.folder", description: Text("This kit’s session is gone."))
+            }
+        }
+        .frame(minWidth: 560, idealWidth: 760, minHeight: 360, idealHeight: 640)
+        .noInitialFocus()
+    }
+
+    @ViewBuilder
+    private func content(_ session: WGSSession) -> some View {
+        if model.selectedSessionID != sessionID {
+            ContentUnavailableView {
+                Label("Open the Kit First", systemImage: "folder")
+            } description: {
+                Text("Source Quality reads the open kit’s files.")
+            } actions: {
+                Button("Open \(session.name)") { model.selection = .session(sessionID) }
+            }
+        } else if let workspace = model.workspace, workspace.sessionID == sessionID {
+            ScrollView(.vertical) {
+                HealthSection(workspace: workspace, session: session, inWindow: true)
+                    .padding(Space.margin)
+            }
+        } else {
+            ProgressView("Reading the kit…").frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 }

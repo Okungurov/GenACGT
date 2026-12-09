@@ -179,7 +179,10 @@ final class RunController {
         if let target = plan.buildTarget, let source = plan.buildSource {
             // The build's own kept times first; a step it never timed takes the step book's (a realign from a CRAM learns from one from a BAM).
             let own = SpeedBook.learnedRates(SpeedBook.read(Self.localSpeedBook), titles: plan.steps.map(\.title), target: target, source: source)
-            let steps = Self.stepRates(titles: plan.steps.map(\.title), chip: model.hardware.profile.chip, cores: model.hardware.profile.totalCores)
+            // The step book by the source's kind too (`StepSpeedBook.buildTitle`): a step never timed from this kind of
+            // source says "estimating…" until the run's own pace tells, not another kind's time.
+            let steps = Self.stepRates(titles: plan.steps.map { StepSpeedBook.buildTitle($0.title, source: source) },
+                                       chip: model.hardware.profile.chip, cores: model.hardware.profile.totalCores)
             started.learned = zip(own, steps).map { $0 ?? $1 }
         } else {
             // Not a build (an export, a cut, a health read): the steps this Mac has timed before.
@@ -311,7 +314,13 @@ final class RunController {
         }
         // Every finished step is kept in the knowledge base by its own title, whatever the outcome and whether the run was
         // a build or not: the person sees one time for the whole cycle, the book knows each step's.
-        if let model { StepSpeedBook.record(current.stepTimes, chip: model.hardware.profile.chip, cores: model.hardware.profile.totalCores, in: Self.localStepSpeeds) }
+        if let model {
+            var times = current.stepTimes
+            if let source = current.plan.buildSource {
+                for i in times.indices { times[i].title = StepSpeedBook.buildTitle(times[i].title, source: source) }
+            }
+            StepSpeedBook.record(times, chip: model.hardware.profile.chip, cores: model.hardware.profile.totalCores, in: Self.localStepSpeeds)
+        }
         // A CRAM's steps teach this Mac its speed: each finished step's seconds per GB of BAM, whatever the outcome.
         if current.plan.kind == .cram, let gb = current.plan.gigabases {
             for step in current.stepTimes { CRAMSpeed.record(step.title, seconds: step.seconds, gigabytes: gb) }

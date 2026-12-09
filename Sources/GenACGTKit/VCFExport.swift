@@ -53,9 +53,11 @@ public enum VCFExport {
     }
 
     /// The records in genome order (chromosomes as the header lists them, then position).
+    /// Only the records on `order`'s contigs, the ones the header declares: a chip position lifted onto an unplaced contig
+    /// (chr1_KI270706v1_random, 164 of PersonC's 1,068,521 on GRCh38) is no line of a file whose header does not name it.
     public static func body(_ records: [VCFRecord], order: [String]) -> String {
         let rank = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($0.element, $0.offset) })
-        let sorted = records.sorted { a, b in
+        let sorted = records.filter { rank[$0.chrom] != nil }.sorted { a, b in
             let ra = rank[a.chrom] ?? Int.max, rb = rank[b.chrom] ?? Int.max
             return ra != rb ? ra < rb : a.position < b.position
         }
@@ -124,11 +126,27 @@ public enum VCFPanel {
     /// MT is rCRS. Empty for other builds (T2T's chrM is rotated; hg18 has no marker list).
     public static func extraSites(build: GenomeBuild?, mitochondrionLength: Int?, yleaf: [YMarker], yfull: [YFullMarker],
                                   chainHg38ToHg19: ChainFile?) -> [(chrom: String, position: Int)] {
+        extraSites(build: build, mitochondrionLength: mitochondrionLength, yleafPositions: yleaf.map(\.position),
+                   yfullPositions: yfull.map(\.position), chainHg38ToHg19: chainHg38ToHg19)
+    }
+
+    /// The same from the markers' positions alone (hg38 for YFull's): what the export needs, without a record per marker
+    /// (YFull's 415,000 with their names, read before every export).
+    public static func extraSites(build: GenomeBuild?, mitochondrionLength: Int?, yleafPositions: [Int], yfullPositions: [Int],
+                                  chainHg38ToHg19: ChainFile?) -> [(chrom: String, position: Int)] {
         guard build == .grch37 || build == .grch38 else { return [] }
         var set = Set<Int>()
-        for marker in yleaf where marker.position > 0 { set.insert(marker.position) }
-        let placed = build == .grch37 ? chainHg38ToHg19.map { yfull.lifted(with: $0) } ?? [] : yfull
-        for marker in placed where marker.position > 0 { set.insert(marker.position) }
+        for position in yleafPositions where position > 0 { set.insert(position) }
+        if build == .grch38 {
+            for position in yfullPositions where position > 0 { set.insert(position) }
+        } else if let chain = chainHg38ToHg19 {
+            // As `lifted(with:)` places a marker: onto Y only.
+            for position in yfullPositions {
+                guard let lifted = chain.lift(chrom: "chrY", position: position), BuildDetector.canonical(lifted.chrom) == "Y",
+                      lifted.position > 0 else { continue }
+                set.insert(lifted.position)
+            }
+        }
         var sites = set.sorted().map { (chrom: "Y", position: $0) }
         if mitochondrionLength == Self.mitochondrionLength {
             sites += (1...Self.mitochondrionLength).map { (chrom: "MT", position: $0) }

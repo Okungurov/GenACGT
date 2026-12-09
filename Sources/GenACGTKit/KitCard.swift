@@ -181,6 +181,20 @@ public struct KitCard: Sendable, Equatable, Codable {
     public static let captureTest = "Capture"
     public var isCapture: Bool { self[.testType]?.hasPrefix(Self.captureTest) == true }
 
+    /// A library enriched for the Y (Genopoisk's Strelka, 9 December 2026): chrY read deep, the rest of the genome thinly by
+    /// off-target reads, so it is a Y test like Big Y-700, never a low-pass genome; its genome depth says nothing.
+    public static let yCaptureTest = "Y capture"
+    public var isYCapture: Bool { self[.testType]?.hasPrefix(Self.yCaptureTest) == true }
+    /// chrY read at this many times the genome's mean depth or more is a Y capture: a man's genome reads Y at about 0.4 of it
+    /// (one copy, its repeats unmapped); Strelka reads it at about 18 times (50x against 2.8x).
+    public static let yCaptureRatio = 4.0
+    /// "Y capture · Strelka" for a lab whose Y capture the catalog names, else "Y capture".
+    public static func yCaptureTest(lab: String?) -> String {
+        LabCatalog.shared.yCaptureName(lab: lab).map { "\(yCaptureTest) · \($0)" } ?? yCaptureTest
+    }
+    /// A test of the Y: Big Y, or a Y capture. No genome coverage or health report from it.
+    public var isYTest: Bool { self[.testType]?.hasPrefix("Big Y") == true || isYCapture }
+
     /// What a lab's own report says (`LabReport`), as the lab's words: the Test (a capture), the exact read pairs, and the report's line.
     public mutating func take(report: LabReport) {
         if let test = report.testType { add(.testType, test, source: "the lab’s report (\(report.file))") }
@@ -800,6 +814,11 @@ public struct KitCard: Sendable, Equatable, Codable {
         }
         if !ultima { card.add(.flowcells, flowcells.count > 4 ? "\(flowcells.prefix(3).joined(separator: ", ")) and \(flowcells.count - 3) more"
                                                  : flowcells.joined(separator: ", "), source: "@RG PU") }
+        // No PU (Genopoisk's BAMs: the read group restamped by the person's pipeline): the read names' machine and flow cells.
+        if flowcells.isEmpty, !ultima, let reads = forensics.reads, reads.instrument != nil {
+            card.add(.instrumentID, reads.instrument?.instrumentID, source: "read names")
+            card.add(.flowcells, reads.flowcells.joined(separator: ", "), source: "read names")
+        }
         if let first = flowcells.first, let model = InstrumentDetector.mgiModel(flowcell: first) {
             card.add(.instrument, "MGI \(model)", source: "flow cell \(first)")
         }
