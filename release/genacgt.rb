@@ -1,10 +1,10 @@
 # The cask, the second way in (Casks/genacgt.rb in the tap okungurov/homebrew-genacgt). The formula (genacgt-formula.rb)
 # is the README's: what a cask downloads is quarantined and needs Open Anyway (caveats below).
-# For each release: build (./build.sh), zip GenACGT.app with `ditto -c -k --keepParent`, put the zip on the GitHub
+# For each release: build (./build.sh), zip GenACGT.app with `ditto -c -k --norsrc --noextattr --keepParent` (no ._ files), put the zip on the GitHub
 # release, and set version and sha256 (`shasum -a 256 GenACGT-<version>.zip`); the version is Info.plist.in's.
 cask "genacgt" do
-  version "26.2"
-  sha256 "9b43bdd54c185d71cc3e11ad850365381fe899e407a8926358fdbe9aad7d34cf"
+  version "26.3"
+  sha256 "bdc808d69760a011a88316d4294e7b8bbaa34632c7c121a12b1a6fd7b494fcce"
 
   url "https://github.com/Okungurov/GenACGT/releases/download/#{version}/GenACGT-#{version}.zip"
   name "GenACGT"

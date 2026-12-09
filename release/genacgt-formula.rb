@@ -5,9 +5,9 @@
 class Genacgt < Formula
   desc "Reads a whole-genome kit and answers from it, on this Mac"
   homepage "https://github.com/Okungurov/GenACGT"
-  url "https://github.com/Okungurov/GenACGT/releases/download/26.2/GenACGT-26.2.zip", using: :nounzip
-  version "26.2"
-  sha256 "9b43bdd54c185d71cc3e11ad850365381fe899e407a8926358fdbe9aad7d34cf"
+  url "https://github.com/Okungurov/GenACGT/releases/download/26.3/GenACGT-26.3.zip", using: :nounzip
+  version "26.3"
+  sha256 "bdc808d69760a011a88316d4294e7b8bbaa34632c7c121a12b1a6fd7b494fcce"
   license "GPL-3.0-only"
 
   depends_on arch: :arm64
