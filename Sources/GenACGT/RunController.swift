@@ -226,6 +226,9 @@ final class RunController {
 
     private func pause(byGuard: Bool, why: String? = nil) {
         guard let runner else { return }
+        // Paused from here, not from the runner's `.paused` event: a guard tick in between saw a running run and took the
+        // person's pause for its own, then resumed it when memory eased.
+        active?.paused = true
         active?.pausedByGuard = byGuard
         active?.guardPausedAt = byGuard ? .now : nil
         if byGuard { active?.guardPauses += 1 }
@@ -234,6 +237,7 @@ final class RunController {
 
     private func resume(why: String? = nil) {
         guard let runner else { return }
+        active?.paused = false
         active?.pausedByGuard = false
         active?.guardPausedAt = nil
         Task { await runner.resume(why: why) }
@@ -263,7 +267,8 @@ final class RunController {
         case .progress(let progress):
             active?.progress = progress
         case .paused(let paused):
-            active?.paused = paused
+            // `active.paused` is set where pause and resume are asked for: an event still on its way would show an
+            // earlier state, and a guard tick then would take the person's pause for its own.
             MenuState.shared.update(running: true, paused: paused)
         case .finished:
             break
