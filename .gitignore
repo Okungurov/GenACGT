@@ -11,6 +11,7 @@ xcuserdata/
 # MANIFEST.txt names where the files were built on this Mac, so it stays out.
 /BundledResources/bin/
 /BundledResources/lib/
+/BundledResources/samtools-rs/
 /BundledResources/MANIFEST.txt
 /BundledResources/manifests/
 /BundledResources/haplogroups/

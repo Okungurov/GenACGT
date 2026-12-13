@@ -46,6 +46,9 @@ urls=(
   # Inside htslib (MIT: no source is owed, packed so every bundled binary's source is in one place).
   "https://github.com/ebiggers/libdeflate/archive/refs/tags/v1.27.tar.gz"
 )
+# samtools-rs (MIT, experimental), when it is bundled: the source of its tag.
+samtools_rs=$(awk -F'\t' '$1 == "samtools-rs" { print $2 }' "$manifest" | grep -oE 'samtools-rs [0-9.]+' | cut -d' ' -f2 || true)
+if [[ -n $samtools_rs ]]; then urls+=("https://github.com/gecube/samtools-rs/archive/refs/tags/v$samtools_rs.tar.gz"); fi
 
 if $check; then
   for url in $urls; do

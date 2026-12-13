@@ -387,18 +387,17 @@ extension Pipelines {
                 try "*\t\(input.path)\t\(sample)\n".write(to: groups, atomically: true, encoding: .utf8)
                 let regions = genomeRegions(request.contigs)
                 guard !regions.isEmpty else { throw PipelineError.message("The file has none of the main chromosomes (1–22, X, Y, MT).") }
+                // The gVCF's pieces with samtools-rs when the person turned it on (experimental, off by default; `SamtoolsRS`).
+                let fused = SamtoolsRS.gvcfTool(genome, tools: tools, input: request.bam)
+                if let note = fused.note { context.log(note) }
                 // As the validation against GIAB's HG002 calls (docs/VALIDATION.md): mpileup -q 20 -Q 20 | call -mv.
                 var pieces: [URL] = []
                 var chains: [CommandChain] = []
                 for (index, region) in regions.enumerated() {
                     let piece = work.appending(path: String(format: "\(name)_%04d.vcf.gz", index))
                     pieces.append(piece)
-                    chains.append(CommandChain([
-                        ToolCommand(tools.bcftools, ["mpileup", "-f", request.reference.fasta.path, "-r", region, "-G", groups.path,
-                                                     "-q", "20", "-Q", "20", "-d", "500", "-a", "FORMAT/AD,FORMAT/DP", "-Ou", input.path]),
-                        ToolCommand(tools.bcftools, ["call", "-m"] + genome.callArguments + ["--ploidy-file", ploidy.path, "-S", samples.path,
-                                                                                         "-Oz", "-o", piece.path]),
-                    ]))
+                    chains.append(genomePiece(genome, region: region, reference: request.reference.fasta, groups: groups, input: input,
+                                              ploidy: ploidy, samples: samples, piece: piece, tools: tools, samtoolsRS: fused.tool))
                 }
                 let total = chains.count
                 let assembly = request.assembly(for: genome)

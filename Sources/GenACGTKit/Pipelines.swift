@@ -9,18 +9,27 @@ public struct ToolSet: Sendable {
     public var environment: [String: String]
     /// genacgt-bins (`SortBins`): a build sorts by position in bins when it is here and the switch is on; nil, as before.
     public var bins: URL?
+    /// samtools-rs' bcftools when this copy carries it (`SamtoolsRS`), and whether the person turned it on (experimental, off
+    /// by default): the whole-genome gVCF's pieces, nothing else.
+    public var samtoolsRS: URL?
+    public var useSamtoolsRS: Bool
 
-    public init(samtools: URL, bcftools: URL, bwa: URL, minibwa: URL? = nil, environment: [String: String], bins: URL? = nil) {
+    public init(samtools: URL, bcftools: URL, bwa: URL, minibwa: URL? = nil, environment: [String: String], bins: URL? = nil,
+                samtoolsRS: URL? = nil, useSamtoolsRS: Bool = false) {
         self.samtools = samtools
         self.bcftools = bcftools
         self.bwa = bwa
         self.minibwa = minibwa
         self.environment = environment
         self.bins = bins
+        self.samtoolsRS = samtoolsRS
+        self.useSamtoolsRS = useSamtoolsRS
     }
 
-    /// The tools from a catalog scan, or the names that are missing.
-    public static func from(_ tools: [BundledTool], environment: [String: String]) -> Result<ToolSet, PipelineError> {
+    /// The tools from a catalog scan, or the names that are missing. samtools-rs is not in the scan (its own folder,
+    /// `SamtoolsRS.bcftools(in:)`): it comes as `samtoolsRS`.
+    public static func from(_ tools: [BundledTool], environment: [String: String], samtoolsRS: URL? = nil,
+                            useSamtoolsRS: Bool = SamtoolsRS.isOn()) -> Result<ToolSet, PipelineError> {
         let names = ["samtools", "bcftools", "bwa"]
         let found = names.map { BinaryCatalog.tool(named: $0, in: tools)?.url }
         let missing = zip(names, found).filter { $0.1 == nil }.map(\.0)
@@ -29,7 +38,8 @@ public struct ToolSet: Sendable {
         }
         return .success(ToolSet(samtools: s, bcftools: b, bwa: w,
                                 minibwa: BinaryCatalog.tool(named: "minibwa", in: tools)?.url,
-                                environment: environment, bins: SortBins.locate()))
+                                environment: environment, bins: SortBins.locate(),
+                                samtoolsRS: samtoolsRS, useSamtoolsRS: useSamtoolsRS))
     }
 
     public func has(_ engine: AlignerEngine) -> Bool {

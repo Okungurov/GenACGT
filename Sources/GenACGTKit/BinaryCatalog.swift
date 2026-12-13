@@ -34,13 +34,15 @@ public enum BinaryCatalog {
         return FileManager.default.fileExists(atPath: folder.path) ? folder : nil
     }
 
-    /// Every program, script, and library in the folder and its subfolders.
+    /// Every program, script, and library in the folder and its subfolders, but samtools-rs' folder.
     public static func scan(_ folder: URL, fileManager: FileManager = .default) -> [BundledTool] {
         let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .isExecutableKey]
         guard let enumerator = fileManager.enumerator(at: folder, includingPropertiesForKeys: keys,
                                                       options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
         var tools: [BundledTool] = []
         for case let file as URL in enumerator {
+            // samtools-rs' samtools and bcftools (`SamtoolsRS`) are never the stock tools of those names, nor on their PATH.
+            if file.lastPathComponent == SamtoolsRS.folderName { enumerator.skipDescendants(); continue }
             guard let values = try? file.resourceValues(forKeys: Set(keys)), values.isRegularFile == true,
                   let kind = kind(of: file) else { continue }
             tools.append(BundledTool(url: file, kind: kind, size: Int64(values.fileSize ?? 0),

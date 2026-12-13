@@ -6,16 +6,20 @@ import Synchronization
 public struct ToolCommand: Sendable, Equatable {
     public var executable: URL
     public var arguments: [String]
+    /// Variables for this command alone, over the run's environment (samtools-rs' SAMTOOLS_RS_ACCEL).
+    public var environment: [String: String]
 
-    public init(_ executable: URL, _ arguments: [String]) {
+    public init(_ executable: URL, _ arguments: [String], environment: [String: String] = [:]) {
         self.executable = executable
         self.arguments = arguments
+        self.environment = environment
     }
 
     public var name: String { executable.lastPathComponent }
     /// Shell-like text for the log.
     public var display: String {
-        ([name] + arguments).map { $0.contains(where: { " \t'\"".contains($0) }) ? "'\($0)'" : $0 }.joined(separator: " ")
+        (environment.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" } + [name] + arguments)
+            .map { $0.contains(where: { " \t'\"".contains($0) }) ? "'\($0)'" : $0 }.joined(separator: " ")
     }
 }
 
@@ -578,7 +582,7 @@ public actor PipelineRunner {
             let process = Process()
             process.executableURL = command.executable
             process.arguments = command.arguments
-            process.environment = plan.environment
+            process.environment = plan.environment.merging(command.environment) { $1 }
             process.currentDirectoryURL = plan.workingDirectory
             let errors = Pipe()
             let sink = sink

@@ -21,7 +21,7 @@ import Testing
     }
 
     @Test func everyBundledAlignerAndSamtoolsHasAPurpose() {
-        for tool in ["samtools", "bcftools", "bwa", "minibwa"] {
+        for tool in ["samtools", "bcftools", "bwa", "minibwa", SamtoolsRS.folderName] {
             #expect(ToolPurpose.text(for: tool)?.isEmpty == false, "\(tool) has no description")
         }
         #expect(ToolPurpose.text(for: "unknown-tool") == nil)

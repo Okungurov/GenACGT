@@ -8,7 +8,7 @@ extension AppModel {
     // MARK: Runs
 
     var toolSet: ToolSet? {
-        switch ToolSet.from(tools.tools, environment: tools.environment) {
+        switch ToolSet.from(tools.tools, environment: tools.environment, samtoolsRS: tools.samtoolsRS?.url) {
         case .success(let set): return set
         case .failure(let error):
             errorMessage = error.localizedDescription

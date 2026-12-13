@@ -136,6 +136,9 @@ final class ToolCatalogModel {
     /// PATH and library paths for running the bundled tools.
     var environment: [String: String] { BinaryCatalog.environment(for: tools) }
 
+    /// samtools-rs' bcftools (experimental, `SamtoolsRS`), in its own folder beside the programs, when this copy carries it.
+    private(set) var samtoolsRS: BundledTool?
+
     /// The bundled programs and data, each named in one place.
     var samtools: URL? { BinaryCatalog.tool(named: "samtools", in: tools)?.url }
     var bcftools: URL? { BinaryCatalog.tool(named: "bcftools", in: tools)?.url }
@@ -149,6 +152,9 @@ final class ToolCatalogModel {
     func rescan() {
         folder = BinaryCatalog.locate(resourceURL: Bundle.main.resourceURL)
         tools = folder.map { BinaryCatalog.scan($0) } ?? []
+        samtoolsRS = folder.flatMap { resources in
+            BinaryCatalog.tool(named: "bcftools", in: BinaryCatalog.scan(resources.appending(path: SamtoolsRS.folderName, directoryHint: .isDirectory)))
+        }
         upstreams = folder.map { BinaryCatalog.upstreams(in: $0) } ?? [:]
         versions = [:]
         htslib = nil
@@ -159,7 +165,7 @@ final class ToolCatalogModel {
         isProbing = true
         defer { isProbing = false }
         let env = environment
-        let probes = programs.map { tool in
+        let probes = (programs + [samtoolsRS].compactMap { $0 }).map { tool in
             (tool.id, Task { await BinaryCatalog.probeVersion(tool, environment: env) })
         }
         let samtools = BinaryCatalog.tool(named: "samtools", in: tools)

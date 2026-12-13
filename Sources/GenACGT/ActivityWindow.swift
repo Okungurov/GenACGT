@@ -192,6 +192,7 @@ enum ToolDescription {
         case "samtools flagstat": return "sums up the alignment"
         case "bcftools mpileup": return args.contains(where: { $0 == "chrM" || $0 == "MT" }) ? "reads the mitochondrion’s bases" : "reads the bases at each site"
         case "bcftools call": return "calls the variants"
+        case "bcftools mpileup-call": return "reads the bases and calls them, in one process (samtools-rs)"
         case "bcftools consensus": return "writes the mtDNA sequence with its variants"
         case "bcftools index": return "indexes the variants"
         case "minibwa", "minibwa map", "bwa", "bwa mem": return "aligns the reads to the reference"

@@ -254,7 +254,8 @@ final class AppModel {
         // The tools of a run cut off by a crash or Force Quit are still going (launchd is their parent now): stopped, not
         // left holding the Mac's cores and writing into Temp for hours. Never with a test store (a real GenACGT may be open).
         if !testStore {
-            let orphans = OrphanTools.stop(OrphanTools.find(programs: tools.programs.map(\.url) + [SortBins.locate()].compactMap { $0 }))
+            let programs = (tools.programs + [tools.samtoolsRS].compactMap { $0 }).map(\.url) + [SortBins.locate()].compactMap { $0 }
+            let orphans = OrphanTools.stop(OrphanTools.find(programs: programs))
             if !orphans.isEmpty {
                 AppModel.log.notice("Stopped tools an earlier GenACGT left running: \(orphans.map(\.text).joined(separator: ", "), privacy: .public)")
             }

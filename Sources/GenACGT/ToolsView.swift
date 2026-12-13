@@ -6,6 +6,7 @@ import SwiftUI
 /// version, size, what GenACGT uses it for, and the release it was built from.
 struct ToolsSettings: View {
     @Environment(AppModel.self) private var model
+    @AppStorage(SamtoolsRS.key) private var samtoolsRS = false
 
     var body: some View {
         let catalog = model.tools
@@ -35,6 +36,22 @@ struct ToolsSettings: View {
                 Text("Built In")
             } footer: {
                 Text("Libraries inside the programs and GenACGT itself, not files of their own.")
+            }
+            // samtools-rs (`SamtoolsRS`): off unless turned on here, shown where this copy carries it (or it is still on).
+            if catalog.samtoolsRS != nil || samtoolsRS {
+                Section {
+                    Toggle("Make the whole-genome gVCF with samtools-rs", isOn: $samtoolsRS)
+                        .disabled(catalog.samtoolsRS == nil && !samtoolsRS)
+                    if let tool = catalog.samtoolsRS {
+                        ToolRow(tool: tool, version: catalog.versions[tool.id], upstream: catalog.upstreams[SamtoolsRS.folderName],
+                                title: SamtoolsRS.folderName)
+                    }
+                } header: {
+                    Text("Experimental")
+                } footer: {
+                    Text("samtools-rs makes each piece of the whole-genome gVCF in one process, the same file bcftools writes (checked byte for byte with GenACGT’s arguments). A CRAM, and everything else, stays with samtools and bcftools."
+                         + (catalog.samtoolsRS == nil ? " This copy of GenACGT does not carry it: bcftools makes the gVCF." : ""))
+                }
             }
             Section {
                 HStack(spacing: Space.sm) {
@@ -74,6 +91,8 @@ private struct ToolRow: View {
     let tool: BundledTool
     let version: String?
     let upstream: URL?
+    /// The name shown, when not the file's: samtools-rs' bcftools is "samtools-rs".
+    var title: String?
 
     var body: some View {
         LabeledContent {
@@ -93,12 +112,12 @@ private struct ToolRow: View {
         } label: {
             VStack(alignment: .leading, spacing: Space.xs) {
                 HStack(spacing: Space.xs) {
-                    Text(tool.name)
+                    Text(title ?? tool.name)
                     Image(systemName: tool.isExecutable ? "checkmark.circle.fill" : "xmark.octagon.fill")
                         .foregroundStyle(tool.isExecutable ? .green : .red)
                         .help(tool.isExecutable ? "Can run" : "Not marked as executable")
                 }
-                if let purpose = ToolPurpose.text(for: tool.name) {
+                if let purpose = ToolPurpose.text(for: title ?? tool.name) {
                     Text(purpose)
                         .font(.caption)
                         .foregroundStyle(.secondary)

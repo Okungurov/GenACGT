@@ -54,6 +54,19 @@ have=$(sed -n 's/^#define LIBDEFLATE_VERSION_STRING[[:space:]]*"\(.*\)"/\1/p' "$
 if [[ "$have" == "$want" ]]; then say OK "libdeflate $have in GenACGT (approved $want)"
 else bad "libdeflate in Sources/CLibdeflate is '$have', approved $want"; fi
 
+# samtools-rs (experimental, optional: docs/TOOLS.md), beside bin when bundled: under both names, the approved version.
+rs=$(dirname "$bin")/samtools-rs/bin
+if [[ -x "$rs/bcftools" ]]; then
+  want=$(approved_of samtools-rs)
+  for name in samtools bcftools; do
+    have=$("$rs/$name" --version 2>&1 | head -1)
+    if [[ "$have" == "$name "*"(samtools-rs $want)" ]]; then say OK "samtools-rs as $name reports $have (approved $want)"
+    else bad "samtools-rs as $name reports '$have', approved $want"; fi
+  done
+else
+  say NOTE "samtools-rs is not bundled (optional)"
+fi
+
 # Each index archive: the tool that built it must be known, and the bundled tool must be one it was checked against.
 index_lines=$(/usr/bin/python3 -I -c '
 import json, sys

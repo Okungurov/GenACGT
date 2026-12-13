@@ -85,9 +85,10 @@ struct HG002ExportValidation {
         return Pipelines.exportOutput(request, .twentyThreeAndMeV5, folders: folders)
     }
 
+    /// The bundled tools; samtools-rs' too, for the gVCF when GENACGT_SAMTOOLS_RS=1 (docs/TOOLS.md).
     func toolSet() throws -> ToolSet {
         let catalog = BinaryCatalog.scan(resources)
-        return try ToolSet.from(catalog, environment: BinaryCatalog.environment(for: catalog)).get()
+        return try ToolSet.from(catalog, environment: BinaryCatalog.environment(for: catalog), samtoolsRS: SamtoolsRS.bcftools(in: resources)).get()
     }
 
     func run(_ tool: URL, _ args: [String], _ environment: [String: String]) throws -> String {

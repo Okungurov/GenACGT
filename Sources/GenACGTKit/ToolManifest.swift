@@ -36,6 +36,8 @@ public enum ToolPurpose {
             return "Aligns reads with bwa mem: Build BAM's option, and YFull's T2T file."
         case "minibwa":
             return "The default aligner for GRCh37, GRCh38, and T2T; picks T2T candidates."
+        case SamtoolsRS.folderName:
+            return "A Rust port of samtools and bcftools 1.25: the whole-genome gVCF, when turned on."
         default:
             return nil
         }
