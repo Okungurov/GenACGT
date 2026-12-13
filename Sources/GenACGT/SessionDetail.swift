@@ -380,7 +380,15 @@ struct ReadsTile: View {
 
 /// The open panel for folders.
 enum FolderPicker {
-    static func choose(role: FolderRole, current: URL?, message: String? = nil) async -> URL? {
+    /// One panel at a time. Every click on the Source tile, File › Open Kit…, or a folder's Choose… starts a Task of
+    /// its own; clicked several times in a row they made one NSOpenPanel after another, and the app stopped responding
+    /// inside NSOpenPanel's initializer. A request while a panel is up gets nil, as a cancelled one does.
+    @MainActor private static var isShowing = false
+
+    @MainActor static func choose(role: FolderRole, current: URL?, message: String? = nil) async -> URL? {
+        guard !isShowing else { return nil }
+        isShowing = true
+        defer { isShowing = false }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
