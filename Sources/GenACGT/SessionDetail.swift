@@ -171,6 +171,17 @@ struct ReadsTile: View {
                 }
             }
         }
+        // The Reference Genome folder: a genome or an index put there by hand (downloaded with a tool that resumes,
+        // docs/INDEXES.md) is read at once, not only when the kit is read again (13 December 2026, #20). The watcher waits
+        // for a copy to finish; GenACGT's own downloads, hidden until they are done, don't wake it.
+        .task(id: session?.folders[.reference]?.url.path ?? "") {
+            guard let folder = session?.folders[.reference]?.url else { return }
+            // Made by the first download: watched once it is there.
+            while !Task.isCancelled, !FileManager.default.fileExists(atPath: folder.path) { try? await Task.sleep(for: .seconds(5)) }
+            for await _ in FolderWatcher.changes(of: folder) {
+                if model.workspace?.sessionID == sessionID { model.refreshWorkspace() }
+            }
+        }
         // What GenACGT made: the kit's GenACGT-… folders beside the lab's files, or its results folder elsewhere as one row.
         .task(id: (session?.kitResultsFolder?.path ?? "") + (workspace?.artifacts.map(\.path).joined() ?? "")) {
             guard let session, let folder = session.kitResultsFolder else { made = []; return }

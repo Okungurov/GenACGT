@@ -1,8 +1,9 @@
 import Foundation
 import GenACGTKit
 
-/// Tells when the files in a Source folder change: a file added, removed, or renamed there or one folder down.
-/// A file still being copied is waited for: the change is reported once the sizes stop growing.
+/// Tells when the files in a Source folder (or the Reference Genome folder) change: a file added, removed, or renamed
+/// there or one folder down. A file still being copied is waited for: the change is reported once the sizes stop growing.
+/// Hidden files are not looked at, so a download GenACGT keeps hidden until it is done is no change.
 nonisolated enum FolderWatcher {
     /// One element per settled change. Ends when the task that reads it is cancelled.
     /// `results`: the folder is a kit's folder whose GenACGT-FASTQ, GenACGT-BAM… folders are what is watched (Results in
