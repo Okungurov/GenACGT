@@ -49,10 +49,77 @@ it goes into a new version of the Zenodo record before the app offers it.
 ## What the app does with one
 
 1. The index is offered for a FASTA of the size the list names; before anything is fetched the FASTA's MD5 must match.
-2. The archive is downloaded (it survives a dropped connection), its size and SHA-256 checked.
+2. The archive is downloaded, its size and SHA-256 checked. A piece cut off is fetched again, up to five times over
+   about 45 seconds; a network gone for longer fails the download, and the next try starts it over (#11). On such a
+   line, download it yourself (below).
 3. It is unpacked into a hidden folder beside the FASTA; every file's size is checked; only then do the files move
    into place. A failed check leaves the folder as it was, and the index can be built here as before.
 4. A person's own FASTA (another GRCh38, a renamed-contigs copy) has no index in the list: it is built here.
+
+## Downloading a genome or an index yourself
+
+On a line that drops (a phone's hotspot, a train), a tool that resumes is the surer way: `curl -C -` goes on from where
+it stopped each time it is run again. GenACGT finds what is put in its Reference Genome folder.
+
+**Where.** The Reference Genome folder: `~/Library/Application Support/GenACGT/Reference`, or the folder chosen in
+Settings › Folders. FASTAs are found there and two folders down. Download somewhere else and move only the finished
+FASTA and index in: a `.fa.gz` left in the folder counts as a FASTA too, one samtools can't read.
+
+**When.** Before the kit is opened. When a kit opens and the genome its BAM or CRAM is aligned to is not in the folder,
+GenACGT starts downloading it itself (Settings › References stops it). The folder is not watched: it is read again
+when GenACGT reads a kit, so a genome put there while a kit is open is seen after switching to another kit and back,
+or after opening GenACGT again.
+
+**The genome**, unpacked, under its exact name: Build GRCh37, GRCh38 and T2T use GenACGT's own genome of the build,
+found by its file name (another FASTA is built on only as its own row in Build BAM).
+
+| Build | File | GenACGT's mirror (Zenodo record 24505592) | MD5 of the FASTA |
+|---|---|---|---|
+| GRCh37 | `hs37d5.fa` | `hs37d5.fa.tar.xz` | `12a0bed94078e2d9e8c00da793bbc84e` |
+| GRCh38 | `GCA_000001405.15_GRCh38_no_alt_analysis_set.fna` | `GCA_000001405.15_GRCh38_no_alt_analysis_set.fna.tar.xz` | `a6da8681616c05eb542f1d91606a7b2f` |
+| T2T-CHM13 | `chm13v2.0.fa` | `chm13v2.0.fa.tar.xz` | `42b830df45df08ab63068e9128156e56` |
+
+```sh
+f=GCA_000001405.15_GRCh38_no_alt_analysis_set.fna
+curl -L -C - -O "https://zenodo.org/records/24505592/files/$f.tar.xz"   # cut off? run it again
+tar -xJf "$f.tar.xz"                                                     # gives $f
+md5 -q "$f"                                                              # a6da8681616c05eb542f1d91606a7b2f
+mv "$f" ~/Library/"Application Support"/GenACGT/Reference/
+```
+
+The genome's own source works too (`url` in `BundledResources/references/known.json`): its `.fa.gz` is plain gzip,
+unpacked with `gzip -dc`. GenACGT lays its own `.fai` beside these genomes when Settings › References is opened;
+otherwise samtools makes one the first time the genome is read.
+
+**The minibwa index**, which a build needs; GenACGT downloads it itself the first time a build asks for it. The archive
+holds `index.mbw` and `index.l2b`, which go beside the FASTA as `<FASTA>.mbw` and `<FASTA>.l2b`:
+
+| FASTA | Archive (Zenodo record 24241986) | SHA-256 of the archive |
+|---|---|---|
+| `hs37d5.fa` | `hs37d5.fa.minibwa.tar.xz` | `f07e2c42b893ad0fb559846aad4672dc21ffe2e9d071cac73ce25c03a5480acd` |
+| `GCA_000001405.15_GRCh38_no_alt_analysis_set.fna` | `GCA_000001405.15_GRCh38_no_alt_analysis_set.fna.minibwa.tar.xz` | `a1b67af5f4d205dcbbe10e9701edcb549a7e96d070c516fed5d5edd6cafc63cc` |
+| `chm13v2.0.fa` | `chm13v2.0.fa.minibwa.tar.xz` | `c48245bcdc4d1180b23dcf5a0843a688c4cb1d45efa32727be25e41824fc15ea` |
+
+```sh
+f=GCA_000001405.15_GRCh38_no_alt_analysis_set.fna
+curl -L -C - -O "https://zenodo.org/records/24241986/files/$f.minibwa.tar.xz"
+shasum -a 256 "$f.minibwa.tar.xz"     # a1b67af5…63cc, before unpacking
+tar -xJf "$f.minibwa.tar.xz"          # gives index.mbw and index.l2b
+mv index.mbw ~/Library/"Application Support"/GenACGT/Reference/"$f".mbw
+mv index.l2b ~/Library/"Application Support"/GenACGT/Reference/"$f".l2b
+```
+
+Each file's size is in `BundledResources/indexes/catalog.json` (`files`), with the archives for bwa mem.
+
+**What GenACGT checks then.** Its own downloads are checked; what is put in by hand mostly isn't. A FASTA is recognised
+by its contigs, and before an index is downloaded for one, its MD5 must match. An index counts as soon as its two
+files are there, so check the archive's SHA-256 before unpacking it.
+
+`tools/fetch_references.sh <folder> hs37d5 grch38 t2t`, in a clone of this repository with the bundled tools built,
+does the genome part from the official sources: it resumes, checks the source's MD5 where it gives one, the FASTA's MD5 and the contigs,
+and makes the `.fai`. It also keeps each `.fa.gz` and writes `manifest.tsv` and `SOURCES.md` for the mirror, so give it
+another folder and move the FASTA and its `.fai` in. With `--index` it builds the indexes here (about 35 minutes each)
+instead of downloading them.
 
 ## To publish
 

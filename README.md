@@ -228,7 +228,8 @@ SHA-256 before they are used.
 - `docs/LABS.md`: the labs and capture panels GenACGT knows
 - `PRIVACY.md`: what stays on your Mac, what leaves it, and why a problem report is public
 - `docs/DATA.md`: what GenACGT keeps and what it does not collect
-- `docs/INDEXES.md`, `docs/PERFORMANCE.md`: index and run times on the Macs measured
+- `docs/INDEXES.md`, `docs/PERFORMANCE.md`: index and run times on the Macs measured; `docs/INDEXES.md` also says how
+  to download a genome or an index yourself, on a line that drops
 - `docs/GLOSSARY.md`: the words the app uses
 - `docs/CREDITS.md`, `Licenses/NOTICES.txt`: whose work GenACGT stands on, the papers to cite, and the licences
 
