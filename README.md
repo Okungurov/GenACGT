@@ -210,6 +210,16 @@ GenACGT keeps its database in `~/Library/Application Support/GenACGT`, or in the
 Folders › Database. Results are stored in the database, and the files GenACGT makes sit beside your kit, in
 folders it names. Nothing is sent anywhere (`PRIVACY.md` says what the app asks the network for). `docs/DATA.md` lists everything the app keeps and what it leaves out.
 
+GenACGT moves one kind of file of yours, by renaming it on the same disk: when the lab's reads (a BAM, a CRAM, FASTQ)
+lie loose in a kit's Source folder, they go into a folder named for the kit inside it, together with the files named
+after them (an index, an MD5), so the lab's files are in one place and GenACGT's folders beside them. Nothing else in the
+folder moves, nothing is copied or changed in a file, and nothing is moved in iCloud Drive or another cloud folder, while
+a run is going, while a build of the kit waits for its genome, or while a file is still downloading. It happens when a
+kit added since 17 November 2026 is read, and
+Storage › Put the Lab's Files in a Folder… does it when you ask. If one file cannot be moved (locked in the Finder, or
+in a folder GenACGT may not write in), every file stays where it was and the kit's History says which file and why; the
+History lists each move too.
+
 GenACGT › Uninstall GenACGT… removes the app, its database, its settings, its caches, and the macOS permissions it
 was given, and leaves your kits and whatever you choose to keep. `brew uninstall genacgt` removes only the app, so use
 Uninstall first. `tools/leftovers.sh` lists what, if anything, is left.

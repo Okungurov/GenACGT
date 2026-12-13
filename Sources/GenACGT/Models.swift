@@ -172,6 +172,9 @@ final class AppModel {
     var goalDone: String?
     /// The build that waited at the last quit was started again this launch.
     var resumedWaitingBuild = false
+    /// Source folders whose lab files could not be put in a folder this launch, with why: said once in the kit's history,
+    /// and not tried again on each refresh (`tuckLabFiles`); Storage › Put the Lab's Files in a Folder… tries again.
+    var tuckRefused: [String: String] = [:]
     /// Genomes taken back from the Trash whose MD5 is being checked.
     var takingBack: Set<String> = []
     /// Uninstall GenACGT (Help menu, last).
@@ -762,6 +765,13 @@ final class AppModel {
             // The same folder chosen again: its bookmark is made anew and the kit read again (a folder deleted and made again
             // at the same path, 27 November 2026, stayed "gone" while the old bookmark named the deleted one).
             if Self.canonicalPath(reads) == Self.canonicalPath(url) { setFolder(url, role: .input, for: current.id); return }
+            // The kit's own folder for the lab's files (<Source>/<kit>, `LabFolder`), chosen or narrowed to: the kit stays at its
+            // Source, read again. Taken as Source, it left the lab's files loose in it, and the next tuck put them one folder
+            // deeper, each time the kit was chosen in Open Kit again (13 December 2026).
+            if let tucked = LabFolder.folder(in: reads, name: current.name), Self.canonicalPath(tucked) == Self.canonicalPath(url) {
+                setFolder(reads, role: .input, for: current.id)
+                return
+            }
             // A different kit while the old folder is still there. The same kit (a folder around or inside it, the same
             // read files) or a folder that is gone (the kit moved) stays in this session with the new folder.
             if FileManager.default.fileExists(atPath: reads.path), !Self.sameKit(url, reads, byFiles: true) {

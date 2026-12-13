@@ -228,7 +228,7 @@ struct LabFolderTests {
         // A note and a small file alone are no delivery.
         try Data("note".utf8).write(to: root.appending(path: "notes.txt"))
         #expect(LabFolder.moves(in: root, name: "@PersonL").isEmpty)
-        // A big file: it and the loose small ones go; hidden files and folders stay.
+        // A big read: it goes, with the files named after it; other loose files (the note), hidden files and folders stay.
         let big = root.appending(path: "lab.cram")
         FileManager.default.createFile(atPath: big.path, contents: nil)
         let handle = try FileHandle(forWritingTo: big)
@@ -239,7 +239,7 @@ struct LabFolderTests {
         #expect(LabFolder.moves(in: root, name: "@PersonL").isEmpty)
         let later = Date.now.addingTimeInterval(300)
         let moves = LabFolder.moves(in: root, name: "@PersonL", now: later)
-        #expect(Set(moves.map { $0.from.lastPathComponent }) == ["lab.cram", "notes.txt"])
+        #expect(Set(moves.map { $0.from.lastPathComponent }) == ["lab.cram"])
         #expect(moves.allSatisfy { $0.to.deletingLastPathComponent().lastPathComponent == "PersonL" })
         #expect(LabFolder.moves(in: root, name: "@", now: later).isEmpty)
         // A file still being downloaded beside them (Chrome's): moving it would break the download, so nothing moves.

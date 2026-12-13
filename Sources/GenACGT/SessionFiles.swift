@@ -340,19 +340,29 @@ extension AppModel {
 
     /// The lab's files lying loose in Source's root go into <Source>/<kit name> (`LabFolder`), so the root holds that folder and
     /// GenACGT's, and nothing loose. A rename on the disk; the Source list is brought up to date so it is not read as files lost.
+    /// All or nothing (`LabFolder.tuck`): a file that cannot be moved leaves every file where it was, and the kit's history
+    /// says which and why, once; that Source is then left alone until the person asks again (`asked`, from the menu).
     /// - Returns: whether anything moved (the page reads the folder again).
     @discardableResult
-    func tuckLabFiles(_ id: UUID) -> Bool {
+    func tuckLabFiles(_ id: UUID, asked: Bool = false) -> Bool {
         guard let session = sessions.first(where: { $0.id == id }), !runs.isBusy, !session.name.hasPrefix("New Session"), let root = session.folders[.input]?.url,
               !KitRelocation.isCloud(root), !(Store.isOverridden && !Store.isTemporary(root)) else { return false }
-        let moves = LabFolder.moves(in: root, name: session.name)
-        guard !moves.isEmpty else { return false }
-        let fm = FileManager.default
-        var done: [(from: URL, to: URL)] = []
-        for move in moves {
-            try? fm.createDirectory(at: move.to.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if (try? fm.moveItem(at: move.from, to: move.to)) != nil { done.append(move) }
+        if asked { tuckRefused[root.path] = nil } else if tuckRefused[root.path] != nil { return false }
+        // Not while a build of this kit waits for its genome or index: it keeps its source by path, and a move under it dropped
+        // the build as "not in Source" (13 December 2026: GRCh38 asked for while GRCh37 came, #10).
+        if (UserDefaults.standard.dictionary(forKey: Self.waitingBuildKey) as? [String: String])?["session"] == id.uuidString {
+            if asked { errorMessage = "A build of this kit waits for its genome or index. Move the lab’s files once it has started." }
+            return false
         }
+        let outcome = LabFolder.tuck(in: root, name: session.name)
+        if let failure = outcome.failure {
+            tuckRefused[root.path] = "\(failure.file.lastPathComponent) could not be moved: \(failure.reason)."
+            note(.problem, "Lab’s files left where they are: \(failure.file.lastPathComponent) could not be moved",
+                 "GenACGT puts the lab’s files into a folder named for the kit inside \(root.path), but \(failure.reason). Nothing was moved, and the kit is read where it is. Storage › Put the Lab’s Files in a Folder… tries again.",
+                 session: id)
+            return false
+        }
+        let done = outcome.moved
         guard !done.isEmpty else { return false }
         if var list = session.sourceList {
             let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
@@ -378,7 +388,8 @@ extension AppModel {
         guard !moves.isEmpty else {
             let alert = NSAlert()
             alert.messageText = "No lab files lie loose in this kit’s folder"
-            alert.informativeText = "Nothing to move: the lab’s files are already in folders of their own."
+            let folder = LabFolder.folder(in: root, name: session.name)?.lastPathComponent ?? "the kit’s folder"
+            alert.informativeText = "Nothing to move: the lab’s files are already in folders of their own, or a file of the same name is already in \(folder). Only the lab’s reads and the files named after them are moved."
             alert.runModal()
             return
         }
@@ -388,6 +399,10 @@ extension AppModel {
         alert.addButton(withTitle: "Move")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        if tuckLabFiles(session.id) { refreshWorkspace() }
+        if tuckLabFiles(session.id, asked: true) {
+            refreshWorkspace()
+        } else if let why = tuckRefused[root.path] {
+            errorMessage = "The lab’s files were left where they are: \(why) Nothing was moved."
+        }
     }
 }
