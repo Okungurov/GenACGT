@@ -15,7 +15,7 @@ import SwiftUI
 @main
 struct GenACGTApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var model = AppModel(vault: Store.openVault())
+    @State private var model: AppModel
     @ObservedObject private var menu = MenuState.shared
 
     init() {
@@ -24,6 +24,12 @@ struct GenACGTApp: App {
         let off = MallocLargeCache.isOffForThisProcess
         MallocLargeCache.keepToThisProcess()
         AppModel.log.notice("malloc's large cache \(off ? "off" : "on", privacy: .public) for GenACGT itself")
+        // One copy per database, then the database itself, both before SwiftUI builds the window (13 December 2026).
+        // A second copy downloaded into the same files as the first (#23). And `openVault`'s alert for a database that
+        // doesn't open needs a run loop of its own: run from a lazy @State during SwiftUI's first update, it aborted in
+        // AttributeGraph and was never seen (#22).
+        Store.claimDatabase()
+        _model = State(initialValue: AppModel(vault: Store.openVault()))
     }
 
     var body: some Scene {
@@ -500,6 +506,33 @@ enum Store {
     /// Panels made from raw data files.
     static var importedPanels: URL { supportFolder.appending(path: "manifests", directoryHint: .isDirectory) }
 
+
+    /// The lock this copy holds on its database (`claimDatabase`): kept open until the process ends.
+    nonisolated(unsafe) private static var databaseLock: Int32?
+
+    /// One copy of GenACGT per database (`InstanceLock`). A second copy (another GenACGT.app, `open -n`, the binary run in
+    /// Terminal) brings the first forward and quits before it touches anything; one with a test store (APP_STORE) says so
+    /// and quits with 1. A disk that takes no locks runs without one, as before.
+    static func claimDatabase() {
+        let file = InstanceLock.file(for: url)
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        switch InstanceLock.acquire(file) {
+        case .held(let fd):
+            databaseLock = fd
+        case .unavailable(let why):
+            AppModel.log.error("no lock on \(file.path, privacy: .public): \(why, privacy: .public); running without one")
+        case .taken:
+            AppModel.log.notice("another GenACGT has \(url.path, privacy: .public) open: it comes forward and this copy quits")
+            if isOverridden {
+                FileHandle.standardError.write(Data("Another GenACGT has \(url.path) open.\n".utf8))
+                exit(1)
+            }
+            let me = ProcessInfo.processInfo.processIdentifier
+            NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "com.genacgt.app")
+                .first { $0.processIdentifier != me }?.activate()
+            exit(0)
+        }
+    }
 
     static func openVault() -> SessionVault {
         prepareDatabase()
