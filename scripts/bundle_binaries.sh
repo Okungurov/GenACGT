@@ -110,9 +110,13 @@ resolve_dep() {
   esac
 }
 
-# Every tool is found before anything is removed: a missing one leaves the bundle as it was.
+# Every tool is found before anything is removed: a missing one leaves the bundle as it was. minibwa counts when it can
+# be built from its pinned commit, as it is below, so docs/TOOLS.md's prefix of samtools, bcftools and bwa is enough
+# (13 December 2026: with that prefix and no Homebrew minibwa, the check stopped at "missing: minibwa").
+missing() { echo "missing: $1 (build it as docs/TOOLS.md says and set TOOL_PREFIX to its prefix, or install it)"; exit 1; }
 for name in $tools; do
-  [[ -n $(find_tool "$name") ]] || { echo "missing: $name (install it, or set TOOL_PREFIX)"; exit 1; }
+  if [[ $name == minibwa && -n $(minibwa_from_source) ]]; then continue; fi
+  [[ -n $(find_tool "$name") ]] || missing "$name"
 done
 
 echo "bundling into $dest"
@@ -135,7 +139,7 @@ for name in $tools; do
     built=$(minibwa_from_source)
     if [[ -n $built ]]; then src=$built; else echo "  minibwa from source failed: Homebrew's, without index -l"; fi
   fi
-  if [[ -z $src ]]; then echo "missing: $name (install it, or set TOOL_PREFIX)"; exit 1; fi
+  if [[ -z $src ]]; then missing "$name"; fi
   real=${src:A}
   file -b "$real" | grep -q "Mach-O" || { echo "not a program: $real"; exit 1; }
   cp -X "$real" "$dest/bin/$name"

@@ -179,10 +179,14 @@ repository, so you can check what you run, or build it yourself (below): a build
 
 ### From source
 
+samtools, bcftools and bwa are built first, from their release tarballs, into one prefix: the commands are in
+`docs/TOOLS.md` (How they are built). Then:
+
 ```sh
 git clone https://github.com/Okungurov/GenACGT GenACGT
 cd GenACGT
-scripts/bundle_binaries.sh --open    # builds the bundled tools, then the app; installs it in /Applications
+TOOL_PREFIX=$HOME/Library/Caches/genacgt-build/prefix-1.25 scripts/bundle_binaries.sh --open
+# builds minibwa from its pinned commit, copies the four tools into BundledResources, builds the app, installs it in /Applications
 ```
 
 The steps that need data from outside the repository:
@@ -194,8 +198,8 @@ scripts/bundle_haplogroups.sh [WGS Extract folder]            # the yleaf tables
 
 Both scripts take their files from [WGS Extract](https://wgsextract.github.io), a separate GPL-3 program, which is
 not in this repository. Both stop with an error that names the missing file when the folder is not there. Without
-their output, the app has no 23andMe v5 panel (for microarray exports) and no yleaf marker lists (the Y search uses them). The bundled tools (samtools, bcftools, bwa, minibwa) are built by `scripts/bundle_binaries.sh`, and their
-licences are in `Licenses/`.
+their output, the app has no 23andMe v5 panel (for microarray exports) and no yleaf marker lists (the Y search uses them). Of the bundled tools, samtools, bcftools and bwa are built
+as `docs/TOOLS.md` says and minibwa by `scripts/bundle_binaries.sh`; their licences are in `Licenses/`.
 
 To run the tests:
 
