@@ -482,8 +482,10 @@ private func bundledTools() -> ToolSet? {
     }
 }
 
-@Suite("Pipelines end to end", .enabled(if: bundledTools() != nil, "Run scripts/bundle_binaries.sh first"))
-struct EndToEndTests {
+/// The engine on macOS's own tools (echo, sort, sleep, cat, false): they need no BundledResources, so these run on
+/// GitHub's macOS image too, where the suite below skips itself.
+@Suite("Pipeline engine")
+struct PipelineEngineTests {
     @Test func engineRunsPipesPausesAndCancels() async throws {
         let folder = temporaryFolder()
         let out = folder.appending(path: "out.txt")
@@ -556,7 +558,10 @@ struct EndToEndTests {
             Issue.record("expected a stop, got \(await outcome)")
         }
     }
+}
 
+@Suite("Pipelines end to end", .enabled(if: bundledTools() != nil, "Run scripts/bundle_binaries.sh first"))
+struct EndToEndTests {
     /// A gzipped pair whose R2 is shuffled: Fix Pair writes a pair in step with every read kept.
     @Test func fixesAPairOutOfStep() async throws {
         let tools = try #require(bundledTools())

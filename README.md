@@ -52,7 +52,7 @@ the icon's own A C G T when the work ends. The bottom bar names the YFull trees 
 
 ## Requirements
 
-- macOS 27 or later, on Apple silicon (arm64).
+- macOS 26 or later, on Apple silicon (arm64).
 - Enough disk for the references and the work. A whole-genome BAM needs about 2.4 GB of temporary space per
   gigabase of reads. Keep the temporary folder on the Mac's internal disk when you can: an external disk
   is several times slower for sorting.
