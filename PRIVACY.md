@@ -14,12 +14,16 @@ GenACGT keeps for itself and never deletes a kit's files.
 
 ## What leaves your Mac
 
-Only requests for public data, made when you ask for them or on the schedule below. The server that answers sees your
-IP address and what was asked for, as with any download, and is told nothing about a kit.
+Only requests for public data, made when you ask for them, when a kit you open needs them, or on the schedule below.
+The server that answers sees your IP address and what was asked for, as with any download, and is told nothing about a
+kit.
 
 - Downloads in Settings › References and Settings › Health: reference genomes and aligner indexes (Zenodo, NCBI, EBI,
   UCSC, the T2T Consortium on AWS, the NCI GDC), the YFull and YBrowse data, ClinVar, PharmCAT and its Java (GitHub,
   Adoptium), Cyrius (the Python Package Index), AlphaMissense (Zenodo).
+- The reference genome a kit's BAM or CRAM is aligned to, when the Reference Genome folder doesn't have it: fetched by
+  itself as the kit opens (GenACGT's mirror on Zenodo or the genome's own source, whichever answers faster), since the kit can't be read
+  without it.
 - A check of the YFull trees' versions (GitHub), every 6 hours.
 - Once a week a request to GitHub for GenACGT's newest release, with the app's version number. Settings › General turns
   it off.

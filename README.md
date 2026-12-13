@@ -214,9 +214,12 @@ GenACGT › Uninstall GenACGT… removes the app, its database, its settings, it
 was given, and leaves your kits and whatever you choose to keep. `brew uninstall genacgt` removes only the app, so use
 Uninstall first. `tools/leftovers.sh` lists what, if anything, is left.
 
-Downloads are made only when you ask for them, in Settings › References and Settings › Health: the reference
-genomes, the YFull trees and YBrowse's positions, ClinVar, PharmCAT and its Java, Cyrius, and AlphaMissense. Reference genomes and aligner indexes are checked by MD5 or
-SHA-256 before they are used.
+Downloads are made when you ask for them, in Settings › References and Settings › Health: the reference genomes, the
+YFull trees and YBrowse's positions, ClinVar, PharmCAT and its Java, Cyrius, and AlphaMissense. One comes by itself:
+when a kit's BAM or CRAM is aligned to a genome the Reference Genome folder doesn't have, that genome is fetched as the
+kit opens (from the Trash when it is there, else from GenACGT's mirror on Zenodo or the genome's own source), since a
+CRAM can't be read without it and a BAM's mitochondrion, exports and health reads need it. For GRCh37 or GRCh38 that
+is just under 1 GB. Reference genomes and aligner indexes are checked by MD5 or SHA-256 before they are used.
 
 ## Documentation
 
