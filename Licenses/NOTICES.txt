@@ -58,11 +58,13 @@ minibwa 0.7-r429 (commit 18bd00aaa868529c9dc5357a59d767d17d5da44a)
       mimalloc    Microsoft Corporation, Daan Leijen, https://github.com/microsoft/mimalloc  MIT  mimalloc-LICENSE.txt
     minibwa is built with bwtgen (its default, for `index -l`), so the binary as a whole is distributed under the
     GPL, version 3 (bwtgen allows any later version; Apache-2.0 fits GPL-3).
-samtools-rs 0.1.1 (experimental, in BundledResources/samtools-rs when bundled; off unless turned on in Settings › Tools)
-    George Gaál. https://github.com/gecube/samtools-rs/releases/tag/v0.1.1
+samtools-rs 0.1.2 (commit ba38b80486e646fac5997f153702a906c60dcf50; experimental, in BundledResources/samtools-rs when
+bundled with SAMTOOLS_RS=1; off unless turned on in Settings › Tools)
+    George Gaál. https://github.com/gecube/samtools-rs/releases/tag/v0.1.2
     MIT. samtools-rs-LICENSE.txt.
     A Rust port of samtools and bcftools 1.25. It contains code derived from htslib, samtools and bcftools (Genome
-    Research Ltd., the Broad Institute and others; MIT/Expat, and Modified 3-Clause BSD for parts of htslib), whose
+    Research Ltd., the Broad Institute and others; MIT/Expat, and 3-Clause BSD for htslib's header.c, its CRAM code and
+    the htscodecs library inside htslib, whose rANS state code and range coder are public domain), whose
     notices go with it: THIRD_PARTY_NOTICES.md beside it in the app (the C files it ports, with their notices), and
     htslib-LICENSE.txt, samtools-LICENSE.txt and bcftools-LICENSE.txt in this folder. Compiled into it: noodles (Michael
     Macias; MIT), libdeflate 1.27 (MIT) through the libdeflater crate (Apache-2.0), and Rust crates under MIT,

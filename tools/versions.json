@@ -20,10 +20,11 @@
       "checked": "23 November 2026: HG002 chromosome 20 against r421; hs37d5 index byte-identical to r421"
     },
     "samtools-rs": {
-      "version": "0.1.1",
-      "output": "bcftools 1.25 (samtools-rs 0.1.1)",
-      "experimental": "off unless turned on in Settings › Tools; only the whole-genome gVCF's pieces of a BAM (bcftools mpileup-call), everything else stays with samtools and bcftools",
-      "checked": "14 December 2026: gecube/hts-conformance 80ebe18, slice 5 (bcftools mpileup, call and mpileup-call with GenACGT's arguments, gVCF included, on a plain and a bgzipped reference) 820 of 820 the same as bcftools 1.25, and 820 of 820 again with SAMTOOLS_RS_ACCEL=all (its release workflow runs both before publishing); slices 1-5 105,985 of 106,000, the 15 others known. GenACGT's gVCF export with it off and on (a local build of the release's code), a synthetic 150 Mb genome at about 10x: 6,969,143 records the same. HG002 chromosome 20 (tools/validate/samtools_rs_gvcf_chr20.sh): to be run before release"
+      "version": "0.1.2",
+      "output": "bcftools 1.25 (samtools-rs 0.1.2)",
+      "commit": "ba38b80",
+      "experimental": "bundled only with SAMTOOLS_RS=1 (built from source at the commit); off unless turned on in Settings › Tools; only the whole-genome gVCF's pieces of a BAM (bcftools mpileup-call), and what is read from that gVCF; everything else stays with samtools and bcftools",
+      "checked": "14 December 2026: 0.1.1 on real genomes (HG002 60x on hs37d5 through GenACGT's export, HG002 on T2T, a Dante kit on GRCh38.d1.vd1, chromosomes 20, X, Y and MT of nine labs' kits): every gVCF the same as bcftools'; its 17-24 s of system time a piece (one read of the FASTA a line) fixed in 0.1.2. 0.1.2: gecube/hts-conformance e4f8e09, slice 5 (bcftools mpileup, call and mpileup-call with GenACGT's arguments, gVCF included, on a plain and a bgzipped reference) 820 of 820 the same as bcftools 1.25, and again with SAMTOOLS_RS_ACCEL=all; slices 1-6 111,519 of 111,534, the 15 others known (its release workflow runs them before publishing). 0.1.2's speed on real kits: to be measured"
     },
     "htslib": {
       "version": "1.25",
@@ -152,7 +153,7 @@
     },
     {
       "name": "samtools-rs",
-      "ours": "0.1.1",
+      "ours": "0.1.2",
       "source": "github-release",
       "repo": "gecube/samtools-rs"
     },

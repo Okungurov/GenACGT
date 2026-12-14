@@ -79,7 +79,7 @@ programs and, under Built In, the libraries inside them (htslib, htscodecs, libd
 | Component | In | Pin in the code |
 |---|---|---|
 | samtools, bcftools, bwa, minibwa | the app (BundledResources/bin) | `scripts/bundle_binaries.sh` |
-| samtools-rs (experimental, below) | the app (BundledResources/samtools-rs), when bundled | `scripts/bundle_binaries.sh` (`samtools_rs_release`, `samtools_rs_sha256`) |
+| samtools-rs (experimental, below) | the app (BundledResources/samtools-rs), when bundled with `SAMTOOLS_RS=1` | `scripts/bundle_binaries.sh` (`samtools_rs_release`, `samtools_rs_commit`) |
 | htslib, htscodecs | samtools and bcftools | `scripts/bundle_binaries.sh` (the build prefix) |
 | libdeflate | htslib and GenACGT | the build prefix; `Sources/CLibdeflate` (its header's version) |
 | PharmCAT, Temurin JRE | downloaded in Settings › Health | Kit `PharmCAT.version`, `PrivateJava.version` (with SHA-256s) |
@@ -118,31 +118,45 @@ the output is the same with it and without. On synthetic reads (M4 Pro under loa
 1.9 s against bcftools' 5.3 s (CPU 2.2 s against 7.8 s), and GenACGT's gVCF export of a 150 Mb genome at about 10x
 14.1 s against 33.4 s. Real reads have more errors, so the shortcut takes fewer positions: HG002 tells the real gain.
 
-Why experimental: it is new, and checked on synthetic and upstream test data, not yet on a person's genome. It covers
-only what GenACGT calls and refuses the rest ("not supported by this port"): no CRAM, no samtools mpileup or coverage,
-no bcftools consensus or convert. So it makes only the gVCF's pieces of a BAM; a CRAM's gVCF, and everything else, stay
-with samtools and bcftools. A piece that fails with it fails the export: turn it off and export again.
+Why experimental: it is new, and its speed on real kits is still being measured (0.1.1 spent 17–24 s of system time on
+each piece, reading the FASTA one line at a time; 0.1.2 reads it as htslib does). It covers only what GenACGT calls and
+refuses the rest ("not supported by this port"): no samtools mpileup or coverage, no bcftools consensus or convert.
+GenACGT runs it only for the gVCF's pieces of a BAM; a CRAM's gVCF, and everything else, stay with samtools and
+bcftools. A piece that fails with it fails the export: turn it off and export again.
+
+**What it reaches.** The gVCF is the base for more than itself. When the whole-genome VCF is ticked with it, the VCF is
+taken out of the gVCF; and the 23andMe, GEDmatch and panel files can be read from a gVCF of the same BAM, made in the
+same export or before (`MicroarrayExport.gvcfServesChip`). With the switch on, those files come from samtools-rs' gVCF
+too.
 
 **Turning it on.** Settings › Tools › Experimental, "Make the whole-genome gVCF with samtools-rs" (UserDefaults
 `experimental.samtoolsRS`; the section shows when the app carries samtools-rs). `GENACGT_SAMTOOLS_RS=1` (or `0`)
 overrides the switch, for tests and the checks below. On but not bundled, or with a CRAM, the export says so in its
 log and uses bcftools.
 
-**Bundling.** `scripts/bundle_binaries.sh` takes its GitHub release (`samtools_rs_release`; the archive's SHA-256 is
-pinned in `samtools_rs_sha256` and checked on every bundling), or a folder given as `SAMTOOLS_RS_DIR` (its `samtools`
-and `bcftools`, or a `bin/` with them); `SAMTOOLS_RS=0` leaves it out. Its `samtools` and `bcftools` are one program
+**Bundling.** Only when asked: `SAMTOOLS_RS=1 scripts/bundle_binaries.sh` builds it from its source at the pinned commit
+(`samtools_rs_commit`, its tag v0.1.2), as minibwa is: once, into `~/Library/Caches/genacgt-build`, for the macOS the
+app runs on. That needs Rust's cargo ([rustup](https://rustup.rs)); the first build fetches its crates from crates.io,
+each pinned with its checksum in its Cargo.lock (`--locked`). Without cargo, or when the build fails, the script stops
+before it bundles anything. `SAMTOOLS_RS_DIR` takes a folder instead (its `samtools` and `bcftools`, or a `bin/` with
+them). Without `SAMTOOLS_RS=1` it is left out, and the app makes the gVCF with bcftools. Its `samtools` and `bcftools` are one program
 that acts as the name it is run by, so they keep those names, in `BundledResources/samtools-rs/bin`, with its LICENSE,
 THIRD_PARTY_NOTICES.md (the htslib, samtools and bcftools code it is derived from) and THIRD_PARTY_LICENSES.txt (the
 Rust crates and libdeflate compiled into it) beside them: the app never takes them for the stock tools, nor puts them
 on their PATH. The script checks it as it checks the others: it starts with an empty environment, reports its pin, and
-loads only macOS's own libraries (libz and libSystem). `tools/check_tools.sh` checks it against `tools/versions.json`
+loads only macOS's own libraries (libz, libbz2 and libSystem). `tools/check_tools.sh` checks it against `tools/versions.json`
 when it is bundled.
 
 **How it was checked.** [hts-conformance](https://github.com/gecube/hts-conformance) runs GenACGT's own calls on
-bcftools 1.25 and on the port and compares what they write. At its commit 80ebe18, slice 5 (mpileup, call and
+bcftools 1.25 and on the port and compares what they write. At its commit e4f8e09, slice 5 (mpileup, call and
 mpileup-call with GenACGT's arguments, the gVCF included, each case on a plain and on a bgzipped reference): 820 of 820
-the same, and 820 of 820 again with `SAMTOOLS_RS_ACCEL=all`; slices 1-5: 105,985 of 106,000, the 15 others known
-misbehaviours of samtools and bcftools themselves.
+the same, and 820 of 820 again with `SAMTOOLS_RS_ACCEL=all`; slices 1-6: 111,519 of 111,534, the 15 others known
+misbehaviours of samtools and bcftools themselves. Its release workflow runs all of them before it publishes.
+
+On real genomes (0.1.1, 14 December 2026): HG002 at 60x on hs37d5 through GenACGT's own export, HG002 on T2T
+(chm13v2.0), a Dante kit on GRCh38.d1.vd1, and chromosomes 20, X, Y and MT of nine labs' kits (0.6x to 73.6x, men and
+women): every gVCF the same as bcftools' line for line, and on the whole genomes the chip files made from them too.
+User time halved; the system time above ate most of the gain, and 0.1.2 is to be measured the same way.
 
 **Checking it on HG002 chromosome 20**, before it is released: the gVCF must be the same with it on and off.
 

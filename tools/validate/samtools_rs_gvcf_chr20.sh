@@ -15,7 +15,7 @@ rs=${bin:A:h}/samtools-rs/bin/bcftools
 ref=${REF:-$HOME/GenACGT-data/WGS/ref/genomes/hs37d5.fa}
 bam=${folder:A}/${BAM:-HG002_chr20_30x.bam}
 chrom=${CHROM:-20}
-[[ -x $rs ]] || { echo "no samtools-rs beside $bin: scripts/bundle_binaries.sh bundles it"; exit 1; }
+[[ -x $rs ]] || { echo "no samtools-rs beside $bin: SAMTOOLS_RS=1 scripts/bundle_binaries.sh bundles it"; exit 1; }
 length=$(awk -F'\t' -v c="$chrom" '$1 == c {print $2}' "$ref.fai")
 [[ -n $length ]] || { echo "no $chrom in $ref.fai"; exit 1; }
 work=$(mktemp -d -t genacgt-samtools-rs)

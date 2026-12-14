@@ -11,9 +11,10 @@
 #        OPTIONAL_TOOLS="…" are bundled only when installed (none by default)
 #        TOOL_PREFIX=/opt/homebrew scripts/bundle_binaries.sh   take tools from one prefix
 #        MINIBWA_BIN=/path/to/minibwa scripts/bundle_binaries.sh  a minibwa built with its GPL'd bwtgen
-#        SAMTOOLS_RS_DIR=/path scripts/bundle_binaries.sh  samtools-rs from a folder (samtools and bcftools, or bin/ with
-#                                                          them), not from its release
-#        SAMTOOLS_RS=0 scripts/bundle_binaries.sh         without samtools-rs
+#        SAMTOOLS_RS=1 scripts/bundle_binaries.sh         with samtools-rs (experimental), built from its source at the
+#                                                          pinned commit; needs Rust's cargo (https://rustup.rs)
+#        SAMTOOLS_RS=1 SAMTOOLS_RS_DIR=/path scripts/bundle_binaries.sh  samtools-rs from a folder (samtools and
+#                                                          bcftools, or bin/ with them), not built
 #
 # minibwa comes from its source, not Homebrew: Homebrew builds it gpl=0, without `index -l`, and below 64 GB the
 # default index builder swaps for an hour or more where -l takes about 40 minutes (IndexTime). The pinned commit
@@ -57,14 +58,11 @@ bwa_release=0.7.19
 # for `minibwa index -l`.
 minibwa_commit=18bd00a
 # samtools-rs (experimental, off in the app until the person turns it on; docs/TOOLS.md): a Rust port of samtools and
-# bcftools 1.25, one program under two names (it acts as the name it is run by), for the whole-genome gVCF's pieces. From
-# its release for macOS arm64, checked against the SHA-256 below, or from SAMTOOLS_RS_DIR. Optional: with no SHA-256
-# pinned, or no download, it is left out and the app makes the gVCF with bcftools.
-samtools_rs_release=0.1.1
-samtools_rs_asset=samtools-rs-$samtools_rs_release-macos-arm64.tar.gz
-samtools_rs_url=https://github.com/gecube/samtools-rs/releases/download/v$samtools_rs_release/$samtools_rs_asset
-# The SHA-256 of $samtools_rs_asset, as its .sha256 beside it on the release says.
-samtools_rs_sha256=1e04f95c3e8b1618d8ecf97d816397251d7bbbdc1d057e4974ef48840c1900cd
+# bcftools 1.25, one program under two names (it acts as the name it is run by), for the whole-genome gVCF's pieces.
+# Bundled only when asked (SAMTOOLS_RS=1): built once from GitHub at the commit below (its tag v0.1.2), as minibwa is,
+# with Rust's cargo, or taken from SAMTOOLS_RS_DIR. Left out, the app makes the gVCF with bcftools.
+samtools_rs_release=0.1.2
+samtools_rs_commit=ba38b80
 upstream_of() {
   case $1 in
     samtools) echo "https://github.com/samtools/samtools/releases/tag/$samtools_release" ;;
@@ -89,9 +87,10 @@ minibwa_from_source() {
   "$dir/minibwa" index -l 2>&1 | grep -q "not compiled" && return
   echo "$dir/minibwa"
 }
-# The folder holding samtools-rs' samtools and bcftools: SAMTOOLS_RS_DIR, else its release (downloaded once into
-# ~/Library/Caches/genacgt-build, its SHA-256 checked each time), else none. A download that is not the pinned SHA-256
-# fails, and the script stops before anything is bundled.
+# The folder holding samtools-rs' samtools and bcftools: SAMTOOLS_RS_DIR, else built once from its source at the pinned
+# commit into ~/Library/Caches/genacgt-build, for the macOS the app runs on (as minibwa), laid out as its release is:
+# bin/ with both names, its LICENSE and notices beside. Asked for and not had (no cargo, a failed build) stops the
+# script before anything is bundled.
 samtools_rs_folder() {
   local dir
   if [[ -n "${SAMTOOLS_RS_DIR:-}" ]]; then
@@ -100,30 +99,23 @@ samtools_rs_folder() {
     [[ -x $dir/samtools && -x $dir/bcftools ]] || { echo "SAMTOOLS_RS_DIR: no samtools and bcftools in $dir" >&2; return 1; }
     echo "$dir"; return 0
   fi
-  local hex='^[0-9a-f]{64}$'
-  if [[ ! $samtools_rs_sha256 =~ $hex ]]; then
-    echo "  skip samtools-rs: no SHA-256 pinned for $samtools_rs_release yet (optional; SAMTOOLS_RS_DIR takes a folder)" >&2; return 0
-  fi
-  local cache="$HOME/Library/Caches/genacgt-build/samtools-rs-$samtools_rs_release"
-  local tarball="$cache/$samtools_rs_asset"
-  mkdir -p "$cache"
-  if [[ ! -f $tarball ]]; then
-    if ! curl -fsSL --retry 3 -o "$tarball.part" "$samtools_rs_url"; then
-      rm -f "$tarball.part"; echo "  skip samtools-rs: could not download $samtools_rs_url (optional)" >&2; return 0
+  dir="$HOME/Library/Caches/genacgt-build/samtools-rs-$samtools_rs_commit-macos$minibwa_target"
+  if [[ ! -x $dir/bin/bcftools ]]; then
+    command -v cargo > /dev/null || { echo "samtools-rs: building it needs Rust's cargo (https://rustup.rs); without SAMTOOLS_RS=1 it is left out" >&2; return 1; }
+    rm -rf "$dir"; mkdir -p "$dir"
+    echo "  building samtools-rs $samtools_rs_release ($samtools_rs_commit) from source, once" >&2
+    # Cargo.lock pins every crate with its checksum (--locked); the first build fetches them from crates.io.
+    if ! { git clone -q https://github.com/gecube/samtools-rs.git "$dir/src" && git -C "$dir/src" checkout -q "$samtools_rs_commit" \
+        && ( cd "$dir/src" && MACOSX_DEPLOYMENT_TARGET=$minibwa_target CARGO_TARGET_DIR="$dir/src/target" cargo build --release --locked ); } \
+        > "$dir.build.log" 2>&1; then
+      rm -rf "$dir"; echo "samtools-rs: the build failed, see $dir.build.log" >&2; return 1
     fi
-    mv "$tarball.part" "$tarball"
+    if ! { mkdir -p "$dir/bin" && cp -X "$dir/src/target/release/samtools" "$dir/src/target/release/bcftools" "$dir/bin/" \
+        && cp -X "$dir/src/LICENSE" "$dir/src/THIRD_PARTY_NOTICES.md" "$dir/src/THIRD_PARTY_LICENSES.txt" "$dir/src/CONFORMANCE" "$dir/"; }; then
+      rm -rf "$dir"; echo "samtools-rs: its build in $dir/src lacks a program or a notice" >&2; return 1
+    fi
   fi
-  local sum
-  sum=$(shasum -a 256 "$tarball" | awk '{print $1}')
-  if [[ $sum != "$samtools_rs_sha256" ]]; then
-    rm -f "$tarball"
-    echo "samtools-rs: $samtools_rs_asset has SHA-256 $sum, the pin is $samtools_rs_sha256" >&2; return 1
-  fi
-  rm -rf "$cache/unpacked"; mkdir -p "$cache/unpacked"
-  tar -xzf "$tarball" -C "$cache/unpacked" || return 1
-  dir="$cache/unpacked/${samtools_rs_asset%.tar.gz}/bin"
-  [[ -x $dir/samtools && -x $dir/bcftools ]] || { echo "samtools-rs: $samtools_rs_asset has no bin/samtools and bin/bcftools" >&2; return 1; }
-  echo "$dir"
+  echo "$dir/bin"
 }
 
 # Finds a tool: TOOL_PREFIX/bin first, then PATH.
@@ -168,9 +160,9 @@ for name in $tools; do
   if [[ $name == minibwa && -n $(minibwa_from_source) ]]; then continue; fi
   [[ -n $(find_tool "$name") ]] || missing "$name"
 done
-# samtools-rs too (a download that fails its SHA-256 stops here); none is no failure.
+# samtools-rs only when asked (SAMTOOLS_RS=1), built or found here: asked for and not had stops here.
 samtools_rs=""
-if [[ ${SAMTOOLS_RS:-1} != 0 ]]; then
+if [[ ${SAMTOOLS_RS:-0} != 0 ]]; then
   samtools_rs=$(samtools_rs_folder) || exit 1
 fi
 
@@ -215,9 +207,9 @@ if [[ -n $samtools_rs ]]; then
     cp -X "$samtools_rs/$name" "$dest/samtools-rs/bin/$name"
     chmod 755 "$dest/samtools-rs/bin/$name"
   done
-  # Its licence and notices go with it, as its release has them: MIT; the htslib, samtools and bcftools code it is derived
-  # from (THIRD_PARTY_NOTICES.md); the Rust crates and libdeflate compiled into it, with their licence texts
-  # (THIRD_PARTY_LICENSES.txt).
+  # Its licence and notices go with it, as its source and its release have them: MIT; the htslib, samtools and bcftools
+  # code it is derived from (THIRD_PARTY_NOTICES.md); the Rust crates and libdeflate compiled into it, with their licence
+  # texts (THIRD_PARTY_LICENSES.txt).
   for f in LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.txt CONFORMANCE; do
     if [[ -f ${samtools_rs:h}/$f ]]; then cp -X "${samtools_rs:h}/$f" "$dest/samtools-rs/$f"; fi
   done

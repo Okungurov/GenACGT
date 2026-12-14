@@ -49,7 +49,7 @@ struct ToolsSettings: View {
                 } header: {
                     Text("Experimental")
                 } footer: {
-                    Text("samtools-rs makes each piece of the whole-genome gVCF in one process, the same file bcftools writes (checked byte for byte with GenACGT’s arguments). A CRAM, and everything else, stays with samtools and bcftools."
+                    Text("samtools-rs makes each piece of the whole-genome gVCF in one process, the same file bcftools writes (checked byte for byte with GenACGT’s arguments). What is read from that gVCF comes from it too: the whole-genome VCF when it is ticked with the gVCF, and the 23andMe, GEDmatch and panel files. A CRAM, and everything else, stays with samtools and bcftools."
                          + (catalog.samtoolsRS == nil ? " This copy of GenACGT does not carry it: bcftools makes the gVCF." : ""))
                 }
             }
