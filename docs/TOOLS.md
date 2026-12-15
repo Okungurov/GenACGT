@@ -135,7 +135,7 @@ overrides the switch, for tests and the checks below. On but not bundled, or wit
 log and uses bcftools.
 
 **Bundling.** Only when asked: `SAMTOOLS_RS=1 scripts/bundle_binaries.sh` builds it from its source at the pinned commit
-(`samtools_rs_commit`, its tag v0.1.2), as minibwa is: once, into `~/Library/Caches/genacgt-build`, for the macOS the
+(`samtools_rs_commit`, its tag v0.1.3), as minibwa is: once, into `~/Library/Caches/genacgt-build`, for the macOS the
 app runs on. That needs Rust's cargo ([rustup](https://rustup.rs)); the first build fetches its crates from crates.io,
 each pinned with its checksum in its Cargo.lock (`--locked`). Without cargo, or when the build fails, the script stops
 before it bundles anything. `SAMTOOLS_RS_DIR` takes a folder instead (its `samtools` and `bcftools`, or a `bin/` with
@@ -148,7 +148,7 @@ loads only macOS's own libraries (libz, libbz2 and libSystem). `tools/check_tool
 when it is bundled.
 
 **How it was checked.** [hts-conformance](https://github.com/gecube/hts-conformance) runs GenACGT's own calls on
-bcftools 1.25 and on the port and compares what they write. At its commit e4f8e09, slice 5 (mpileup, call and
+bcftools 1.25 and on the port and compares what they write. For 0.1.3, at its commit ef59ab0, slice 5 (mpileup, call and
 mpileup-call with GenACGT's arguments, the gVCF included, each case on a plain and on a bgzipped reference): 820 of 820
 the same, and 820 of 820 again with `SAMTOOLS_RS_ACCEL=all`; slices 1-6: 111,519 of 111,534, the 15 others known
 misbehaviours of samtools and bcftools themselves. Its release workflow runs all of them before it publishes.
@@ -156,7 +156,7 @@ misbehaviours of samtools and bcftools themselves. Its release workflow runs all
 On real genomes (0.1.1, 14 December 2026): HG002 at 60x on hs37d5 through GenACGT's own export, HG002 on T2T
 (chm13v2.0), a Dante kit on GRCh38.d1.vd1, and chromosomes 20, X, Y and MT of nine labs' kits (0.6x to 73.6x, men and
 women): every gVCF the same as bcftools' line for line, and on the whole genomes the chip files made from them too.
-User time halved; the system time above ate most of the gain, and 0.1.2 is to be measured the same way.
+User time halved; the system time above ate most of the gain, and 0.1.3 is to be measured the same way.
 
 **Checking it on HG002 chromosome 20**, before it is released: the gVCF must be the same with it on and off.
 
