@@ -14,14 +14,14 @@ public enum FileResults {
         if let data = try? vault.fileResult(kind, for: file) { return data }
         // A file that is gone (in cold storage, on a disk not connected): its results by its name, so a kit's health report
         // and the reads kept for it still open and update without the file (3 December 2026, the person's concept).
-        if !FileManager.default.fileExists(atPath: file.path), let kept = try? vault.fileResult(kind, named: file.lastPathComponent) { return kept }
+        if !FileManager.default.fileExists(atPath: file.path), let kept = try? vault.fileResult(kind, named: file.lastPathComponent, path: file.path) { return kept }
         return nil
     }
 
     public static func write(_ kind: String, _ data: Data, for file: URL) {
         guard let vault else { try? data.write(to: sidecar(kind, for: file), options: .atomic); return }
         // A file that is gone: its kept row, found by name, takes the new data (a report updated from kept reads).
-        if !FileManager.default.fileExists(atPath: file.path) { try? vault.replaceFileResult(kind, data, named: file.lastPathComponent); return }
+        if !FileManager.default.fileExists(atPath: file.path) { try? vault.replaceFileResult(kind, data, named: file.lastPathComponent, path: file.path); return }
         try? vault.setFileResult(kind, data, for: file)
     }
 

@@ -32,10 +32,14 @@ public enum HealthReads {
         for line in calls.split(separator: "\n") where !line.hasPrefix("#") {
             let f = line.split(separator: "\t", omittingEmptySubsequences: false)
             guard f.count >= 10, let position = Int(f[1]) else { continue }
+            // A record its caller filtered out (a lab's LowGQ, LowQual) is no reading of the site.
+            guard f[6] == "PASS" || f[6] == "." else { continue }
             let format = f[8].split(separator: ":")
             let values = f[9].split(separator: ":")
             func field(_ name: String) -> Substring? { format.firstIndex(of: Substring(name)).flatMap { $0 < values.count ? values[$0] : nil } }
-            let depths = field("AD").map { $0.split(separator: ",").map { Int($0) ?? 0 } } ?? []
+            // Without AD (some labs' VCFs give GT and DP only) the reads are DP, which allele each carries unknown: one
+            // number, so a finding there has no count of its variant's reads.
+            let depths = field("AD").map { $0.split(separator: ",").map { Int($0) ?? 0 } } ?? field("DP").flatMap { Int($0) }.map { [$0] } ?? []
             guard depths.reduce(0, +) > 0 else { continue }
             let alts = f[4] == "." ? [] : f[4].split(separator: ",").map(String.init)
             let genotype = (field("GT") ?? "./.").split(whereSeparator: { $0 == "/" || $0 == "|" }).compactMap { Int($0) }
@@ -169,9 +173,13 @@ extension ClinVar {
         var found: [HealthFinding] = []
         for record in reads {
             let key = "\(record.chrom):\(record.position)"
-            guard let candidates = byPosition[key], record.depth > 0 else { continue }
-            read.insert(key)
             let called = record.alts.map { MinimalVariant(position: record.position, ref: record.ref, alt: $0) }
+            // A call's shortest form may start further on than the record (REF CA, ALT C,CG: the second is A>G one base
+            // on), so the sites there are candidates too.
+            let moved = Set(called.map(\.position)).subtracting([record.position]).sorted()
+            let candidates = (byPosition[key] ?? []) + moved.flatMap { byPosition["\(record.chrom):\($0)"] ?? [] }
+            guard !candidates.isEmpty, record.depth > 0 else { continue }
+            read.insert(key)
             for site in candidates {
                 guard let index = called.firstIndex(of: MinimalVariant(position: site.position, ref: site.ref, alt: site.alt)) else { continue }
                 let copies = record.genotype.filter { $0 == index + 1 }.count

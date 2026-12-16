@@ -10,7 +10,7 @@ line in the file, with no change to the code. Entries marked a guess rest on few
 | --- | --- | --- | --- |
 | [Nebula](https://nebula.org) | WGS | `NG[0-9A-Z]{8}` |  |
 | [Dante](https://dantelabs.com) | WGS | `DN\d{6}\|GFX\d{7}\|GFXC\d{6}\|TS[A-Z]{2}\d{4}` | Older kits DN + 6 digits; newer GFX + 7 digits, GFXC + 6, TS + 2 letters + 4 digits. |
-| [YSEQ](https://yseq.net) | WGS, Y | `WGS\d{4,7}` | WGS and the customer's number; MGI DNBSEQ. |
+| [YSEQ](https://yseq.net) | WGS, Y | `WGS\d{4,7}` | WGS and the customer's number, made by GenACGT from YSEQ's file names and pipeline (it is in no name YSEQ writes); MGI DNBSEQ. |
 | [tellmeGen](https://tellmegen.com) | WGS | `UL[A-Z]ED[A-Z]{0,3}\d{4,6}` | Valencia; MGI DNBSEQ-T7. |
 | [Sequencing](https://sequencing.com) | WGS | `(?=.*\d)SQ[A-Z0-9]{6}` | SQ and six letters or digits, at least one a digit. |
 | [MyHeritage](https://myheritage.com) | WGS, chip | `GRC\d{9}` | Low-pass WGS on Ultima; chip raw data before. |

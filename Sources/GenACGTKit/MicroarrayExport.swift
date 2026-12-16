@@ -143,6 +143,11 @@ public struct SexEstimate: Sendable, Equatable, Codable {
         yRatio > 0.06 && yRatio < 0.2 && xRatio > 0.65 && xRatio < 0.8
     }
 
+    /// The reads mapped on Y, from idxstats (a Y-only file, whose autosomes give no estimate).
+    public static func readsOnY(idxstats text: String) -> Double {
+        idxstatsCounts(text).filter { BuildDetector.canonical($0.0) == "Y" }.reduce(0) { $0 + $1.2 }
+    }
+
     /// Y's and X's reads per base over the autosomes', and Y's reads.
     /// idxstats' lines as name, length, mapped reads.
     static func idxstatsCounts(_ text: String) -> [(String, Double, Double)] {
@@ -218,12 +223,18 @@ public enum MicroarrayExport {
     /// 2: the pileup reads no indels, and a position's first record is its genotype (`parseCalls`).
     public static let currentRule = 2
 
-    /// For bcftools call on a GRCh38 genome (the health reads): X, Y, and MT's ploidy, and the sample's sex by its @RG SM
-    /// name, written into a run's work folder. True when the sex is known (the samples file was written).
-    static func writeGRCh38Ploidy(_ ploidy: URL, samples: URL, sample: String?, male: Bool?) throws -> Bool {
-        try ploidyFile(build: .grch38, contigs: [Contig(name: "chrX", length: 156_040_895), Contig(name: "chrY", length: 57_227_415),
-                                                 Contig(name: "chrM", length: 16_569)])
-            .write(to: ploidy, atomically: true, encoding: .utf8)
+    /// For bcftools call on a genome's health reads: X, Y (and MT unless `diploidMT`) by sex, named as the reference names its
+    /// contigs (its .fai: chrX or X; GRCh38's UCSC names when it has none), and the sample's sex by its @RG SM name, written
+    /// into a run's work folder. True when the sex is known (the samples file was written).
+    static func writePloidy(_ ploidy: URL, samples: URL, sample: String?, male: Bool?, reference: URL?, build: GenomeBuild = .grch38,
+                            diploidMT: Bool = false) throws -> Bool {
+        let contigs = reference.flatMap { FastaIndex.read(URL(fileURLWithPath: $0.path + ".fai")) }.flatMap { $0.isEmpty ? nil : $0 }
+            ?? [Contig(name: "chrX", length: 156_040_895), Contig(name: "chrY", length: 57_227_415), Contig(name: "chrM", length: 16_569)]
+        var text = ploidyFile(build: BuildDetector.identify(contigs).build ?? build, contigs: contigs)
+        if diploidMT, let mt = BuildDetector.name(for: "MT", in: contigs) {
+            text = text.split(separator: "\n").filter { !$0.hasPrefix(mt + "\t") }.joined(separator: "\n") + "\n"
+        }
+        try text.write(to: ploidy, atomically: true, encoding: .utf8)
         guard let sample, let male else { return false }
         try "\(sample)\t\(male ? "M" : "F")\n".write(to: samples, atomically: true, encoding: .utf8)
         return true
@@ -394,6 +405,21 @@ public enum MicroarrayExport {
     /// at the position and no SNP record does, the position is the indel's first base, which every allele shares (VCF's
     /// anchor), so it reads as that base in each copy the genotype has; a SNP record at the same position wins. Without this
     /// 24 of HG002's 14,781 chromosome 20 SNPs were "--" from the gVCF and called from the reads.
+    /// One record (CHROM POS REF ALT GT …) as `anchorIndels` reads it: an indel becomes its anchor base in each copy. An
+    /// anchor only when every allele starts with REF's first base; a change of that base itself (an MNP, AT>CG) says another
+    /// base there, which is no call, never the reference's. Returns whether the record was a SNP (left as it was).
+    @discardableResult
+    static func anchor(_ f: inout [String]) -> Bool {
+        let alleles = [f[2]] + (f[3] == "." ? [] : f[3].split(separator: ",").map(String.init))
+        guard !alleles.allSatisfy({ $0.count == 1 || $0 == "<*>" }), let first = f[2].first else { return true }
+        let copies = f[4].split(whereSeparator: { $0 == "/" || $0 == "|" })
+        let anchored = alleles.allSatisfy { $0 == "<*>" || $0.first == first }
+        f[2] = String(first)
+        f[3] = "."
+        f[4] = copies.map { _ in copies.contains(".") || !anchored ? "." : "0" }.joined(separator: "/")
+        return false
+    }
+
     public static func anchorIndels(_ text: String) -> String {
         var lines: [String] = []
         var index: [String: Int] = [:]
@@ -401,14 +427,7 @@ public enum MicroarrayExport {
         for line in text.split(whereSeparator: \.isNewline) {
             var f = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
             guard f.count >= 5 else { continue }
-            let alleles = [f[2]] + (f[3] == "." ? [] : f[3].split(separator: ",").map(String.init))
-            let snp = alleles.allSatisfy { $0.count == 1 || $0 == "<*>" }
-            if !snp, let first = f[2].first {
-                let copies = f[4].split(whereSeparator: { $0 == "/" || $0 == "|" })
-                f[2] = String(first)
-                f[3] = "."
-                f[4] = copies.contains(".") ? f[4] : copies.map { _ in "0" }.joined(separator: "/")
-            }
+            let snp = anchor(&f)
             let key = "\(f[0]):\(f[1])"
             let row = f.joined(separator: "\t")
             if let at = index[key] {

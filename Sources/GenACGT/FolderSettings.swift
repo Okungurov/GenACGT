@@ -792,8 +792,10 @@ private struct GenomeRow: View {
     }
 }
 
-/// Temp's disk, said by how it is connected (read off the main thread): a USB disk sorts more slowly, a Thunderbolt NVMe
-/// one about as fast as the internal disk (M5 Pro, 2TB on Thunderbolt: the same times), so it gets no warning.
+/// Temp's disk, said by how it is connected (read off the main thread): a USB disk sorts more slowly; a Thunderbolt NVMe one
+/// may or may not (M1 Pro, 2TB on Thunderbolt: the internal disk's times; M5 Pro, a 4 TB Crucial P310 on Thunderbolt, QLC:
+/// a whole kit's sort 30.5 min against 8.7 on the internal disk, 15 December 2026). The bus can't tell the two apart, and
+/// the speed test's 1 GB fits in a QLC disk's cache, so a Thunderbolt Temp is said plainly, not called fast.
 private struct TempDiskNote: View {
     let folder: URL
     @State private var link: DiskLink?
@@ -805,7 +807,7 @@ private struct TempDiskNote: View {
                 Label("Temp is on a USB disk: runs sort more slowly than on the internal one or a Thunderbolt disk.", systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(Palette.warning)
             case .thunderbolt?:
-                Label("Temp is on a Thunderbolt disk: about as fast as the internal one.", systemImage: "bolt.horizontal")
+                Label("Temp is on a Thunderbolt disk. Many sort as fast as the internal disk, but a QLC SSD slows once its cache is full: a whole genome then sorts several times slower. The internal disk is the safe choice.", systemImage: "bolt.horizontal")
                     .font(.caption).foregroundStyle(.secondary)
             default: EmptyView()
             }

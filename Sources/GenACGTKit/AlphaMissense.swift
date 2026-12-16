@@ -4,7 +4,7 @@ import Foundation
 /// every possible single-letter change to the amino acids of human proteins for how likely it is to harm the protein.
 /// GenACGT reads the genome at the coding bases AlphaMissense covers (its 71 million changes' positions, joined into
 /// exons), calls its single-base variants, and looks each up in AlphaMissense's table, all on this Mac: nothing is sent
-/// anywhere. Shown are the variants ClinVar has not classified, scored likely pathogenic at 0.9 or more, in genes linked
+/// anywhere. Shown are the variants ClinVar classes neither pathogenic nor benign (one star or more) nor common, scored likely pathogenic at 0.9 or more, in genes linked
 /// to disease (Orphanet), read by 10 reads or more: a model's prediction, not a clinical classification.
 public enum AlphaMissense {
     public static let table = "AlphaMissense_hg38.tsv.gz"
@@ -33,7 +33,7 @@ public enum AlphaMissense {
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         let tableFile = folder.appending(path: table), regionsFile = folder.appending(path: regions)
         let ploidy = work.appending(path: "ploidy.txt"), samples = work.appending(path: "samples.txt")
-        let sexed = try MicroarrayExport.writeGRCh38Ploidy(ploidy, samples: samples, sample: sample, male: male)
+        let sexed = try MicroarrayExport.writePloidy(ploidy, samples: samples, sample: sample, male: male, reference: reference)
         let input = PharmCAT.input(file)
         let parallel = max(1, min(threads, 12))
         var steps: [PipelineStep] = []

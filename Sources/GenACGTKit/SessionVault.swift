@@ -162,7 +162,7 @@ public final class SessionVault {
     /// every statement and every transaction holds this lock, so a transaction is never joined by another thread's write.
     private let lock = NSRecursiveLock()
 
-    public static let schemaVersion: Int32 = 14
+    public static let schemaVersion: Int32 = 15
     /// The one snapshot of the database, kept beside it in Backups (`backupBeforeMigration`): written over at each schema change.
     public static let snapshotName = "snapshot.sqlite"
 
@@ -511,36 +511,60 @@ public final class SessionVault {
         try atomically {
             // A renamed file keeps one row: the old name's row goes.
             try execute("DELETE FROM file_results WHERE kind = ? AND inode = ? AND size = ? AND inode != 0", [.text(kind), .int(id.inode), .int(id.size)])
+            // A row of the same name and size whose own file is gone is this file's earlier one (back from cold storage); a
+            // row whose file is still there is another file's (two kits' sample.bam of one size) and stays.
+            let others = try query("SELECT rowid, path, inode, size FROM file_results WHERE kind = ? AND name = ? AND size = ? AND inode != ?",
+                                   [.text(kind), .text(id.name), .int(id.size), .int(id.inode)]) { ($0.int64(0), $0.text(1), $0.int64(2), $0.int64(3)) }
+            for (rowid, path, inode, size) in others where !Self.lives(path: path, inode: inode, size: size) {
+                try execute("DELETE FROM file_results WHERE rowid = ?", [.int(rowid)])
+            }
             try execute("INSERT OR REPLACE INTO file_results (kind, name, size, inode, path, saved_at, data) VALUES (?, ?, ?, ?, ?, ?, ?)",
                         [.text(kind), .text(id.name), .int(id.size), .int(id.inode), .text(file.path), .real(Date.now.timeIntervalSince1970), .blob(data)])
         }
     }
 
-    /// By inode first (renamed or moved on the disk), else by name and size (copied back from cold storage).
+    /// Whether the file a row was kept for is still where it was (same inode and size): then the row is that file's, and
+    /// another file of the same name is not it.
+    static func lives(path: String, inode: Int64, size: Int64) -> Bool {
+        guard inode != 0, !path.isEmpty else { return false }
+        var info = stat()
+        return stat(path, &info) == 0 && Int64(info.st_ino) == inode && Int64(info.st_size) == size
+    }
+
+    /// By inode first (renamed or moved on the disk), else by name and size (copied back from cold storage) from a row whose
+    /// own file is gone: never another file's that is still there.
     public func fileResult(_ kind: String, for file: URL) throws -> Data? {
         guard let id = Self.identity(file) else { return nil }
         if let data = try query("SELECT data FROM file_results WHERE kind = ? AND inode = ? AND size = ?", [.text(kind), .int(id.inode), .int(id.size)], { $0.blob(0) }).first ?? nil {
             return data
         }
-        return try query("SELECT data FROM file_results WHERE kind = ? AND name = ? AND size = ?", [.text(kind), .text(id.name), .int(id.size)], { $0.blob(0) }).first ?? nil
+        let rows = try query("SELECT path, inode, size, data FROM file_results WHERE kind = ? AND name = ? AND size = ? ORDER BY path = ? DESC, saved_at DESC",
+                             [.text(kind), .text(id.name), .int(id.size), .text(file.path)]) { ($0.text(0), $0.int64(1), $0.int64(2), $0.blob(3)) }
+        return rows.first { !Self.lives(path: $0.0, inode: $0.1, size: $0.2) }?.3 ?? nil
     }
 
-    /// A gone file's result, found by its name, replaced (the newest row of that name; none: a row of its own, with no inode).
-    public func replaceFileResult(_ kind: String, _ data: Data, named name: String) throws {
+    /// The row a gone file's result is in, found by its name: the one kept under its path first, else the newest whose own
+    /// file is gone too (a file of that name still on a disk is another kit's).
+    private func goneRow(_ kind: String, named name: String, path: String?) throws -> (rowid: Int64, data: Data?)? {
+        let rows = try query("SELECT rowid, path, inode, size, data FROM file_results WHERE kind = ? AND name = ? ORDER BY path = ? DESC, saved_at DESC",
+                             [.text(kind), .text(name), .text(path ?? "")]) { ($0.int64(0), $0.text(1), $0.int64(2), $0.int64(3), $0.blob(4)) }
+        return rows.first { !Self.lives(path: $0.1, inode: $0.2, size: $0.3) }.map { ($0.0, $0.4) }
+    }
+
+    /// A gone file's result, found by its name, replaced (`goneRow`; none: a row of its own, with no inode).
+    public func replaceFileResult(_ kind: String, _ data: Data, named name: String, path: String? = nil) throws {
         let now = Date.now.timeIntervalSince1970
-        let rows = try query("SELECT rowid FROM file_results WHERE kind = ? AND name = ? ORDER BY saved_at DESC LIMIT 1",
-                             [.text(kind), .text(name)]) { $0.int64(0) }
-        if let row = rows.first {
-            try execute("UPDATE file_results SET data = ?, saved_at = ? WHERE rowid = ?", [.blob(data), .real(now), .int(row)])
+        if let row = try goneRow(kind, named: name, path: path) {
+            try execute("UPDATE file_results SET data = ?, saved_at = ? WHERE rowid = ?", [.blob(data), .real(now), .int(row.rowid)])
         } else {
-            try execute("INSERT INTO file_results (kind, name, size, inode, path, saved_at, data) VALUES (?, ?, 0, 0, '', ?, ?)",
-                        [.text(kind), .text(name), .real(now), .blob(data)])
+            try execute("INSERT OR REPLACE INTO file_results (kind, name, size, inode, path, saved_at, data) VALUES (?, ?, 0, 0, ?, ?, ?)",
+                        [.text(kind), .text(name), .text(path ?? ""), .real(now), .blob(data)])
         }
     }
 
-    /// A file's result by its name alone (the file is gone): the newest.
-    public func fileResult(_ kind: String, named name: String) throws -> Data? {
-        try query("SELECT data FROM file_results WHERE kind = ? AND name = ? ORDER BY saved_at DESC LIMIT 1", [.text(kind), .text(name)], { $0.blob(0) }).first ?? nil
+    /// A gone file's result by its name (`goneRow`): never that of a file of the same name still on a disk.
+    public func fileResult(_ kind: String, named name: String, path: String? = nil) throws -> Data? {
+        try goneRow(kind, named: name, path: path)?.data
     }
 
     /// Files results were kept for under a folder (by the path they had then) and their sizes: what a kit's Source held,
@@ -624,16 +648,20 @@ public final class SessionVault {
     /// seconds stays: its record may be about to be written.
     @discardableResult
     public func collectPileups(grace: TimeInterval = 3600) throws -> Int {
-        struct Named: Decodable { var pileupRef: String? }
-        let used = Set(try query("SELECT data FROM file_results WHERE kind = 'haplogroups'") { $0.blob(0) }
-            .compactMap { $0.flatMap { try? JSONDecoder().decode(Named.self, from: $0) }?.pileupRef })
-        let rows = try query("SELECT name FROM file_results WHERE kind = ? AND size = 0 AND inode = 0 AND path = '' AND saved_at < ?",
-                             [.text(YPileup.kind), .real(Date.now.timeIntervalSince1970 - grace)]) { $0.text(0) }
+        // A T2T call filled in from a GRCh38 reading names that one too (`yFillRef`): it stays while the call does.
+        struct Named: Decodable { var pileupRef: String?; var yFillRef: String?; var pictureRef: String? }
+        let named = try query("SELECT data FROM file_results WHERE kind = 'haplogroups'") { $0.blob(0) }
+            .compactMap { $0.flatMap { try? JSONDecoder().decode(Named.self, from: $0) } }
+        let used = Set(named.flatMap { [$0.pileupRef, $0.yFillRef, $0.pictureRef].compactMap { $0 } })
         var removed = 0
-        try atomically {
-            for name in rows where !used.contains(name) {
-                try execute("DELETE FROM file_results WHERE kind = ? AND name = ? AND size = 0 AND inode = 0", [.text(YPileup.kind), .text(name)])
-                removed += 1
+        for kind in [YPileup.kind, YPicture.kind] {
+            let rows = try query("SELECT name FROM file_results WHERE kind = ? AND size = 0 AND inode = 0 AND path = '' AND saved_at < ?",
+                                 [.text(kind), .real(Date.now.timeIntervalSince1970 - grace)]) { $0.text(0) }
+            try atomically {
+                for name in rows where !used.contains(name) {
+                    try execute("DELETE FROM file_results WHERE kind = ? AND name = ? AND size = 0 AND inode = 0", [.text(kind), .text(name)])
+                    removed += 1
+                }
             }
         }
         if removed > 0 { incrementalVacuum() }
@@ -784,8 +812,19 @@ public final class SessionVault {
         if version > 0 { try backupBeforeMigration() }
         try transaction {
             if version == 0 { try createSchema() }
+            // 15 (14 December 2026): two files of one name and size (two kits' sample.bam) each keep their results; the key
+            // was kind, name, and size, so the second's row replaced the first's.
+            if version > 0 && version < 15 { try keyFileResultsByInode() }
             try execute("PRAGMA user_version = \(Self.schemaVersion)")
         }
+    }
+
+    private func keyFileResultsByInode() throws {
+        try execute("ALTER TABLE file_results RENAME TO file_results_14")
+        try execute("DROP INDEX IF EXISTS file_results_by_inode")
+        try createFileResults()
+        try execute("INSERT OR REPLACE INTO file_results (kind, name, size, inode, path, saved_at, data) SELECT kind, name, size, inode, path, saved_at, data FROM file_results_14")
+        try execute("DROP TABLE file_results_14")
     }
 
     private func createSchema() throws {
@@ -873,6 +912,10 @@ public final class SessionVault {
         try execute("CREATE INDEX IF NOT EXISTS events_by_session ON events (session_id, at)")
         // What GenACGT measured or found in a file (statistics, haplogroups), kept here rather than beside it: the lab's
         // folder stays the lab's, and the results outlive the file on cold storage.
+        try createFileResults()
+    }
+
+    private func createFileResults() throws {
         try execute("""
             CREATE TABLE IF NOT EXISTS file_results (
                 kind TEXT NOT NULL,
@@ -882,7 +925,7 @@ public final class SessionVault {
                 path TEXT NOT NULL,
                 saved_at REAL NOT NULL,
                 data BLOB NOT NULL,
-                PRIMARY KEY (kind, name, size)
+                PRIMARY KEY (kind, name, size, inode)
             )
             """)
         try execute("CREATE INDEX IF NOT EXISTS file_results_by_inode ON file_results (kind, inode, size)")

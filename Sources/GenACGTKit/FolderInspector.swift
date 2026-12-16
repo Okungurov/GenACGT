@@ -68,6 +68,10 @@ public struct DiskSpace: Sendable, Equatable {
     public var volume: String
     public var usedShare: Double { total > 0 ? 1 - Double(free) / Double(total) : 0 }
 
+    public init(free: Int64, total: Int64, volume: String) {
+        (self.free, self.total, self.volume) = (free, total, volume)
+    }
+
     public static func of(_ folder: URL) -> DiskSpace? {
         var url = folder.standardizedFileURL
         while !FileManager.default.fileExists(atPath: url.path), url.path != "/" { url = url.deletingLastPathComponent() }

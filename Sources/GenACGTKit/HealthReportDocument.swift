@@ -201,6 +201,8 @@ public struct HealthReportDocument: Sendable {
     /// AlphaMissense's reading of the same file, and the gene of each protein it names.
     public var predictions: PredictionsReport?
     public var proteinGenes: ProteinGenes?
+    /// ClinVar's benign and common single-base changes: no AI prediction is shown for them.
+    public var benign: ClinVarBenign? = nil
 
     public init(person: String, lab: String?, kitID: String?, test: String, coverage: Double?, file: String, report: HealthReport,
                 quality: String?, aligner: String?, caller: String, appVersion: String, preparedOn: Date = .now, medicines: MedicinesReport? = nil,
@@ -215,11 +217,13 @@ public struct HealthReportDocument: Sendable {
     /// variant ClinVar already classed (that finding is in its own section). Dominant genes first, then by score.
     public var shownPredictions: [(hit: PredictionsReport.Hit, gene: String)] {
         guard let predictions else { return [] }
-        let classed = Set(report.findings.map { "\($0.site.chrom):\($0.site.position)" })
+        // The same change, not the same place: another amino acid change at a ClinVar finding's base is its own.
+        let classed = Set(report.findings.map { "\($0.site.chrom):\($0.site.position):\($0.site.ref.uppercased()):\($0.site.alt.uppercased())" })
         return predictions.hits.compactMap { hit -> (PredictionsReport.Hit, String)? in
             guard hit.score >= AlphaMissense.shownFrom, hit.isClear, let gene = proteinGenes?.genes[hit.uniprot],
                   inheritance.map({ $0.modes(gene) != nil }) ?? true,
-                  !classed.contains("\(hit.chrom.replacingOccurrences(of: "chr", with: "")):\(hit.position)") else { return nil }
+                  benign?.contains(chrom: hit.chrom, position: hit.position, ref: hit.ref, alt: hit.alt) != true,
+                  !classed.contains("\(BuildDetector.canonical(hit.chrom)):\(hit.position):\(hit.ref.uppercased()):\(hit.alt.uppercased())") else { return nil }
             return (hit, gene)
         }.sorted { a, b in
             let da = inheritance?.modes(a.1)?.contains("AD") == true, db = inheritance?.modes(b.1)?.contains("AD") == true
@@ -238,9 +242,32 @@ public struct HealthReportDocument: Sendable {
         return base + " Some of \(gene)’s conditions need only one changed copy (\(inheritance?.release ?? "Orphanet")): it would matter only if you or your family show signs of them."
     }
 
-    public func section(of finding: HealthFinding) -> HealthReportSection { finding.section(inheritance: inheritance, male: male) }
-    public func meaning(of finding: HealthFinding) -> String { finding.meaning(inheritance: inheritance, male: male) }
-    public func nextStep(of finding: HealthFinding) -> String { finding.nextStep(inheritance: inheritance, male: male) }
+    /// Two or more clear one-copy findings at different places in one gene: each alone would be a carrier's, but together
+    /// they may be one on each copy (compound heterozygous), which can cause a recessive condition. Short reads can't tell
+    /// whether they sit on one copy or on both, so they are for a doctor, not Carrier Status.
+    public func sharesGene(_ finding: HealthFinding) -> Bool {
+        guard finding.doubt == nil, finding.copies == 1, finding.site.chrom != "MT", let gene = finding.site.gene else { return false }
+        return report.findings.contains {
+            $0.doubt == nil && $0.copies == 1 && $0.site.gene == gene && ($0.site.chrom, $0.site.position) != (finding.site.chrom, finding.site.position)
+        }
+    }
+
+    public func section(of finding: HealthFinding) -> HealthReportSection {
+        let section = finding.section(inheritance: inheritance, male: male)
+        return section == .carrier && sharesGene(finding) ? .discuss : section
+    }
+    public func meaning(of finding: HealthFinding) -> String {
+        guard sharesGene(finding), finding.section(inheritance: inheritance, male: male) == .carrier, let gene = finding.site.gene else {
+            return finding.meaning(inheritance: inheritance, male: male)
+        }
+        return "One copy of \(gene) has a change ClinVar lists as \(finding.site.significance.lowercased()), and another change in \(gene) was found too. The conditions of this gene need two changed copies. If the two changes sit on different copies (one from each parent), that is the pattern that can cause the condition; if both sit on the same copy, you are a carrier. A genome read in short pieces can't tell which."
+    }
+    public func nextStep(of finding: HealthFinding) -> String {
+        guard sharesGene(finding), finding.section(inheritance: inheritance, male: male) == .carrier else {
+            return finding.nextStep(inheritance: inheritance, male: male)
+        }
+        return "Show both changes to a genetics service: testing your parents, or a test that reads long stretches, tells whether they are on the same copy."
+    }
 
     /// Under this a genome's calls are too thin for health findings (most sites read by a few reads).
     public static let thinCoverage = 15.0

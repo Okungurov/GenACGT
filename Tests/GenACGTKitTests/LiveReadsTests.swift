@@ -103,6 +103,32 @@ struct LiveReadsTests {
         #expect(later.compactMap { sequenced.firstIndex(of: Self.text($0)) }.allSatisfy { $0 > 9_000 })
     }
 
+    /// A FIFO named like a BAM (the sorted bins' s0005.bam) is never opened: reading it takes bytes from markdup's stream.
+    @Test func aFIFONamedLikeABAMIsNeverOpened() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "livereads-fifo-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let fifo = folder.appending(path: "s0005.bam"), plain = folder.appending(path: "plain.bam")
+        #expect(mkfifo(fifo.path, 0o600) == 0)
+        try Data([1, 2, 3, 4]).write(to: plain)
+        #expect(LiveReads.readFiles(["cat", fifo.path, plain.path], written: false) == [plain])
+        #expect(LiveReads.kind(of: fifo) == nil)
+    }
+
+    /// Only the kit's own files, and a FASTQ in Temp: never a build's work there (its bins, an unsorted BAM).
+    @Test func onlyTheKitsFilesAndTempFASTQ() {
+        let kit = URL(fileURLWithPath: "/kits/K"), temp = URL(fileURLWithPath: "/temp")
+        func entry(_ args: [String]) -> ToolLog.Entry {
+            ToolLog.Entry(id: 1, tool: "samtools", arguments: args, purpose: nil, pid: 7, started: .now)
+        }
+        let at: (URL, Int32) -> Int64? = { _, _ in 100 }
+        #expect(LiveReads.place([entry(["cat", "/temp/genacgt-1/bins/s0005.bam"])], kit: [kit], temp: temp, position: at) == nil)
+        #expect(LiveReads.place([entry(["sort", "/temp/genacgt-1/unsorted.bam"])], kit: [kit], temp: temp, position: at) == nil)
+        #expect(LiveReads.place([entry(["map", "/temp/genacgt-1/part1.R1.fastq.gz"])], kit: [kit], temp: temp, position: at)?.file.path == "/temp/genacgt-1/part1.R1.fastq.gz")
+        #expect(LiveReads.place([entry(["view", "/kits/K/K.bam"])], kit: [kit], temp: temp, position: at)?.file.path == "/kits/K/K.bam")
+        #expect(LiveReads.place([entry(["view", "/elsewhere/x.bam"])], kit: [kit], temp: temp, position: at) == nil)
+    }
+
     @Test func theRunningToolsTellWhereTheReadsAre() throws {
         func entry(_ pid: Int32, _ tool: String, _ arguments: [String]) -> ToolLog.Entry {
             ToolLog.Entry(id: Int(pid), tool: tool, arguments: arguments, purpose: nil, pid: pid, started: .now)

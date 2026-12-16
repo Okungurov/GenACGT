@@ -14,6 +14,17 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         data = open(os.path.join(root, "file.bin"), "rb").read()
         m = re.match(r"bytes=(\d+)-(\d+)", self.headers.get("Range", ""))
+        if self.path == "/cut.bin" and m:
+            # The connection drops halfway through the range: half the bytes come, then nothing.
+            a, b = int(m.group(1)), min(int(m.group(2)), len(data) - 1)
+            self.send_response(206)
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (a, b, len(data)))
+            self.send_header("Content-Length", str(b - a + 1))
+            self.end_headers()
+            self.wfile.write(data[a:a + (b - a + 1) // 2])
+            self.wfile.flush()
+            self.close_connection = True
+            return
         if self.path == "/file.bin" and m:
             a, b = int(m.group(1)), min(int(m.group(2)), len(data) - 1)
             self.send_response(206)
@@ -72,6 +83,23 @@ s.serve_forever()
         }
         try other.close()
         #expect(try Data(contentsOf: target) == source)
+
+        // A connection that drops midway: what came is said, and the rest alone is asked for (#11).
+        let again = folder.appending(path: "again.bin")
+        FileManager.default.createFile(atPath: again.path, contents: nil)
+        let file = try FileHandle(forWritingTo: again)
+        try file.truncate(atOffset: 2_000_000)
+        let got = ReachedBox()
+        do {
+            _ = try await RangeDownload.fetch(URL(string: "http://127.0.0.1:\(port)/cut.bin")!, 0, 1_999_999, into: file.fileDescriptor,
+                                              written: { got.set($0) })
+            Issue.record("a cut answer was taken as whole")
+        } catch {}
+        let reached = got.value
+        #expect(reached > 0 && reached < 2_000_000)
+        _ = try await RangeDownload.fetch(url, reached, 1_999_999, into: file.fileDescriptor)
+        try file.close()
+        #expect(try Data(contentsOf: again) == source.prefix(2_000_000))
     }
 }
 
@@ -90,4 +118,11 @@ struct RealRangeTests {
         let written = try await RangeDownload.fetch(url, 64 << 20, (128 << 20) - 1, into: handle.fileDescriptor)
         print("RANGECHECK \(written) bytes in \(Date.now.timeIntervalSince(start)) s")
     }
+}
+
+private final class ReachedBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var bytes: Int64 = 0
+    func set(_ value: Int64) { lock.withLock { bytes = max(bytes, value) } }
+    var value: Int64 { lock.withLock { bytes } }
 }

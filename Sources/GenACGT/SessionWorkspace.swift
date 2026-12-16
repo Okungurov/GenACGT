@@ -9,6 +9,11 @@ final class SessionWorkspace {
     private(set) var inputs: [SequencingInput] = [] { didSet { forgetDerived() } }
     /// Folders inside Source holding another kit's files (by the kit ID their BAM or CRAM names): left out of `inputs`.
     private(set) var foreignFolders: [URL: String] = [:]
+    /// Several people's kits lying loose at Source's top (twenty CRAMs of a project): empty unless two or more kit IDs are
+    /// named there. While it holds kits the folder is no kit: nothing is analysed, tucked, or stored on the card (`KitSplit`).
+    private(set) var looseKits: [KitSplit.Kit] = []
+    /// The reads at Source's top no kit could be told for, beside `looseKits`.
+    private(set) var looseUnknown: [URL] = []
     /// ZIPs in Source that hold the lab's reads or alignments (FTDNA's 0026.bam.zip, Dante's GFX…_fastqs.zip), with what they
     /// hold: GenACGT reads none of it until it is unpacked, which Problems offers.
     private(set) var packedReads: [URL: LabArchive] = [:]
@@ -387,7 +392,7 @@ final class SessionWorkspace {
     /// another kit downloaded into the wrong place (PersonJ's CRAM in PersonE's folder gave PersonE its kit ID, its
     /// sequencer, and 2.0x). Its files leave this kit; Problems says so.
     private func leaveOutOtherKits(root: URL?, typedKit: String?) {
-        guard let root else { foreignFolders = [:]; return }
+        guard let root else { foreignFolders = [:]; looseKits = []; looseUnknown = []; return }
         let base = root.standardizedFileURL.path
         func topFolder(_ input: SequencingInput) -> URL? {
             let path = input.files[0].standardizedFileURL.path
@@ -398,7 +403,17 @@ final class SessionWorkspace {
         func kit(_ input: SequencingInput) -> String? {
             bamForensics(input).flatMap { KitCard.fromBAM($0, input: input)[.kitID] }
         }
-        let own = Set(inputs.filter { topFolder($0) == nil }.compactMap(kit) + [typedKit].compactMap { $0 })
+        let top = inputs.filter { topFolder($0) == nil }
+        // Several kits at the top itself: the folder is a project's or a batch's, each person's reads to go into their own.
+        let grouped = KitSplit.group(top.map { input in
+            (kit: input.isAlignment ? bamForensics(input).flatMap { card in
+                let facts = KitCard.fromBAM(card, input: input)
+                return facts[.kitID] ?? facts[.sample]
+            } : Self.fastqKit(input), files: input.files)
+        })
+        looseKits = KitSplit.isSeveral(grouped.kits) ? grouped.kits : []
+        looseUnknown = looseKits.isEmpty ? [] : grouped.left
+        let own = Set(top.compactMap(kit) + [typedKit].compactMap { $0 })
         guard !own.isEmpty else { foreignFolders = [:]; return }
         var foreign: [URL: String] = [:]
         for input in inputs where input.isAlignment {
@@ -407,6 +422,15 @@ final class SessionWorkspace {
         foreignFolders = foreign
         guard !foreign.isEmpty else { return }
         inputs.removeAll { input in topFolder(input).map { foreign[$0] != nil } ?? false }
+    }
+
+    /// A FASTQ's kit by its file name, only when the name's first part is a known lab's kit ID (DN000001_L001_R1_001.fastq.gz):
+    /// a sample name (brg3_L00_R1.fq.gz) tells no kit, and a guess would split one person's lanes.
+    private static func fastqKit(_ input: SequencingInput) -> String? {
+        guard input.isFASTQ, let file = input.files.first else { return nil }
+        let stem = URL(fileURLWithPath: InputScanner.mateKey(file).0).lastPathComponent
+        guard let kit = stem.components(separatedBy: CharacterSet(charactersIn: "_.-")).first, KitCard.lab(forKitID: kit) != nil else { return nil }
+        return kit
     }
 
     /// The Reference Genome folder's FASTAs, then any the lab or the person put beside the kit's files in Source (hg002's

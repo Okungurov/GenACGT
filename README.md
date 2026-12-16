@@ -53,10 +53,11 @@ the icon's own A C G T when the work ends. The bottom bar names the YFull trees 
 ## Requirements
 
 - macOS 26 or later, on Apple silicon (arm64).
-- Enough disk for the references and the work. A whole-genome BAM needs about 2.4 GB of temporary space per
-  gigabase of reads. Keep the temporary folder on the Mac's internal disk when you can: an external disk
-  is several times slower for sorting.
-- Memory: 16 GB builds, but slowly. 64 GB or more lets the aligner and the sort run in one pipe.
+- Enough disk for the references and the work. A whole-genome BAM needs about 1 GB of temporary space per
+  gigabase of reads (about 100 GB for a 30x genome), besides the reads and the new BAM. Keep the temporary
+  folder (Temp) on the Mac's internal disk: some external SSDs (QLC ones) slow down once their cache is full,
+  and a whole genome then sorts several times slower.
+- Memory: 16 GB builds, but slowly.
 - Optional: the Xcode Command Line Tools for Cyrius (CYP2D6), whose Python it uses. PharmCAT (medicine advice)
   runs on its own Java, which GenACGT downloads with it. GenACGT says what to install when it needs it.
 
@@ -115,6 +116,9 @@ them. Thank you.
 - **[WGS Extract](https://wgsextract.github.io)** and **Randy Harr**, who has led it since 2020 (begun by City
   Farmer): it showed what a person can do with their own sequencing data on their own computer, and GenACGT carries
   that idea on. Without Randy, GenACGT would not exist.
+- **Valery Metov** ([valalav](https://github.com/valalav)), who brought the author into this world, helps him find
+  his way in it, and read GenACGT's code through: his review of December 2026 made it safer and more exact, and his
+  per-locus quality reference is the ground of how GenACGT judges the Y's markers.
 - **Heng Li**, for [bwa](https://github.com/lh3/bwa) and [minibwa](https://github.com/lh3/minibwa) (with Nils Homer),
   which align every genome GenACGT builds, and **the samtools team** (Genome Research Ltd.) for
   [samtools, bcftools and htslib](https://www.htslib.org), through which every file is read, sorted and called.
@@ -179,10 +183,14 @@ repository, so you can check what you run, or build it yourself (below): a build
 
 ### From source
 
+samtools, bcftools and bwa are built first, from their release tarballs, into one prefix: the commands are in
+`docs/TOOLS.md` (How they are built). Then:
+
 ```sh
 git clone https://github.com/Okungurov/GenACGT GenACGT
 cd GenACGT
-scripts/bundle_binaries.sh --open    # builds the bundled tools, then the app; installs it in /Applications
+TOOL_PREFIX=$HOME/Library/Caches/genacgt-build/prefix-1.25 scripts/bundle_binaries.sh --open
+# builds minibwa from its pinned commit, copies the four tools into BundledResources, builds the app, installs it in /Applications
 ```
 
 The steps that need data from outside the repository:
@@ -194,8 +202,8 @@ scripts/bundle_haplogroups.sh [WGS Extract folder]            # the yleaf tables
 
 Both scripts take their files from [WGS Extract](https://wgsextract.github.io), a separate GPL-3 program, which is
 not in this repository. Both stop with an error that names the missing file when the folder is not there. Without
-their output, the app has no 23andMe v5 panel (for microarray exports) and no yleaf marker lists (the Y search uses them). The bundled tools (samtools, bcftools, bwa, minibwa) are built by `scripts/bundle_binaries.sh`, and their
-licences are in `Licenses/`.
+their output, the app has no 23andMe v5 panel (for microarray exports) and no yleaf marker lists (the Y search uses them). Of the bundled tools, samtools, bcftools and bwa are built
+as `docs/TOOLS.md` says and minibwa by `scripts/bundle_binaries.sh`; their licences are in `Licenses/`.
 
 To run the tests:
 
@@ -210,13 +218,26 @@ GenACGT keeps its database in `~/Library/Application Support/GenACGT`, or in the
 Folders › Database. Results are stored in the database, and the files GenACGT makes sit beside your kit, in
 folders it names. Nothing is sent anywhere (`PRIVACY.md` says what the app asks the network for). `docs/DATA.md` lists everything the app keeps and what it leaves out.
 
+GenACGT moves one kind of file of yours, by renaming it on the same disk: when the lab's reads (a BAM, a CRAM, FASTQ)
+lie loose in a kit's Source folder, they go into a folder named for the kit inside it, together with the files named
+after them (an index, an MD5), so the lab's files are in one place and GenACGT's folders beside them. Nothing else in the
+folder moves, nothing is copied or changed in a file, and nothing is moved in iCloud Drive or another cloud folder, while
+a run is going, while a build of the kit waits for its genome, or while a file is still downloading. It happens when a
+kit added since 17 November 2026 is read, and
+Storage › Put the Lab's Files in a Folder… does it when you ask. If one file cannot be moved (locked in the Finder, or
+in a folder GenACGT may not write in), every file stays where it was and the kit's History says which file and why; the
+History lists each move too.
+
 GenACGT › Uninstall GenACGT… removes the app, its database, its settings, its caches, and the macOS permissions it
 was given, and leaves your kits and whatever you choose to keep. `brew uninstall genacgt` removes only the app, so use
 Uninstall first. `tools/leftovers.sh` lists what, if anything, is left.
 
-Downloads are made only when you ask for them, in Settings › References and Settings › Health: the reference
-genomes, the YFull trees and YBrowse's positions, ClinVar, PharmCAT and its Java, Cyrius, and AlphaMissense. Reference genomes and aligner indexes are checked by MD5 or
-SHA-256 before they are used.
+Downloads are made when you ask for them, in Settings › References and Settings › Health: the reference genomes, the
+YFull trees and YBrowse's positions, ClinVar, PharmCAT and its Java, Cyrius, and AlphaMissense. One comes by itself:
+when a kit's BAM or CRAM is aligned to a genome the Reference Genome folder doesn't have, that genome is fetched as the
+kit opens (from the Trash when it is there, else from GenACGT's mirror on Zenodo or the genome's own source), since a
+CRAM can't be read without it and a BAM's mitochondrion, exports and health reads need it. For GRCh37 or GRCh38 that
+is just under 1 GB. Reference genomes and aligner indexes are checked by MD5 or SHA-256 before they are used.
 
 ## Documentation
 
@@ -228,7 +249,8 @@ SHA-256 before they are used.
 - `docs/LABS.md`: the labs and capture panels GenACGT knows
 - `PRIVACY.md`: what stays on your Mac, what leaves it, and why a problem report is public
 - `docs/DATA.md`: what GenACGT keeps and what it does not collect
-- `docs/INDEXES.md`, `docs/PERFORMANCE.md`: index and run times on the Macs measured
+- `docs/INDEXES.md`, `docs/PERFORMANCE.md`: index and run times on the Macs measured; `docs/INDEXES.md` also says how
+  to download a genome or an index yourself, on a line that drops
 - `docs/GLOSSARY.md`: the words the app uses
 - `docs/CREDITS.md`, `Licenses/NOTICES.txt`: whose work GenACGT stands on, the papers to cite, and the licences
 

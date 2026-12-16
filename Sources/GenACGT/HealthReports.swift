@@ -121,6 +121,7 @@ final class HealthStore {
                     prepareProgress = nil
                     try made.release.write(to: Self.releaseFile(build), atomically: true, encoding: .utf8)
                     cache[build] = nil
+                    benignTable = nil
                     MemoryRelief.now()
                 }
                 // Orphanet's inheritance, which Carrier Status reads with ClinVar's findings.
@@ -389,6 +390,16 @@ final class HealthStore {
 
     /// The gene name of each protein AlphaMissense scores (UniProt); read once. When missing (a module downloaded before the
     /// tables were made here) it is made once a launch, in the background.
+    /// ClinVar's benign and common single-base changes on GRCh38 (AlphaMissense's build), made with its list; nil until a
+    /// ClinVar list is made by a version that writes it.
+    @ObservationIgnored private var benignTable: ClinVarBenign??
+    func benign() -> ClinVarBenign? {
+        if let benignTable { return benignTable }
+        let table = ClinVarBenign.load(ClinVarBenign.file(beside: Self.list(.grch38)))
+        benignTable = .some(table)
+        return table
+    }
+
     func proteinGenes() -> ProteinGenes? {
         if let proteinGenesTable { return proteinGenesTable }
         var table = ProteinGenes.load(Self.tablesFolder.appending(path: HealthTables.geneNamesFile))
@@ -542,6 +553,15 @@ extension AppModel {
         return "Download \(first.what) · \(DownloadSpeed.text(first.bytes)), then " + build.prefix(1).lowercased() + build.dropFirst()
     }
 
+    /// A reading refused: without consent the Health Report window opens, where it is asked for; else the reason.
+    private func refuseHealth(_ why: String, session id: UUID) {
+        if HealthModule.isOn, let session = sessions.first(where: { $0.id == id }), healthConsent(session) == nil {
+            openWindowAction?(id: HealthReportWindow.id, value: id)
+        } else {
+            errorMessage = why
+        }
+    }
+
     /// Health › Analyze Health (Control-Option-Command-D), and the Health Report's button.
     func findKnownDiseaseVariants() { findKnownDiseaseVariants(on: nil, build: nil) }
 
@@ -552,6 +572,7 @@ extension AppModel {
             errorMessage = "No genome or chip file in this session yet."
             return
         }
+        if let blocked = healthBlocked(session.id) { refuseHealth(blocked, session: session.id); return }
         guard health.isReady else {
             errorMessage = "Download ClinVar first: Settings › References › Known disease variants."
             return
@@ -561,6 +582,13 @@ extension AppModel {
             return
         }
         let file = source.url
+        // The kit's genome in cold storage or on a disk not connected (the file its last report was made from): nothing to
+        // read. 13 December 2026: PersonP's CRAM gone to Google Drive ran three readings of a missing file, and an
+        // empty report of 0 sites took the place of none.
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            errorMessage = "\(file.lastPathComponent) is not on this Mac now. Bring it back (or connect its disk) to read it; Health › Update from Kept Reads works without it."
+            return
+        }
         health.began(file)
         Task {
             guard let clinvar = await health.sites(build) else {
@@ -580,6 +608,7 @@ extension AppModel {
             errorMessage = "No genome in this session yet."
             return
         }
+        if let blocked = healthBlocked(session.id) { refuseHealth(blocked, session: session.id); return }
         guard !source.isChip, let build = source.build, build == .grch37 || build == .grch38 else {
             errorMessage = "Kept reads are a genome’s on GRCh37 or GRCh38. A chip’s file is read again in seconds: Analyze Health."
             return
@@ -605,6 +634,7 @@ extension AppModel {
                 health.ended(file, report: nil, error: "No reads were kept for \(file.lastPathComponent): Analyze Health reads the genome once.")
                 return
             }
+            guard keepsHealthResult(session.id, file: file) else { health.ended(file, report: nil, error: nil); return }
             health.ended(file, report: result.report, error: nil)
             rememberHealthFile(file, build: result.report.build, session: session.id)
             // What was read, never what was found.
@@ -654,6 +684,7 @@ extension AppModel {
             return (HealthReport(clinvar: clinvar.release, build: build, checked: clinvar.sites.filter(\.isSNV).count, read: found.read,
                                  findings: found.findings, fromChip: true), build)
         }.value
+        guard keepsHealthResult(session, file: file) else { health.ended(file, report: nil, error: nil); return }
         if let report = result.report {
             health.ended(file, report: report, error: nil)
             rememberHealthFile(file, build: report.build, session: session)
@@ -683,6 +714,7 @@ extension AppModel {
                     health.ended(file, report: nil, error: status == .cancelled ? nil : "The lab’s VCF could not be read: see the run’s log.")
                     return
                 }
+                guard keepsHealthResult(session.id, file: file) else { health.ended(file, report: nil, error: nil); return }
                 // The reads at the sites are kept with the file: a new ClinVar release is applied to them without the file.
                 let reads = HealthReads.parse(text)
                 let found = ClinVar.findings(reads: reads, sites: clinvar.sites)
@@ -713,8 +745,12 @@ extension AppModel {
         let contigs = workspace.inputs.first { $0.files.first == file }.flatMap(workspace.bamForensics)?.contigs.map(\.name)
             ?? workspace.outputForensics[file.path]?.contigs.map(\.name) ?? []
         do {
+            let card = kitCard(for: session)
+            let forensics = workspace.inputs.first { $0.files.first == file }.flatMap(workspace.bamForensics) ?? workspace.outputForensics[file.path]
             let made = try Pipelines.healthReport(file, reference: reference, sites: clinvar.sites, contigs: contigs, folders: folders,
-                                                  tools: tools, threads: hardware.plan.threads)
+                                                  tools: tools, threads: hardware.plan.threads,
+                                                  sample: forensics?.readGroups.compactMap(\.sample).first,
+                                                  male: card.isFemale ? false : card[.sex]?.hasPrefix("Male") == true ? true : nil)
             runs.start(made.plan, session: session.id) { [weak self] status in
                 guard let self else { return }
                 defer { try? FileManager.default.removeItem(at: made.work) }
@@ -722,9 +758,16 @@ extension AppModel {
                     health.ended(file, report: nil, error: status == .cancelled ? nil : "The genotypes could not be read: see the run’s log.")
                     return
                 }
+                guard keepsHealthResult(session.id, file: file) else { health.ended(file, report: nil, error: nil); return }
                 // The reads at the sites are kept with the file: a new ClinVar release is applied to them without the file.
                 let reads = HealthReads.parse(text)
                 let found = ClinVar.findings(reads: reads, sites: clinvar.sites)
+                // No site read at all is a reading that did not happen (no contig of the file matched, the file went):
+                // never kept as a report, which would stand in for the real one and its kept reads.
+                guard found.read > 0 else {
+                    health.ended(file, report: nil, error: "No ClinVar site was read in \(file.lastPathComponent): see the run’s log.")
+                    return
+                }
                 HealthReads.save(reads, for: file)
                 let report = HealthReport(clinvar: clinvar.release, build: build.rawValue, checked: clinvar.sites.count, read: found.read,
                                           findings: found.findings, fromChip: false)

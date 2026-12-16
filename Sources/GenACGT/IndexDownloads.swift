@@ -97,12 +97,16 @@ final class IndexDownloader {
         Self.trace("index \(entry.url.lastPathComponent) for \(fasta.lastPathComponent): checking the FASTA")
         tasks[key] = Task {
             var outcome = Outcome.installed
-            // Where a download in pieces lands: beside the FASTA, hidden, gone when the task ends whatever happened.
+            var downloaded = false
+            // Where a download in pieces lands: beside the FASTA, hidden. Stopped or done, the pieces go; a download that
+            // failed before it was whole keeps them, as a quit does, so Download again goes on from them (13 December 2026,
+            // #11: minibwa's GRCh38 index is 4.1 GB, and a network gone for a minute threw all of it away).
             let partial = fasta.deletingLastPathComponent().appending(path: ".genacgt-download-" + entry.url.lastPathComponent)
-            // Stopped, failed, or done, the pieces go; a quit runs no defer, so they stay for the next start to go on from.
             defer {
-                try? FileManager.default.removeItem(at: partial)
-                try? FileManager.default.removeItem(at: ChunkedDownload.piecesFile(partial))
+                if !(outcome == .failed && !downloaded) {
+                    try? FileManager.default.removeItem(at: partial)
+                    try? FileManager.default.removeItem(at: ChunkedDownload.piecesFile(partial))
+                }
             }
             do {
                 let folder = fasta.deletingLastPathComponent()
@@ -133,6 +137,7 @@ final class IndexDownloader {
                     self.states[key] = .downloading(progress)
                     self.sample(key, progress.received)
                 }
+                downloaded = true
                 rates[key] = nil; lastSample[key] = nil
                 DownloadSpeed.note(bytes: InputScanner.size(archive), since: began)
                 defer { try? FileManager.default.removeItem(at: archive) }

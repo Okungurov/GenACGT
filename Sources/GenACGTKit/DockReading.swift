@@ -119,8 +119,9 @@ public enum DockReading {
     /// The icon comes alive over this long: the strand gathers speed from rest, its speed rising smoothly (no jolt at the
     /// start or as it reaches full speed).
     public static let settle: TimeInterval = 1.6
-    /// Frames a second: the flow glides, and a frame costs about 0.2 ms, nothing over a six-hour build.
-    public static let framesPerSecond = 30.0
+    /// Frames a second: the flow glides at 1 to 8 bases a second. 30 until 15 December 2026, when the Dock's own process
+    /// redrawing the tile was about 15% of a core on the M1 through a whole build; the app's frame costs about 0.2 ms.
+    public static let framesPerSecond = 15.0
     /// The read line, in rows above the window's bottom: a base crossing it gets its partner.
     static let readLine = 0.85
     /// A partner arrives over this much of a row, and its dye dies away over about this many rows as it rises.

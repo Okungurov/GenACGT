@@ -25,7 +25,7 @@ extension FolderRole {
         case .input: "The lab’s FASTQ, BAM, or CRAM files: what the kit starts from."
         case .reference: "The reference FASTA and its index files."
         case .output: "Where GenACGT writes BAM, CRAM, FASTQ, and exports when a kit's Source folder can't take them. Each kit's results go into its Source folder's GenACGT subfolder unless you choose another folder for that kit."
-        case .scratch: "Temporary files while sorting. On the Mac’s internal disk unless you choose one: internal disks are as a rule much faster."
+        case .scratch: "Temporary files while sorting. On the Mac’s internal disk unless you choose one: internal disks are as a rule much faster. A whole 30x genome needs about 100 GB here."
         }
     }
 
@@ -65,6 +65,12 @@ final class MenuState: ObservableObject {
 /// App-wide state that menus, toolbars, and views share.
 @Observable
 final class AppModel {
+    /// The kit ID a run's kit shows in Active, read from its card once (`runKitName`); a card edited during a run keeps
+    /// the name it had when the run began.
+    @ObservationIgnored var runKitNames: [UUID: String] = [:]
+    /// The room the run now starting or going will take on its work's disk (`roomForWork`), shown by the bottom bar's
+    /// Disk while a run goes.
+    var workReservation: WorkReservation?
     /// Where the Reference Genome folder is being moved to, while its files move (Settings › References › Move…).
     var referenceMoveTarget: URL?
     /// Replaced when the database moves (Settings › Folders › Database), without a restart.
@@ -172,6 +178,9 @@ final class AppModel {
     var goalDone: String?
     /// The build that waited at the last quit was started again this launch.
     var resumedWaitingBuild = false
+    /// Source folders whose lab files could not be put in a folder this launch, with why: said once in the kit's history,
+    /// and not tried again on each refresh (`tuckLabFiles`); Storage › Put the Lab's Files in a Folder… tries again.
+    var tuckRefused: [String: String] = [:]
     /// Genomes taken back from the Trash whose MD5 is being checked.
     var takingBack: Set<String> = []
     /// Uninstall GenACGT (Help menu, last).
@@ -245,7 +254,7 @@ final class AppModel {
         // The tools of a run cut off by a crash or Force Quit are still going (launchd is their parent now): stopped, not
         // left holding the Mac's cores and writing into Temp for hours. Never with a test store (a real GenACGT may be open).
         if !testStore {
-            let orphans = OrphanTools.stop(OrphanTools.find(programs: tools.programs.map(\.url)))
+            let orphans = OrphanTools.stop(OrphanTools.find(programs: tools.programs.map(\.url) + [SortBins.locate()].compactMap { $0 }))
             if !orphans.isEmpty {
                 AppModel.log.notice("Stopped tools an earlier GenACGT left running: \(orphans.map(\.text).joined(separator: ", "), privacy: .public)")
             }
@@ -317,6 +326,9 @@ final class AppModel {
     private func refreshPass(_ session: WGSSession, _ workspace: SessionWorkspace) async {
         await workspace.load(session: session, tools: tools, vault: vault)
         guard !Task.isCancelled else { return }
+        // Several people's kits loose in Source: no kit yet. Nothing is tucked (all of them into one folder), indexed, stored on
+        // the card (twenty people's facts mixed), or analysed until Problems' Split into Kits puts each in its own folder.
+        if !workspace.looseKits.isEmpty { return }
         // A kit made since 17 November 2026: the lab's loose files go into a folder of their own, and the page reads it again.
         if session.overrides[Self.tuckKey] == "1", tuckLabFiles(session.id) { refreshAgain = true; return }
         findMovedSource(session)
@@ -414,7 +426,8 @@ final class AppModel {
     }
 
     func findHaplogroup(_ kind: HaploStore.Kind) {
-        guard let workspace, let source = StatsSource.forHaplogroups(workspace) else {
+        // The Y from the kit's best file (T2T first), the mtDNA from the same file unless it holds none (`StatsSource.forMT`).
+        guard let workspace, let source = kind == .mt ? StatsSource.forMT(workspace) : StatsSource.forHaplogroups(workspace) else {
             errorMessage = "No BAM or CRAM in this session yet."
             return
         }
@@ -721,6 +734,16 @@ final class AppModel {
         return others.first { Self.sameKit(url, $0.folders[.input]?.url, byFiles: true) }
     }
 
+    /// A session whose Source is gone and whose recorded files lie in `url` (`KitRelocation.movedRoot`), with its old folder.
+    func sessionMovedHere(_ url: URL, except id: UUID?) -> (WGSSession, String)? {
+        for session in sessions where session.id != id {
+            if let reads = session.folders[.input]?.url, FileManager.default.fileExists(atPath: reads.path) { continue }
+            let records = ((try? vault.artifacts(for: session.id)) ?? []).map { (path: $0.path, size: $0.size) }
+            if let old = KitRelocation.movedRoot(records: records, in: url) { return (session, old) }
+        }
+        return nil
+    }
+
     /// Two Reads folders of one kit: the same folder, one inside the other, or (byFiles) the same read files.
     static func sameKit(_ a: URL, _ b: URL?, byFiles: Bool = false) -> Bool {
         guard let b else { return false }
@@ -747,6 +770,20 @@ final class AppModel {
     /// - a new kit, in a session that already holds another one, gets a new session; the old one closes into Previous Kits;
     /// - otherwise the session takes the folder (a blank session, or its own folder moved).
     func loadReads(_ url: URL, from id: UUID?) {
+        // A kit moved by hand to another place whose session lost its Source: that session takes the folder, its records
+        // following (14 December 2026: a kit moved between disks in the Finder and opened again made a second session).
+        if sessionUsingReads(url, except: id) == nil, let (moved, old) = sessionMovedHere(url, except: id) {
+            let blank = id.map(isBlank) ?? false
+            followRecords(of: moved, from: old, to: url.standardizedFileURL.path)
+            setFolder(url, role: .input, for: moved.id)
+            note(.moved, "Kit found in its new place", "From \(old) to \(url.path)", session: moved.id)
+            selection = .session(moved.id)
+            if blank, let id, sessions.contains(where: { $0.id == id }) {
+                perform { try vault.delete(id) }
+                reload()
+            }
+            return
+        }
         if let existing = sessionUsingReads(url, except: id) {
             let blank = id.map(isBlank) ?? false
             selection = .session(existing.id)
@@ -762,6 +799,13 @@ final class AppModel {
             // The same folder chosen again: its bookmark is made anew and the kit read again (a folder deleted and made again
             // at the same path, 27 November 2026, stayed "gone" while the old bookmark named the deleted one).
             if Self.canonicalPath(reads) == Self.canonicalPath(url) { setFolder(url, role: .input, for: current.id); return }
+            // The kit's own folder for the lab's files (<Source>/<kit>, `LabFolder`), chosen or narrowed to: the kit stays at its
+            // Source, read again. Taken as Source, it left the lab's files loose in it, and the next tuck put them one folder
+            // deeper, each time the kit was chosen in Open Kit again (13 December 2026).
+            if let tucked = LabFolder.folder(in: reads, name: current.name), Self.canonicalPath(tucked) == Self.canonicalPath(url) {
+                setFolder(reads, role: .input, for: current.id)
+                return
+            }
             // A different kit while the old folder is still there. The same kit (a folder around or inside it, the same
             // read files) or a folder that is gone (the kit moved) stays in this session with the new folder.
             if FileManager.default.fileExists(atPath: reads.path), !Self.sameKit(url, reads, byFiles: true) {
@@ -790,9 +834,44 @@ final class AppModel {
     func openKit() {
         Task {
             let start = selectedSession.flatMap { lastFolder(.input, for: $0) } ?? sharedFolder(.input)
-            if let url = await FolderPicker.choose(role: .input, current: start, message: "Choose the Source folder: a kit’s FASTQ, BAM, or CRAM files. A kit loaded before opens its session again.") {
+            guard let url = await FolderPicker.choose(role: .input, current: start, message: "Choose a kit’s folder, or the lab’s CRAM, BAM, or FASTQ file. A kit loaded before opens its session again.", files: true) else { return }
+            var isFolder: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder), isFolder.boolValue {
                 loadReads(SourceFolder.narrowed(url), from: selectedSessionID)
+            } else {
+                openKit(file: url, from: selectedSessionID)
             }
+        }
+    }
+
+    /// One file of reads opened as a kit (Open Kit…, Open With, the Dock icon, a drop on Source; #9): its folder when that is
+    /// the kit's own, else, once the person agrees, a folder made beside it for the file and the files named after it
+    /// (`SingleFileKit`). Never in iCloud: there the person makes the folder.
+    func openKit(file url: URL, from session: UUID?) {
+        switch SingleFileKit.plan(for: url) {
+        case .folder(let folder):
+            loadReads(folder, from: session)
+        case .notReads:
+            errorMessage = "\(url.lastPathComponent) is not a file of reads. Open Kit takes a kit’s folder, or the lab’s CRAM, BAM, or FASTQ file."
+        case .separate(let folder, let moves):
+            let names = moves.map(\.from.lastPathComponent)
+            if KitRelocation.isCloud(url) {
+                errorMessage = "\(url.lastPathComponent) lies beside other files in \(url.deletingLastPathComponent().lastPathComponent). Make a folder for it, move it there with its index, and open that folder."
+                return
+            }
+            let alert = NSAlert()
+            alert.messageText = "Put \(url.lastPathComponent) in a folder of its own?"
+            alert.informativeText = "A kit is a folder: GenACGT reads it and writes what it makes beside the lab’s files. \(url.deletingLastPathComponent().lastPathComponent) holds other files too, so GenACGT can make the folder \(folder.lastPathComponent) there and move \(names.count == 1 ? "the file" : names.joined(separator: ", ")) into it. A rename on the same disk: nothing is copied or changed."
+            alert.addButton(withTitle: "Make Folder and Open")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            do {
+                try SingleFileKit.separate(folder: folder, moves: moves)
+            } catch {
+                errorMessage = "\(url.lastPathComponent) could not be moved into \(folder.lastPathComponent): \(error.localizedDescription) Nothing was moved."
+                return
+            }
+            loadReads(folder, from: session)
         }
     }
 
@@ -866,3 +945,14 @@ struct PreparingBuild {
     var input: BuildInput
     var engine: AlignerEngine
 }
+
+/// A run's work on one disk: about how much it will write there, and the disk's free room when it began.
+struct WorkReservation: Equatable {
+    var folder: URL
+    var bytes: Int64
+    var freeAtStart: Int64
+
+    /// How much of it is written by now, from the disk's free room (never more than the room planned).
+    func written(freeNow: Int64) -> Int64 { min(bytes, max(0, freeAtStart - freeNow)) }
+}
+

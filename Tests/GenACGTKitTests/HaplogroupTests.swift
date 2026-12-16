@@ -91,6 +91,44 @@ struct HaplogroupTests {
         #expect(YNaming.preferred(["CTS4466", "M269", "S3"], haplogroup: "X") == "M269")
     }
 
+    @Test func t2tYReadsLeadAndGRCh38FillsTheMarkersT2TDidNotRead() {
+        // chrY 1–1000 of GRCh38 on T2T: 1–500 forward, 100 further on; 501–1000 on the other strand of a 1000-base target.
+        let chain = ChainFile(text: """
+        chain 100 chrY 1000 + 0 500 chrY 2000 + 100 600 1
+        500
+
+        chain 90 chrY 1000 + 500 1000 chrY 1000 - 0 500 2
+        500
+
+        """, only: ["Y"])
+        let t2t: [Int: PileupCall] = [110: PileupCall(depth: 5, counts: [0, 5, 0, 0])]
+        let grch38: [Int: PileupCall] = [
+            10: PileupCall(depth: 8, counts: [8, 0, 0, 0]),    // → 110, which T2T read: T2T's stays
+            20: PileupCall(depth: 3, counts: [0, 0, 3, 0]),    // → 120, not read on T2T: GRCh38's
+            501: PileupCall(depth: 4, counts: [4, 0, 0, 1]),   // → 1000 on the other strand: A and T turned over
+            30: PileupCall(depth: 0, counts: [0, 0, 0, 0]),    // no read: nothing to give
+        ]
+        let (merged, filled) = HaplogroupFinder.mergeY(main: t2t, fill: grch38, chain: chain)
+        #expect(filled == 2)
+        #expect(merged[110]?.counts == [0, 5, 0, 0])
+        #expect(merged[120]?.counts == [0, 0, 3, 0])
+        #expect(merged[1000]?.counts == [1, 0, 0, 4])
+        #expect(merged[130] == nil)
+    }
+
+    @Test func anRCRSMitochondrionNeedsNoGenome() {
+        // By M5 when the header has it, whatever the build.
+        #expect(HaplogroupFinder.mitochondrionIsRCRS(length: 16_569, md5: "C68F52674C9FB33AEF52DCF399755519", build: nil))
+        #expect(!HaplogroupFinder.mitochondrionIsRCRS(length: 16_569, md5: "0" + String(repeating: "1", count: 31), build: .grch38))
+        // Else by length on GRCh37 or GRCh38: hs37d5's MT, GRCh38's chrM.
+        #expect(HaplogroupFinder.mitochondrionIsRCRS(length: 16_569, md5: nil, build: .grch37))
+        #expect(HaplogroupFinder.mitochondrionIsRCRS(length: 16_569, md5: nil, build: .grch38))
+        // hg19's Yoruba chrM, T2T's CHM13 chrM, an unknown build: their own genome.
+        #expect(!HaplogroupFinder.mitochondrionIsRCRS(length: 16_571, md5: nil, build: .grch37))
+        #expect(!HaplogroupFinder.mitochondrionIsRCRS(length: 16_569, md5: nil, build: .t2t))
+        #expect(!HaplogroupFinder.mitochondrionIsRCRS(length: 16_569, md5: nil, build: nil))
+    }
+
     @Test func alignsARotatedMitochondrionToRCRS() {
         // A made-up "rCRS": random but fixed. The sample: rotated by 577, one substitution, one insertion, one deletion.
         var seed: UInt64 = 42
@@ -107,6 +145,20 @@ struct HaplogroupTests {
         #expect(variants?.contains("315.1C") == true || variants?.contains("316.1C") == true || variants?.contains { $0.hasSuffix(".1C") } == true)
         #expect(variants?.contains { $0.hasSuffix("d") } == true)
         #expect((variants?.count ?? 0) <= 4, "\(variants ?? [])")
+        // Masked positions (N: too thin to read) are no variant and are named as unread, in rCRS's numbers.
+        var masked = rcrs
+        for i in 5000..<5010 { masked[i] = UInt8(ascii: "N") }
+        let thin = MTAlignment.aligned(sample: String(decoding: masked, as: UTF8.self), rcrs: String(decoding: rcrs, as: UTF8.self))
+        #expect(thin?.variants.isEmpty == true && thin?.unread == Array(5001...5010))
+        var call = MTHaplogroup(haplogroup: "", quality: 0, variants: 0)
+        call.unread = thin?.unread
+        #expect(call.covered?.contains(5001) == false && call.covered?.contains(263) == true)
+    }
+
+    @Test func thinChrMPositionsAreMasked() {
+        // Positions 1–3 read by 20, 4 by 2, 5 not at all: 4 and 5 are masked (the minimum is 10 with so few sites).
+        let rows = (1...4).map { "MT\t\($0)\t.\tA\t<*>\t0\t.\tDP=20\tPL:AD\t0,0,0:\($0 == 4 ? 2 : 20),0" }
+        #expect(MTAlignment.thinRegions(pileup: rows.joined(separator: "\n"), contig: "MT", length: 5) == "MT\t3\t5\n")
     }
 }
 
@@ -192,6 +244,66 @@ struct HaplogroupRealFile {
     }
 }
 
+/// The mitochondrion of real BAMs read with their genome and with the bundled rCRS alone, both placed on YFull's MTree,
+/// and the Y on YFull's YTree. Read only: GENACGT_MT_FILES=<file|genome|build per line>, GENACGT_BIN_DIR,
+/// GENACGT_YFULL_PREPARED=<folder with current_tree.json, markers_hg38.tsv, current_mtree.json>.
+@Suite("mtDNA without a genome on real files")
+struct MTWithoutGenomeRealFiles {
+    @Test func sameCallWithAndWithoutTheGenome() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let list = env["GENACGT_MT_FILES"], let bin = env["GENACGT_BIN_DIR"], let prepared = env["GENACGT_YFULL_PREPARED"] else { return }
+        let resources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "../../BundledResources").standardizedFileURL
+        let data = resources.appending(path: "haplogroups")
+        let samtools = URL(fileURLWithPath: bin + "/samtools"), bcftools = URL(fileURLWithPath: bin + "/bcftools")
+        let folder = URL(fileURLWithPath: prepared)
+        let rcrs = MTAlignment.sequence(fasta: try String(contentsOf: data.appending(path: "rCRS.fa"), encoding: .utf8))
+        let mtree = try YFullMTree.parse(Data(contentsOf: folder.appending(path: "current_mtree.json")))
+        let mtVersion = (try? String(contentsOf: folder.appending(path: "mtree_version.txt"), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "?"
+        let yfull = YFullData(folder: folder)
+        for line in list.split(separator: "\n") {
+            let parts = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            let file = URL(fileURLWithPath: parts[0]), genome = parts.count > 1 && !parts[1].isEmpty ? URL(fileURLWithPath: parts[1]) : nil
+            let build = GenomeBuild(rawValue: parts.count > 2 ? parts[2] : "GRCh38") ?? .grch38
+            func place(_ mt: MTHaplogroup?) -> String { mt.flatMap { mtree.classify($0.polymorphisms, rCRS: rcrs, version: mtVersion)?.branch } ?? "none" }
+            var withGenome: MTHaplogroup?
+            if let genome { withGenome = try? await HaplogroupFinder.findMT(file, reference: genome, samtools: samtools, bcftools: bcftools, environment: [:], data: data) }
+            let start = Date()
+            let alone = try? await HaplogroupFinder.findMT(file, reference: nil, samtools: samtools, bcftools: bcftools, environment: [:], data: data)
+            let seconds = Int(Date().timeIntervalSince(start))
+            var yError = ""
+            let y: HaplogroupFinder.YCalls?
+            do { y = try await HaplogroupFinder.findY(file, build: build, reference: genome, samtools: samtools, environment: [:], data: data, yfull: yfull, chip: nil) }
+            catch { y = nil; yError = " (\(error.localizedDescription) \(ToolLog.shared.snapshot().done.first.map { $0.command + " → " + ($0.message ?? "") } ?? ""))" }
+            let same = withGenome.map { $0.polymorphisms == alone?.polymorphisms } 
+            print("RESULT \(file.lastPathComponent) | mt genome: \(place(withGenome)) (\(withGenome?.variants ?? -1)) | mt rCRS: \(place(alone)) (\(alone?.variants ?? -1), \(seconds) s) | same variants: \(same.map(String.init) ?? "-") | Y YFull: \(y?.yfull?.branch ?? "none")\(yError) yleaf: \(y?.yleaf?.short ?? "none") \(y?.yfullProblem ?? "")")
+            if let same { #expect(same) }
+        }
+    }
+}
+
+/// A kit's T2T and GRCh38 files read on their own, then merged (T2T main, GRCh38 filling): GENACGT_Y_MERGE=<t2t|grch38 per
+/// line>, GENACGT_BIN_DIR, GENACGT_YFULL_PREPARED. Read only.
+@Suite("Merged Y on real files")
+struct MergedYRealFiles {
+    @Test func t2tWithGRCh38FillIn() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let list = env["GENACGT_Y_MERGE"], let bin = env["GENACGT_BIN_DIR"], let prepared = env["GENACGT_YFULL_PREPARED"] else { return }
+        let data = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "../../BundledResources/haplogroups").standardizedFileURL
+        let samtools = URL(fileURLWithPath: bin + "/samtools"), yfull = YFullData(folder: URL(fileURLWithPath: prepared))
+        let chain = try #require(ChainFile.load(data.appending(path: "grch38-chm13v2.chain.gz"), only: ["Y"]))
+        for line in list.split(separator: "\n") {
+            let files = line.split(separator: "|").map { URL(fileURLWithPath: String($0)) }
+            let t2t = try await HaplogroupFinder.findY(files[0], build: .t2t, reference: nil, samtools: samtools, environment: [:], data: data, yfull: yfull)
+            let g38 = try await HaplogroupFinder.findY(files[1], build: .grch38, reference: nil, samtools: samtools, environment: [:], data: data, yfull: yfull)
+            guard let a = t2t.pileup, let b = g38.pileup else { continue }
+            let filled = HaplogroupFinder.mergeY(main: a.calls, fill: b.calls, chain: chain).filled
+            let merged = try await HaplogroupFinder.mergedY(t2t: a, grch38: b, data: data, yfull: yfull)
+            func y(_ c: HaplogroupFinder.YCalls) -> String { "\(c.yfull?.branch ?? "none") (d \(c.yfull?.derived ?? 0), a \(c.yfull?.ancestral ?? 0))" }
+            print("MERGE \(files[0].lastPathComponent): T2T \(y(t2t)) | GRCh38 \(y(g38)) | merged \(y(merged)), \(filled) markers from GRCh38 of \(b.calls.count)")
+        }
+    }
+}
+
 /// FTDNA's Big Y VCF: its lines read as reads at the markers. A real one, read only: GENACGT_BIGY_VCF=<variants.vcf>,
 /// GENACGT_YFULL_PREPARED=<folder with current_tree.json and markers_hg38.tsv>.
 @Suite("Big Y VCF")
@@ -209,6 +321,14 @@ struct BigYVCFTests {
         #expect(calls[2781435] == PileupCall(depth: 2, counts: [0, 0, 0, 2]))
         #expect(calls[2781500] == PileupCall(depth: 8, counts: [1, 7, 0, 0]))
         #expect(BigYVCF.regionBases("chrY\t100\t150\nchrY\t200\t210\n") == 60)
+        // No AD: one allele is counted per DP read; 0/1 says neither, and is left out. Y without chr reads too.
+        let noAD = BigYVCF.pileup("Y\t100\t.\tG\tA\t10\tPASS\t.\tGT:DP\t1/1:6\nchrY\t200\t.\tG\tA\t10\tPASS\t.\tGT:DP\t0/1:6\n")
+        #expect(noAD.count == 1 && noAD[100] == PileupCall(depth: 6, counts: [6, 0, 0, 0]))
+        // regions.bed keeps only the lines inside its stretches (0-based starts).
+        let kept = BigYVCF.inside(calls, BigYVCF.passed("chrY\t2781434\t2781435\nchrY\t2781600\t2781700\n"))
+        #expect(Set(kept.keys) == [2781435])
+        // A line that failed FTDNA's standards names the test in FILTER: no reading.
+        #expect(BigYVCF.pileup("chrY\t500\t.\tA\tG\t16\tQUAL=16.571722\t.\tGT:AD:DP\t0/0:3,0:3\n").isEmpty)
     }
 
     @Test func realVCF() async throws {
@@ -257,6 +377,9 @@ struct IndexCacheTests {
     #expect(AlignmentStats(contigs: cut.contigs).hasMitochondrion)
     let bigY = AlignmentStats.parse(idxstats: "chrY\t57227415\t9000000\t0\nchrM\t16569\t0\t0\n")
     #expect(!AlignmentStats(contigs: bigY.contigs).hasMitochondrion)
+    // A Y capture with only stray reads on chrM (Strelka_7: 1,062 reads) has no mitochondrion to call.
+    let strelka = AlignmentStats.parse(idxstats: "chrY\t57227415\t13465186\t0\nchrM\t16569\t1062\t0\n")
+    #expect(!AlignmentStats(contigs: strelka.contigs).hasMitochondrion)
 }
 
 @Test func theToolLogTellsWhatRunsAndHowItEnded() {
@@ -678,6 +801,17 @@ struct IndexCacheTests {
     #expect(finding("BTK", "X", copies: 2).section(inheritance: inheritance, male: true) == .discuss)
     #expect(finding("GJB2", "13", copies: 1).section(inheritance: inheritance, male: true) == .discuss)
     #expect(finding("CFTR", "7", copies: 1).meaning(inheritance: inheritance, male: true).contains("need two changed copies"))
+    // Two one-copy findings in one recessive gene may be one on each copy: for a doctor, not Carrier Status.
+    var second = finding("CFTR", "7", copies: 1)
+    second.site.position = 2
+    let pair = HealthReport(clinvar: "x", build: "GRCh38", checked: 2, read: 2, findings: [finding("CFTR", "7", copies: 1), second], fromChip: false)
+    let document = HealthReportDocument(person: "A", lab: nil, kitID: nil, test: "Whole genome", coverage: 30, file: "f", report: pair,
+                                        quality: nil, aligner: nil, caller: "x", appVersion: "x", inheritance: inheritance, male: true)
+    #expect(pair.findings.allSatisfy { document.section(of: $0) == .discuss && document.meaning(of: $0).contains("different copies") })
+    let single = HealthReportDocument(person: "A", lab: nil, kitID: nil, test: "Whole genome", coverage: 30, file: "f",
+                                      report: HealthReport(clinvar: "x", build: "GRCh38", checked: 1, read: 1, findings: [second], fromChip: false),
+                                      quality: nil, aligner: nil, caller: "x", appVersion: "x", inheritance: inheritance, male: true)
+    #expect(single.section(of: second) == .carrier)
     // The table as GenACGT made it from Orphanet's release of 23 June 2026 (shipped until 2 December 2026) reads, and names
     // CFTR as recessive.
     let shipped = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "Fixtures/orphanet_inheritance.tsv")
@@ -888,4 +1022,35 @@ struct IndexCacheTests {
     #expect(tree.chipName(genome, covered: [263, 1189, 10398])?.haplogroup == "K1")
     // Nothing of the sample's on the chip: no name.
     #expect(tree.chipName(genome, covered: [42]) == nil)
+}
+
+/// A lab's VCF: filtered records are no reading, a record with DP and no AD is read with its depth, and a call whose
+/// shortest form starts one base on (REF CA, ALT C,CG) meets ClinVar's site there.
+@Test func labVCFRecordsAndShiftedCallsMeetTheirSites() {
+    let calls = "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS\n"
+        + "1\t100\t.\tA\tG\t50\tLowGQ\t.\tGT:AD\t0/1:5,5\n"
+        + "1\t200\t.\tC\tT\t50\tPASS\t.\tGT:DP\t0/1:12\n"
+        + "1\t300\t.\tCA\tC,CG\t50\tPASS\t.\tGT:AD\t0/2:10,0,9\n"
+    let reads = HealthReads.parse(calls)
+    #expect(reads.map(\.position) == [200, 300] && reads[0].depth == 12)
+    let sites = [ClinVarSite(chrom: "1", position: 200, ref: "C", alt: "T", gene: "G1", condition: "x", significance: "Pathogenic", stars: 2, variation: "1"),
+                 ClinVarSite(chrom: "1", position: 301, ref: "A", alt: "G", gene: "G2", condition: "x", significance: "Pathogenic", stars: 2, variation: "2")]
+    let found = ClinVar.findings(reads: reads, sites: sites)
+    #expect(found.findings.map(\.site.variation).sorted() == ["1", "2"])
+    #expect(found.findings.first { $0.site.variation == "1" }?.altReads == nil)
+}
+
+/// ClinVar's low-penetrance pathogenic records are kept (said in their significance); a risk factor is not. Its benign
+/// single-base changes with a star, and common ones, go into the list AlphaMissense's predictions leave out.
+@Test func clinVarLowPenetranceAndBenign() {
+    func line(_ sig: String, rev: String = "criteria_provided,_single_submitter", info: String = "") -> Substring {
+        Substring("1\t100\t42\tA\tG\t.\t.\tCLNSIG=\(sig);CLNREVSTAT=\(rev);GENEINFO=HFE:1\(info)")
+    }
+    #expect(ClinVar.site(line("Pathogenic,_low_penetrance"))?.significance == "Pathogenic, low penetrance")
+    #expect(ClinVar.site(line("Pathogenic,_risk_factor")) == nil)
+    #expect(ClinVarBenign.key(line("Benign")) != nil && ClinVarBenign.key(line("Benign", rev: "no_assertion_criteria_provided")) == nil)
+    #expect(ClinVarBenign.key(line("Uncertain_significance", info: ";AF_EXAC=0.05")) != nil)
+    #expect(ClinVarBenign.key(line("Uncertain_significance")) == nil)
+    let table = ClinVarBenign(keys: [ClinVarBenign.key(line("Likely_benign"))!])
+    #expect(table.contains(chrom: "chr1", position: 100, ref: "A", alt: "G") && !table.contains(chrom: "1", position: 100, ref: "A", alt: "T"))
 }

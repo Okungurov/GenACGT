@@ -51,6 +51,36 @@ public enum Thermals {
         }
     }
 
+    /// The processor's sensors, found once and kept with their client: making the client and listing every sensor each
+    /// 5 seconds was most of the bottom bar's cost (15 December 2026, a profile of the app during a build).
+    private final class ProcessorSensors: @unchecked Sendable {
+        let lock = NSLock()
+        var client: AnyObject?
+        var services: [AnyObject]?
+    }
+    private static let kept = ProcessorSensors()
+
+    /// The hottest spot of the processor now, read from the sensors `hottestProcessor` would pick, found once.
+    public static func processorTemperature() -> Double? {
+        kept.lock.withLock {
+            if kept.services == nil {
+                guard let client = IOHIDEventSystemClientCreate(kCFAllocatorDefault)?.takeRetainedValue() else { return nil }
+                _ = IOHIDEventSystemClientSetMatching(client, ["PrimaryUsagePage": 0xff00, "PrimaryUsage": 5] as CFDictionary)
+                let all = (IOHIDEventSystemClientCopyServices(client)?.takeRetainedValue() as? [AnyObject]) ?? []
+                let named = all.map { ($0, IOHIDServiceClientCopyProperty($0, "Product" as CFString)?.takeRetainedValue() as? String ?? "") }
+                let die = named.filter { $0.1.contains("tdie") }
+                let cluster = named.filter { $0.1.contains("ACC") || $0.1.contains("SOC") || $0.1.contains("CPU") }
+                kept.client = client
+                kept.services = (die.isEmpty ? cluster : die).map(\.0)
+            }
+            return kept.services?.compactMap { service -> Double? in
+                guard let event = IOHIDServiceClientCopyEvent(service, temperatureEvent, 0, 0)?.takeRetainedValue() else { return nil }
+                let value = IOHIDEventGetFloatValue(event, temperatureField)
+                return (-40...150).contains(value) ? value : nil
+            }.max()
+        }
+    }
+
     /// The hottest spot of the processor: the die sensors ("PMU tdie1"…), else the CPU cluster's ("pACC MTR …", older chips).
     public static func hottestProcessor(_ sensors: [(name: String, celsius: Double)]) -> Double? {
         let die = sensors.filter { $0.name.contains("tdie") }

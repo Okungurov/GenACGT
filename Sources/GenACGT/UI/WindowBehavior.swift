@@ -61,6 +61,8 @@ private struct FrameKeeper: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            iconOnly()
+            DispatchQueue.main.async { [weak self] in self?.iconOnly() }
             guard let window, ProcessInfo.processInfo.environment["APP_STORE"] == nil, window.frameAutosaveName != name else { return }
             // After SwiftUI has placed the window at its default size: the saved frame, when there is one, wins.
             let name = name
@@ -68,6 +70,19 @@ private struct FrameKeeper: NSViewRepresentable {
                 window.setFrameUsingName(name)
                 window.setFrameAutosaveName(name)
             }
+        }
+
+        override func layout() {
+            super.layout()
+            iconOnly()
+        }
+
+        /// The toolbar's buttons as icons alone, always (13 December 2026, the person's wish): its right-click menu
+        /// (Icon and Text, Icon Only) goes, and a label shown under Active and + before goes with it.
+        private func iconOnly() {
+            guard let toolbar = window?.toolbar else { return }
+            if toolbar.allowsDisplayModeCustomization { toolbar.allowsDisplayModeCustomization = false }
+            if toolbar.displayMode != .iconOnly { toolbar.displayMode = .iconOnly }
         }
     }
 }

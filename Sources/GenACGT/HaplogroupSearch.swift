@@ -12,6 +12,45 @@ extension AppModel {
         case kept
     }
 
+    /// A GRCh38 reading of the kit that fills a T2T call (9 December 2026, the person's rule: T2T the main, GRCh38 the
+    /// markers T2T did not read): its kept row, and the file it was read from.
+    struct YFill {
+        var pileup: YPileup
+        var ref: String
+        var file: String
+    }
+
+    /// The fill for a T2T file's Y: the kit's best GRCh38 file here whose Y reads are kept; else the one the call was filled
+    /// from before (the file gone: its row stays in the database). Nil for any other build.
+    func yFill(for source: StatsSource?, results: HaplogroupResults, in workspace: SessionWorkspace?) -> YFill? {
+        guard source == nil || source?.build == .t2t, results.genomeBuild == nil || results.genomeBuild == .t2t else { return nil }
+        if let workspace {
+            let grch38 = StatsSource.all(workspace).filter {
+                $0.build == .grch38 && FileManager.default.fileExists(atPath: $0.url.path)
+                    && ($0.artifact?.assembly ?? $0.assembly).map(AssemblyPart.isCandidates) != true
+            }.sorted { HaploRank(of: $0) < HaploRank(of: $1) }.reversed()
+            for file in grch38 {
+                if let kept = HaplogroupResults.cached(for: file.url), let ref = kept.pileupRef, let pileup = YPileup.load(ref, in: vault) {
+                    return YFill(pileup: pileup, ref: ref, file: file.url.lastPathComponent)
+                }
+            }
+        }
+        if let ref = results.yFillRef, let pileup = YPileup.load(ref, in: vault) {
+            return YFill(pileup: pileup, ref: ref, file: results.yFillFile ?? "a GRCh38 file")
+        }
+        return nil
+    }
+
+    /// The kit's GRCh38 file here whose Y is not read yet, while its T2T is the Y's file: read so it can fill the T2T call.
+    func grch38ToReadForY(_ workspace: SessionWorkspace) -> StatsSource? {
+        guard StatsSource.forHaplogroups(workspace)?.build == .t2t else { return nil }
+        return StatsSource.all(workspace).filter {
+            $0.build == .grch38 && FileManager.default.fileExists(atPath: $0.url.path)
+                && ($0.artifact?.assembly ?? $0.assembly).map(AssemblyPart.isCandidates) != true
+        }.max { HaploRank(of: $0) < HaploRank(of: $1) }
+            .flatMap { file in HaplogroupResults.cached(for: file.url)?.hasPileup == true ? nil : file }
+    }
+
     /// How the Y would be read now, or nil when it needs nothing: on the same tree and rules with its reads kept.
     func yReading(_ results: HaplogroupResults, fileReadable: Bool, force: Bool = false) -> YReading? {
         let version = yfull.data.version
@@ -26,19 +65,33 @@ extension AppModel {
     /// (`HaplogroupFinder.yTurns`): each holds YFull's tree and markers while samtools reads. Returns why YFull's tree gave nothing
     /// while yleaf worked, if it did.
     @discardableResult
-    func readY(_ source: StatsSource?, into results: inout HaplogroupResults, how: YReading, chip: ChipPanel?, purpose: String) async throws -> String? {
+    func readY(_ source: StatsSource?, into results: inout HaplogroupResults, how: YReading, chip: ChipPanel?, purpose: String,
+               fill: YFill? = nil) async throws -> String? {
         guard let samtools = tools.samtools,
               let data = tools.haplogroupData else {
             throw HaplogroupFinder.Failure.tool("samtools and bcftools are not bundled.")
         }
         let yfullData = yfull.data, environment = tools.environment
-        let calls: HaplogroupFinder.YCalls
+        var calls: HaplogroupFinder.YCalls
+        var readBuild = source?.build
         switch how {
         case .kept:
             guard let kept = results.keptPileup() else { return nil }
+            let picture = results.keptPicture()
+            // The picture knows only where the file differed from the reference: the reference's chrY gives the rest.
+            var fasta = source?.reference
+            if fasta == nil, picture != nil, let build = GenomeBuild(rawValue: kept.build), let folder = sharedFolder(.reference) {
+                fasta = await Task.detached { () -> URL? in
+                    let found: [ReferenceStatus] = ReferenceGuardian.fastaFiles(in: folder).map { ReferenceGuardian.inspect(fasta: $0) }
+                    return ReferenceGuardian.reference(for: build, among: found)?.fasta
+                }.value
+            }
+            var bases: YReferenceBases?
+            if picture != nil, let fasta { bases = YReferenceBases.load(fasta: fasta, samtools: samtools, environment: environment) }
+            let lookup: (@Sendable (Int) -> Character?)? = bases.map { b in { @Sendable position in b.base(at: position) } }
             calls = try await HaplogroupFinder.yTurns.run {
                 try await ToolLog.$purpose.withValue(purpose + " from the kept reads") {
-                    try await HaplogroupFinder.replayY(kept, data: data, yfull: yfullData, chip: chip)
+                    try await HaplogroupFinder.replayY(kept, picture: picture, reference: lookup, data: data, yfull: yfullData, chip: chip)
                 }
             }
         case .file:
@@ -51,7 +104,14 @@ extension AppModel {
                 }
                 break
             }
-            guard let build = source.build else { throw HaplogroupFinder.Failure.tool("GenACGT can’t tell which build \(source.url.lastPathComponent) is aligned to.") }
+            // The page may ask before the file's header is read (a kit just opened, its files just put in a folder): the
+            // header is read here then (9 December 2026: a lab T2T BAM's Y failed with "can't tell" until the next launch).
+            let headerBuild = { () -> GenomeBuild? in
+                let header = ForensicsReader.output(samtools, ["view", "-H", "--no-PG", source.url.path], environment: environment, limit: 32 << 20)
+                return header.status == 0 ? SAMHeaderParser.forensics(header: header.text).identity.build : nil
+            }
+            guard let build = source.build ?? headerBuild() else { throw HaplogroupFinder.Failure.tool("GenACGT can’t tell which build \(source.url.lastPathComponent) is aligned to.") }
+            readBuild = build
             calls = try await HaplogroupFinder.yTurns.run {
                 try await ToolLog.$purpose.withValue(purpose) {
                     try await HaplogroupFinder.findY(source.url, build: build, reference: source.reference, samtools: samtools,
@@ -59,9 +119,31 @@ extension AppModel {
                 }
             }
         }
+        // A T2T call with a GRCh38 reading of the kit: the markers T2T did not read are taken from GRCh38's, and the call is
+        // made again on the two together. The file's own reading is what is kept as its reads.
+        if let fill, let own = calls.pileup ?? results.keptPileup(), own.build == GenomeBuild.t2t.rawValue {
+            let ownReads = calls.pileup
+            var merged = try await HaplogroupFinder.yTurns.run {
+                try await ToolLog.$purpose.withValue(purpose + " with \(fill.file)'s reads where T2T read none") {
+                    try await HaplogroupFinder.mergedY(t2t: own, grch38: fill.pileup, data: data, yfull: yfullData, chip: chip)
+                }
+            }
+            merged.pileup = ownReads
+            calls = merged
+            results.yFillRef = fill.ref
+            results.yFillFile = fill.file
+            // GRCh38's reading on its own, for the help when the builds part.
+            results.yFillCall = try? await HaplogroupFinder.yTurns.run {
+                try await HaplogroupFinder.replayY(fill.pileup, data: data, yfull: yfullData).yfull
+            }
+        } else if how == .file {
+            results.yFillRef = nil
+            results.yFillFile = nil
+            results.yFillCall = nil
+        }
         if calls.yleaf == nil, calls.yfull == nil { throw HaplogroupFinder.Failure.tool("Too few Y markers could be read: the file may be female, or the coverage on Y too low.") }
         results.take(calls)
-        results.build = results.build ?? source?.build?.rawValue
+        results.build = results.build ?? readBuild?.rawValue
         results.chip = chip?.name
         return calls.yfullProblem
     }
@@ -117,7 +199,7 @@ extension AppModel {
             // Into the session's card (the closed session shows it too), and on to the first analysis's next step.
             analysisStepDone()
         } else {
-            keepHaplogroups(found, file: file, in: session)
+            keepHaplogroups(found, file: file, in: session, kinds: [kind])
         }
     }
 }

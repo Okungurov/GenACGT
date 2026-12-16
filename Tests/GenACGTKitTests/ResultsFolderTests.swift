@@ -40,6 +40,8 @@ import Testing
             let made = [kit.appending(path: "GenACGT/FASTQ"), kit.appending(path: "GenACGT-BAM"), kit.appending(path: "GenACGT-FASTQ")]
             for folder in made { try fm.createDirectory(at: folder, withIntermediateDirectories: true); try Data("x".utf8).write(to: folder.appending(path: "made.bam")) }
             try Data("x".utf8).write(to: kit.appending(path: "S1_R1.fastq.gz"))
+            // A build's file while it is written lies in the results root, Source itself for a kit with its results beside it.
+            try Data("x".utf8).write(to: kit.appending(path: "Dante_GFX0000001_GRCh38_partial.bam"))
             #expect(InputScanner.scan(kit).flatMap(\.files).map(\.lastPathComponent) == ["S1_R1.fastq.gz"], "\(kit.lastPathComponent)")
         }
     }
@@ -126,6 +128,9 @@ struct RunFailureTests {
         #expect(RunFailure.explain(raw)?.what.hasPrefix("The file has no index") == true)
         #expect(RunFailure.explain("No space left on device")?.what == "The disk is full.")
         #expect(RunFailure.explain("something nobody knew") == nil)
+        let gone = "[mpileup] failed to open /Kits/x.cram: No such file or directory"
+        #expect(RunFailure.explain(gone)?.what.hasPrefix("A file this run reads is not on this Mac") == true)
+        #expect(RunFailure.explain("Failed to read from standard input: unknown file type") == nil)
     }
 
     @Test func aReportCarriesNoNames() {
@@ -228,7 +233,7 @@ struct LabFolderTests {
         // A note and a small file alone are no delivery.
         try Data("note".utf8).write(to: root.appending(path: "notes.txt"))
         #expect(LabFolder.moves(in: root, name: "@PersonL").isEmpty)
-        // A big file: it and the loose small ones go; hidden files and folders stay.
+        // A big read: it goes, with the files named after it; other loose files (the note), hidden files and folders stay.
         let big = root.appending(path: "lab.cram")
         FileManager.default.createFile(atPath: big.path, contents: nil)
         let handle = try FileHandle(forWritingTo: big)
@@ -239,12 +244,31 @@ struct LabFolderTests {
         #expect(LabFolder.moves(in: root, name: "@PersonL").isEmpty)
         let later = Date.now.addingTimeInterval(300)
         let moves = LabFolder.moves(in: root, name: "@PersonL", now: later)
-        #expect(Set(moves.map { $0.from.lastPathComponent }) == ["lab.cram", "notes.txt"])
+        #expect(Set(moves.map { $0.from.lastPathComponent }) == ["lab.cram"])
         #expect(moves.allSatisfy { $0.to.deletingLastPathComponent().lastPathComponent == "PersonL" })
         #expect(LabFolder.moves(in: root, name: "@", now: later).isEmpty)
         // A file still being downloaded beside them (Chrome's): moving it would break the download, so nothing moves.
         try Data("half".utf8).write(to: root.appending(path: "lab.crai.crdownload"))
         #expect(LabFolder.moves(in: root, name: "@PersonL", now: later).isEmpty)
+    }
+}
+
+@Suite("Lab files already in the kit's folder")
+struct LabFolderNestingTests {
+    @Test func aSourceNamedLikeTheKitIsNotTuckedDeeper() throws {
+        let outer = FileManager.default.temporaryDirectory.appending(path: "labnest-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+        let root = outer.appending(path: "X000001-2", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: outer) }
+        let big = root.appending(path: "lab.cram")
+        FileManager.default.createFile(atPath: big.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: big)
+        try handle.truncate(atOffset: 60_000_000)
+        try handle.close()
+        let later = Date.now.addingTimeInterval(300)
+        #expect(LabFolder.moves(in: root, name: "X000001-2", now: later).isEmpty)
+        // The folder above, where the file is not yet in the kit's folder, still tucks (a different name).
+        #expect(LabFolder.moves(in: outer, name: "X000001-2", now: later).isEmpty)   // nothing loose there
     }
 }
 

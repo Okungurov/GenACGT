@@ -105,6 +105,10 @@ public struct MemorySnapshot: Sendable, Equatable {
         guard let freePercent else { return unused }
         return max(unused, physical / 100 * UInt64(freePercent))
     }
+    /// Installed less app, wired, and compressed memory: what is not taken now. Lower than `available`, which also counts
+    /// what macOS could compress (15 December 2026: on the M1 the kernel's level read 75-84% while 60 MB were free and
+    /// the Mac swapped 3.8 GB under a build's sorts).
+    public var unused: UInt64 { physical - used }
     public var availableFraction: Double { physical == 0 ? 0 : Double(available) / Double(physical) }
 
     /// The higher of the system's own level and a level from free memory.

@@ -10,9 +10,40 @@ public enum KitQuality {
     /// own marks: YFull states none.
     public static let plentyY = 6.0, thinY = 3.0
 
-    /// A Y-only file's health in one line (a Big Y, a Y and MT cut).
-    public static func yOnlySummary(_ y: Double) -> String {
-        String(format: y >= plentyY ? "Good for YFull · Y at %.1fx" : "Thin Y · %.1fx: the deepest branches may be missed", y)
+    /// Share of the Y's sequence read at least once that YFull's reports show for a full Y (Big Y-700 on T2T reads 43–46%,
+    /// 76% of GRCh38's), and under which only part of the branch's SNPs are read (a good Strelka capture on T2T: 26%, 1,173
+    /// positive SNPs against about 3,000; a failed one 3%, 247). GenACGT's own marks from a forum table of YFull reports
+    /// (`docs/BIGY.md`): YFull states none. Depth alone says too little for a capture: 13.7x mean, 2x median.
+    public static let fullYRead = 0.40, partYRead = 0.15
+
+    /// Bases of the Y's sequence, its gaps (N) left out: GRCh38's analysis set (PARs masked, as YFull's 23.6 Mb region),
+    /// T2T's whole Y. Nil for a build not measured (GRCh37): then the Y's length.
+    static func ySequence(_ build: GenomeBuild?) -> Double? {
+        switch build {
+        case .grch38?: 23_636_355
+        case .t2t?: 62_460_029
+        default: nil
+        }
+    }
+
+    /// Share of the Y's sequence read at least once (Full Statistics only).
+    public static func yRead(_ stats: AlignmentStats, build: GenomeBuild? = nil) -> Double? {
+        guard stats.isFull, let y = stats.primary.first(where: { BuildDetector.canonical($0.name) == "Y" }),
+              let covered = y.coveredBases, y.length > 0 else { return nil }
+        return min(1, Double(covered) / (ySequence(build ?? stats.build) ?? Double(y.length)))
+    }
+
+    /// A Y-only file's health in one line (a Big Y, a Y capture, a Y and MT cut): its depth, and the share of the Y read
+    /// when Full Statistics measured it.
+    public static func yOnlySummary(_ y: Double, read: Double? = nil) -> String {
+        let share = read.map { String(format: ", %.0f%% of it read", $0 * 100) } ?? ""
+        if let read, read < partYRead {
+            return String(format: "Little of the Y read · %.1fx", y) + share + ": the branch may stay shallow"
+        }
+        if let read, read < fullYRead {
+            return String(format: "Part of the Y read · %.1fx", y) + share + ": fewer SNPs than a full Y"
+        }
+        return String(format: y >= plentyY ? "Good for YFull · Y at %.1fx" : "Thin Y · %.1fx: the deepest branches may be missed", y) + share
     }
 
     public enum Verdict: Int, Sendable, Comparable, Codable {
@@ -57,8 +88,6 @@ public enum KitQuality {
             }
             return ([word] + (counts.isEmpty ? [] : [counts.joined(separator: ", ")]) + (isFull ? [] : ["sample only"])).joined(separator: " · ")
         }
-        /// Nothing to look at: checks came out good and none fair or poor. The page then shows the section closed.
-        public var isCalm: Bool { !isUnusable && count(.good) > 0 && count(.fair) == 0 && count(.poor) == 0 }
         public func count(_ verdict: Verdict) -> Int { checks.filter { $0.verdict == verdict && !($0.optional && $0.verdict == .unknown) }.count }
     }
 
@@ -163,6 +192,12 @@ public enum KitQuality {
                 y >= plentyY ? "Plenty for a Y search and YFull: one copy of Y, so its SNPs are called at far lower depth than the autosomes'. (6x is GenACGT's own mark; YFull states none.)"
                 : y >= thinY ? "Thin but usable: most Y SNPs are called; the deepest branches may be missed."
                 : "Too thin for YFull's deeper branches.")
+            // A capture reads its targets deep and the rest thin, so its depth is no promise: the share of the Y read is.
+            if let read = yRead(stats, build: build), read < fullYRead {
+                add("yRead", "Y read", read.formatted(percent), read >= partYRead ? .fair : .poor,
+                    read >= partYRead ? "Part of the Y was read: the branch is placed, with fewer of its SNPs than a full Y gives (a Big Y-700 reads 43–46% of T2T's Y)."
+                    : "Little of the Y was read: the Y call may stay shallow, whatever the depth on the parts that were read.")
+            }
         }
         if let mt = stats.primary.first(where: { BuildDetector.canonical($0.name) == "MT" }), let mtDepth = stats.depth(mt) {
             add("mt", "Mitochondrion", String(format: "%.0fx", mtDepth), mtDepth >= 50 ? .good : mtDepth >= 20 ? .fair : .poor,
@@ -184,7 +219,10 @@ public enum KitQuality {
         // One person's DNA, or a mix (a lab mixed samples or a sample was contaminated).
         if let mixture = stats.mixture {
             let share = mixture.oddShare.formatted(percent)
-            if mixture.isMixed {
+            if mixture.duplicatesUnmarked == true {
+                add("mixture", "One person", "not judged · duplicates not marked", .unknown,
+                    "No read in this file is marked a duplicate, so copies of one fragment count as several reads and a copied error looks like another person’s allele. Judged on a build of GenACGT’s, which marks duplicates.")
+            } else if mixture.isMixed {
                 add("mixture", "One person", "mixed · \(share) odd sites", .poor,
                     "The reads come from more than one person: alleles read at every share, not about 50% and 100%. The lab mixed samples or the sample was contaminated. Don’t upload its microarray file; ask the lab for a new test.")
             } else if mixture.isDoubtful {
@@ -237,7 +275,8 @@ public enum KitQuality {
         uses.append(Use(title: "Genealogy", verdict: depth >= 10 ? .good : depth >= 4 ? .fair : .poor,
                         note: depth >= 10 ? "GEDmatch, MyHeritage, FTDNA: a full 23andMe v5 file." : "Microarray files will have gaps; imputation helps."))
         if stats.sex?.sex == .male {
-            uses.append(Use(title: "YFull", verdict: verdict("y"), note: verdict("y") == .good ? "Deep Y for new branches." : "The Y call may stay shallow."))
+            let y = checks.contains { $0.id == "yRead" } ? max(verdict("y"), verdict("yRead")) : verdict("y")
+            uses.append(Use(title: "YFull", verdict: y, note: y == .good ? "Deep Y for new branches." : "The Y call may stay shallow."))
         }
         uses.append(Use(title: "mtDNA", verdict: verdict("mt") == .unknown ? .fair : verdict("mt"), note: "Haplogroup from the mitochondrion."))
         let medical: Verdict = depth >= 25 && dup <= 0.15 && verdict("breadth") != .poor && verdict("mapped") != .poor ? .good : depth >= 20 ? .fair : .poor

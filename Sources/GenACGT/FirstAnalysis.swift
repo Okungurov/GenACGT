@@ -13,10 +13,13 @@ import SwiftUI
 struct FirstAnalysisPlan {
     /// The lab's file the statistics read in full.
     var source: StatsSource
-    /// The file the haplogroups are read from (a T2T build first).
+    /// The file the Y is read from (a T2T build first).
     var haplo: StatsSource?
-    /// Indexed, or small enough to be indexed on the fly.
+    /// The file the mtDNA is read from (the Y's, GRCh38 when that holds no mitochondrion: `StatsSource.forMT`).
+    var mt: StatsSource?
+    /// Indexed, or small enough to be indexed on the fly (the Y's file, the mtDNA's).
     var canSearch: Bool
+    var canSearchMT: Bool
     /// Nil until the counts tell: false for a woman, for a genome the lab cut Y out of, and when the counts sit between a
     /// man's and a woman's.
     var searchesY: Bool?
@@ -31,21 +34,27 @@ extension AppModel {
         guard !workspace.isChipSession, let source = statsStore.current(workspace),
               let session = sessions.first(where: { $0.id == workspace.sessionID }) else { return nil }
         let haplo = StatsSource.forHaplogroups(workspace)
+        let mt = StatsSource.forMT(workspace) ?? haplo
         let sex = kitCard(for: session)[.sex]
+        // The counts themselves too: the card follows them a moment later, and a Y search must not start in between.
         let female = sex == ChromosomalSex.female.title
+            || (sex == nil && statsStore.stats[source.id].map { $0.coversGenome && $0.sex?.sex == .female } == true)
         // Sex is known once the counts are read (or typed, or kept in the card from an earlier open).
         let sexKnown = sex != nil || statsStore.stats[source.id] != nil
         var searchesMT: Bool?
         let yCutOut = statsStore.stats[source.id]?.cutOut.contains("Y") == true
         // Counts between a man's and a woman's, and no sex typed: a Y read from mismapped reads would be placed as a man's.
         let sexUnclear = sex == nil && statsStore.stats[source.id]?.sexIsUnclear == true
-        if let haplo {
-            if let counts = statsStore.stats[haplo.id] { searchesMT = counts.hasMitochondrion }
-            else if haplo.id != source.id { searchesMT = true }   // a build of GenACGT's own: made from a whole genome
+        if let mt {
+            if let counts = statsStore.stats[mt.id] { searchesMT = counts.hasMitochondrion }
+            else if mt.id != source.id { searchesMT = true }   // a build of GenACGT's own: made from a whole genome
+        }
+        func searchable(_ file: StatsSource?) -> Bool {
+            file.map { HaplogroupFinder.hasIndex($0.url) || InputScanner.size($0.url) < 2_000_000_000 } ?? false
         }
         return FirstAnalysisPlan(
-            source: source, haplo: haplo,
-            canSearch: haplo.map { HaplogroupFinder.hasIndex($0.url) || InputScanner.size($0.url) < 2_000_000_000 } ?? false,
+            source: source, haplo: haplo, mt: mt,
+            canSearch: searchable(haplo), canSearchMT: searchable(mt),
             searchesY: female || yCutOut || sexUnclear ? false : sexKnown ? true : nil,
             searchesMT: searchesMT, sexUnclear: sexUnclear)
     }
@@ -53,7 +62,7 @@ extension AppModel {
     /// The first time a session opens, and after each step: starts what is still to do. Its decisions are not the kit's
     /// history: what they leave shows where it stands (Female, Cut out, Needs BAM, a Problem when the sex is unclear).
     func startFirstAnalysis(_ id: UUID) {
-        guard let workspace, workspace.sessionID == id else { return }
+        guard let workspace, workspace.sessionID == id, workspace.looseKits.isEmpty else { return }
         settleLaneFiles(workspace)
         // The genomes its lab files are read with come by themselves (the Trash, else the mirror).
         if let session = sessions.first(where: { $0.id == id }) {
@@ -72,30 +81,36 @@ extension AppModel {
         }
         // FASTQ only: nothing to count or search until it is aligned (the header says Needs BAM).
         guard let plan = firstAnalysisPlan(workspace) else { return }
+        // The other files' kept counts (no tool runs): the kit card reads a genome of GenACGT's own (a CRAM that replaced
+        // the lab's BAM) when the lab's file left here is only a Y and MT cut.
+        statsStore.loadKept(StatsSource.all(workspace))
         // A CRAM needs its reference to decode (samtools would fetch it from the network): wait until it is found,
         // which the page does again (StatsLoader, keyed on the reference).
         if plan.source.waitsForReference { return }
         statsStore.load(plan.source, model: self)
         guard let haplo = plan.haplo else { return }
         haploStore.load(haplo)
+        let mt = plan.mt ?? haplo
+        if mt.id != haplo.id { haploStore.load(mt) }
         // A kept mtDNA call goes onto YFull's MTree from its variants; the tree comes (or updates) first.
-        if haploStore.placeOnMTree(haplo, model: self), let session = sessions.first(where: { $0.id == id }) { storeKitCard(for: session) }
-        else if haploStore.results[haplo.id]?.mt != nil, haploStore.results[haplo.id]?.mtYFull == nil, !firstAnalysisNoted.contains("mtree") {
+        if haploStore.placeOnMTree(mt, model: self), let session = sessions.first(where: { $0.id == id }) { storeKitCard(for: session) }
+        else if haploStore.results[mt.id]?.mt != nil, haploStore.results[mt.id]?.mtYFull == nil, !firstAnalysisNoted.contains("mtree") {
             firstAnalysisNoted.insert("mtree")
             yfull.refreshMTreeIfNewer { [weak self] in self?.analysisStepDone() }
         }
-        haploStore.nameOnChip(haplo, model: self)
+        haploStore.nameOnChip(mt, model: self)
         let found = haploStore.results[haplo.id]
+        let foundMT = haploStore.results[mt.id]
         // No index yet: a lab file gets one as a run when its session opens (`indexLabFiles`).
-        guard plan.canSearch else { return }
         // No Y for a woman's kit (Female in the title bar), a file the lab cut Y out of (Cut out), or counts between a man's
         // and a woman's (a Problem, with Find Y Anyway): `firstAnalysisPlan` says which.
-        if plan.searchesY == true, found?.y == nil, found?.yfull == nil, !haploStore.isRunning(.y, haplo), haploStore.error(.y, haplo) == nil {
+        if plan.canSearch, plan.searchesY == true, found?.y == nil, found?.yfull == nil, !haploStore.isRunning(.y, haplo), haploStore.error(.y, haplo) == nil {
             findHaplogroup(.y)
         }
-        // Not found yet, or called before every read was counted (mtVersion): seconds, the Y stays. None in a file without
+        // Not found yet (a call made by older rules waits for a new MTree or Find Again). None in a file without
         // mitochondrial reads (a Y-only test, or cut out by the lab).
-        if plan.searchesMT == true, found?.mt == nil || found?.mtIsStale == true, !haploStore.isRunning(.mt, haplo), haploStore.error(.mt, haplo) == nil {
+        if plan.canSearchMT, plan.searchesMT == true, foundMT?.mt == nil, !haploStore.isRunning(.mt, mt),
+           haploStore.error(.mt, mt) == nil {
             findHaplogroup(.mt)
         }
     }
@@ -118,7 +133,8 @@ extension AppModel {
         let statsRunning = statsStore.measuring[source.id] != nil
         // Only while one of its steps runs: a step that can't start (a CRAM still without its reference, a failed read)
         // leaves Active quiet, not red and waiting.
-        guard statsRunning || plan.haplo.map({ haploStore.isRunning(.y, $0) || haploStore.isRunning(.mt, $0) }) == true else { return nil }
+        guard statsRunning || plan.haplo.map({ haploStore.isRunning(.y, $0) }) == true
+                || plan.mt.map({ haploStore.isRunning(.mt, $0) }) == true else { return nil }
 
         var steps: [(name: String, share: Double?)] = []   // share: 1 done, a fraction running, nil waiting
         var statsText = ""
@@ -130,17 +146,20 @@ extension AppModel {
         }
         steps.append(("Statistics", statsStore.stats[source.id]?.isFull == true ? 1 : statsRunning ? (statsFraction ?? 0) : nil))
 
+        func step(_ name: String, _ kind: HaploStore.Kind, _ file: StatsSource, done: Bool, wanted: Bool?) {
+            guard wanted != false else { return }
+            if done { steps.append((name, 1)) }
+            else if haploStore.isRunning(kind, file) { steps.append((name, 0.5)) }
+            else if haploStore.error(kind, file) != nil { return }
+            else { steps.append((name, nil)) }
+        }
         if let haplo = plan.haplo, plan.canSearch {
             let found = haploStore.results[haplo.id]
-            func step(_ name: String, _ kind: HaploStore.Kind, done: Bool, wanted: Bool?) {
-                guard wanted != false else { return }
-                if done { steps.append((name, 1)) }
-                else if haploStore.isRunning(kind, haplo) { steps.append((name, 0.5)) }
-                else if haploStore.error(kind, haplo) != nil { return }
-                else { steps.append((name, nil)) }
-            }
-            step("Y haplogroup", .y, done: found?.y != nil || found?.yfull != nil, wanted: plan.searchesY)
-            step("mtDNA", .mt, done: found?.mt != nil && found?.mtIsStale != true, wanted: plan.searchesMT)
+            step("Y haplogroup", .y, haplo, done: found?.y != nil || found?.yfull != nil, wanted: plan.searchesY)
+        }
+        if let mt = plan.mt, plan.canSearchMT {
+            let found = haploStore.results[mt.id]
+            step("mtDNA", .mt, mt, done: found?.mt != nil, wanted: plan.searchesMT)
         }
         let pending = steps.filter { $0.share != 1 }
         guard !pending.isEmpty else { return nil }

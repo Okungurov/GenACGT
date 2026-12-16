@@ -99,7 +99,7 @@ public enum PharmCAT {
         let allelesFile = work.appending(path: "alleles.tsv"), ploidy = work.appending(path: "ploidy.txt"), samples = work.appending(path: "samples.txt")
         try alleles(fromPositions: positionsText).write(to: allelesFile, atomically: true, encoding: .utf8)
         // X and the mitochondrion haploid in a man: bcftools needs the sample's name as the file's @RG SM gives it.
-        let sexed = try MicroarrayExport.writeGRCh38Ploidy(ploidy, samples: samples, sample: sample, male: male)
+        let sexed = try MicroarrayExport.writePloidy(ploidy, samples: samples, sample: sample, male: male, reference: reference)
         let calls = work.appending(path: "calls.vcf"), prepared = work.appending(path: "sample.vcf")
         let base = "pharmcat"
         var steps: [PipelineStep] = []
@@ -250,9 +250,15 @@ public struct MedicinesReport: Sendable, Equatable, Codable {
         var calls: [Gene] = []
         for (name, value) in genes {
             guard let gene = value as? [String: Any] else { continue }
-            let diplotype = (gene["sourceDiplotypes"] as? [[String: Any]])?.first
-            let label = diplotype?["label"] as? String ?? "Unknown"
-            let phenotypes = (diplotype?["phenotypes"] as? [String] ?? []).filter { $0 != "No Result" }
+            // Unphased reads can fit several diplotypes (two variants on one copy or one on each): every one PharmCAT gives
+            // is kept, "*1/*4 or *4/*10", with each one's phenotypes, not the first alone.
+            let diplotypes = gene["sourceDiplotypes"] as? [[String: Any]] ?? []
+            let labels = diplotypes.compactMap { $0["label"] as? String }
+            let label = labels.isEmpty ? "Unknown" : labels.joined(separator: " or ")
+            var phenotypes: [String] = []
+            for phenotype in diplotypes.flatMap({ $0["phenotypes"] as? [String] ?? [] }) where phenotype != "No Result" && !phenotypes.contains(phenotype) {
+                phenotypes.append(phenotype)
+            }
             let called = (gene["callSource"] as? String ?? "NONE") != "NONE" && !label.contains("Unknown")
             calls.append(Gene(gene: name, diplotype: label, phenotypes: phenotypes, called: called,
                               uncalledPositions: (gene["uncalledHaplotypes"] as? [Any])?.count ?? 0))

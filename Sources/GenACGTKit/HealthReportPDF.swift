@@ -36,7 +36,7 @@ public enum HealthReportPDF {
             context.textMatrix = .identity
             for placed in page { draw(placed, in: context) }
             line("\(footer) · page \(index + 1) of \(pages.count)", style: .small, at: CGPoint(x: margin, y: margin), in: context)
-            line(HealthReportDocument.notADiagnosis, style: .smallBold, at: CGPoint(x: margin, y: margin - 12), in: context)
+            line(HealthReportDocument.notADiagnosis, style: .smallBold, at: CGPoint(x: margin, y: margin - 14), in: context)
             if index > 0 { line("Genome Health Report · \(document.person)", style: .small, at: CGPoint(x: margin, y: paper.height - margin + 6), in: context) }
             context.endPDFPage()
         }
@@ -49,15 +49,15 @@ public enum HealthReportPDF {
     enum Style {
         case title, heading, subtitle, lead, body, secondary, mono, small, smallBold, link
 
+        /// Three sizes in the whole report: the title, the section headings (and the wordmark), and the text. Weight and
+        /// grey set the rest apart, never another size.
+        static let titleSize: CGFloat = 28, headingSize: CGFloat = 14, textSize: CGFloat = 10
+
         var size: CGFloat {
             switch self {
-            case .title: 28
-            case .heading: 15
-            case .lead: 11.5
-            case .body, .link: 10
-            case .secondary, .subtitle: 9.5
-            case .mono: 9
-            case .small, .smallBold: 7.5
+            case .title: Style.titleSize
+            case .heading: Style.headingSize
+            default: Style.textSize
             }
         }
 
@@ -82,15 +82,18 @@ public enum HealthReportPDF {
 
     static let linkKey = NSAttributedString.Key("GenACGTLink")
 
-    static func paragraph(spacing: CGFloat = 3) -> CTParagraphStyle {
-        var lineSpacing: CGFloat = 1.5, after = spacing
+    static func paragraph(spacing: CGFloat = 3, alignment: CTTextAlignment = .natural) -> CTParagraphStyle {
+        var lineSpacing: CGFloat = 1.5, after = spacing, align = alignment
         return withUnsafeBytes(of: &lineSpacing) { lineBytes in
             withUnsafeBytes(of: &after) { afterBytes in
-                let settings = [
-                    CTParagraphStyleSetting(spec: .lineSpacingAdjustment, valueSize: MemoryLayout<CGFloat>.size, value: lineBytes.baseAddress!),
-                    CTParagraphStyleSetting(spec: .paragraphSpacing, valueSize: MemoryLayout<CGFloat>.size, value: afterBytes.baseAddress!),
-                ]
-                return CTParagraphStyleCreate(settings, settings.count)
+                withUnsafeBytes(of: &align) { alignBytes in
+                    let settings = [
+                        CTParagraphStyleSetting(spec: .lineSpacingAdjustment, valueSize: MemoryLayout<CGFloat>.size, value: lineBytes.baseAddress!),
+                        CTParagraphStyleSetting(spec: .paragraphSpacing, valueSize: MemoryLayout<CGFloat>.size, value: afterBytes.baseAddress!),
+                        CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: alignBytes.baseAddress!),
+                    ]
+                    return CTParagraphStyleCreate(settings, settings.count)
+                }
             }
         }
     }
@@ -107,7 +110,7 @@ public enum HealthReportPDF {
     }
 
     /// GenACGT's name as it writes it (`Wordmark`): Jost Light, each G, A, C, T in its base's colour, "en" in the text's.
-    static func wordmark(size: CGFloat) -> NSAttributedString {
+    static func wordmark(size: CGFloat, alignment: CTTextAlignment = .natural) -> NSAttributedString {
         joined(Wordmark.parts.map { part in
             let colour = part.base.map { base in
                 let c = Wordmark.printColours[base]
@@ -116,9 +119,22 @@ public enum HealthReportPDF {
             return NSAttributedString(string: part.text, attributes: [
                 NSAttributedString.Key(kCTFontAttributeName as String): BrandFont.light(size: size),
                 NSAttributedString.Key(kCTForegroundColorAttributeName as String): colour,
-                NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraph(spacing: 0),
+                NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraph(spacing: 0, alignment: alignment),
             ])
         })
+    }
+
+    /// Every A, C, G, T of a title (either case) in its base's colour, as the wordmark writes them.
+    static func basesInColour(_ string: NSAttributedString) -> NSAttributedString {
+        let result = NSMutableAttributedString(attributedString: string)
+        let bases: [Character: Int] = ["A": 0, "C": 1, "G": 2, "T": 3]
+        for (offset, character) in (string.string as NSString as String).utf16.enumerated() {
+            guard let scalar = Unicode.Scalar(character), let base = bases[Character(scalar).uppercased().first!] else { continue }
+            let c = Wordmark.printColours[base]
+            result.addAttribute(NSAttributedString.Key(kCTForegroundColorAttributeName as String),
+                                value: CGColor(srgbRed: c.red, green: c.green, blue: c.blue, alpha: 1), range: NSRange(location: offset, length: 1))
+        }
+        return result
     }
 
     static func joined(_ parts: [NSAttributedString]) -> NSAttributedString {
@@ -148,7 +164,11 @@ public enum HealthReportPDF {
     static func blocks(_ document: HealthReportDocument) -> [Block] {
         var blocks: [Block] = []
         let report = document.report
-        blocks.append(Block(text: joined([wordmark(size: 15), text("\n", .small, spacing: 0), text("Genome Health Report", .title, spacing: 4)])))
+        // The wordmark centred on the title page, the title under it.
+        let centred = NSMutableAttributedString(attributedString: joined([wordmark(size: Style.headingSize, alignment: .center), text("\n", .small, spacing: 0)]))
+        centred.addAttribute(NSAttributedString.Key(kCTParagraphStyleAttributeName as String), value: paragraph(spacing: 0, alignment: .center),
+                             range: NSRange(location: 0, length: centred.length))
+        blocks.append(Block(text: joined([centred, basesInColour(text("Genome Health Report", .title, spacing: 4))])))
         var identity = [joined([text("For: ", .lead), text(document.person + "\n", .body)])]
         let kit = [document.lab, document.kitID].compactMap { $0 }.joined(separator: " · ")
         if !kit.isEmpty { identity.append(joined([text("Kit: ", .lead), text(kit + "\n", .body)])) }

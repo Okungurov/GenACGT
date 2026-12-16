@@ -51,8 +51,12 @@ final class RunController {
     /// page, its header and Source Quality with it, took every cycle of the main thread on the M1 while ClinVar's pieces
     /// were read, 27 November 2026).
     private(set) var runningSession: UUID?
+    /// The kind of the run going (a health reading is cancelled when its consent is withdrawn).
+    private(set) var runningKind: RunKind?
     /// The last run that ended, until the next starts.
     private(set) var lastOutcome: (RunRecord.Status, String)?
+    /// The kit that run was for: only its page shows the outcome (another kit's failure sat on PersonB's page, 13 December 2026).
+    private(set) var lastOutcomeSession: UUID?
     /// The failed run's title and the tool's own words, for Copy Error Report (`RunFailure`).
     private(set) var lastFailure: (title: String, raw: String)?
     /// The failed run's record as it ended (its log is in the database by now), for Make Error Report (`ErrorReportActions`).
@@ -181,18 +185,26 @@ final class RunController {
             let own = SpeedBook.learnedRates(SpeedBook.read(Self.localSpeedBook), titles: plan.steps.map(\.title), target: target, source: source)
             // The step book by the source's kind too (`StepSpeedBook.buildTitle`): a step never timed from this kind of
             // source says "estimating…" until the run's own pace tells, not another kind's time.
-            let steps = Self.stepRates(titles: plan.steps.map { StepSpeedBook.buildTitle($0.title, source: source) },
-                                       chip: model.hardware.profile.chip, cores: model.hardware.profile.totalCores)
-            started.learned = zip(own, steps).map { $0 ?? $1 }
+            let chip = model.hardware.profile.chip, cores = model.hardware.profile.totalCores
+            let internalSteps = Self.stepRates(titles: plan.steps.map { StepSpeedBook.buildTitle($0.title, source: source) }, chip: chip, cores: cores)
+            // Work on an external disk: that disk's own measure of a step first (`StepSpeedBook.externalSuffix`).
+            let steps = plan.worksOnExternalDisk
+                ? zip(Self.stepRates(titles: plan.steps.map { StepSpeedBook.buildTitle($0.title, source: source, externalWork: true) },
+                                     chip: chip, cores: cores), internalSteps).map { $0 ?? $1 }
+                : internalSteps
+            // The build's own times know nothing of the disk: on an external one the step book's measure goes first.
+            started.learned = plan.worksOnExternalDisk ? zip(own, steps).map { $1 ?? $0 } : zip(own, steps).map { $0 ?? $1 }
         } else {
             // Not a build (an export, a cut, a health read): the steps this Mac has timed before.
             started.learned = Self.stepRates(titles: plan.steps.map(\.title), chip: model.hardware.profile.chip, cores: model.hardware.profile.totalCores)
         }
         active = started
         runningSession = session
+        runningKind = plan.kind
         // The speed test gives the run its cores at once.
         model.stopSpeedTestForRun()
         seenFolders = []
+        estimateLogged = nil
         stoppingForFolder = false
         lastOutcome = nil
         MenuState.shared.update(running: true, paused: false)
@@ -226,6 +238,9 @@ final class RunController {
 
     private func pause(byGuard: Bool, why: String? = nil) {
         guard let runner else { return }
+        // Paused from here, not from the runner's `.paused` event: a guard tick in between saw a running run and took the
+        // person's pause for its own, then resumed it when memory eased.
+        active?.paused = true
         active?.pausedByGuard = byGuard
         active?.guardPausedAt = byGuard ? .now : nil
         if byGuard { active?.guardPauses += 1 }
@@ -234,6 +249,7 @@ final class RunController {
 
     private func resume(why: String? = nil) {
         guard let runner else { return }
+        active?.paused = false
         active?.pausedByGuard = false
         active?.guardPausedAt = nil
         Task { await runner.resume(why: why) }
@@ -263,7 +279,8 @@ final class RunController {
         case .progress(let progress):
             active?.progress = progress
         case .paused(let paused):
-            active?.paused = paused
+            // `active.paused` is set where pause and resume are asked for: an event still on its way would show an
+            // earlier state, and a guard tick then would take the person's pause for its own.
             MenuState.shared.update(running: true, paused: paused)
         case .finished:
             break
@@ -317,7 +334,9 @@ final class RunController {
         if let model {
             var times = current.stepTimes
             if let source = current.plan.buildSource {
-                for i in times.indices { times[i].title = StepSpeedBook.buildTitle(times[i].title, source: source) }
+                for i in times.indices {
+                    times[i].title = StepSpeedBook.buildTitle(times[i].title, source: source, externalWork: current.plan.worksOnExternalDisk)
+                }
             }
             StepSpeedBook.record(times, chip: model.hardware.profile.chip, cores: model.hardware.profile.totalCores, in: Self.localStepSpeeds)
         }
@@ -345,6 +364,7 @@ final class RunController {
             phone = nil
         }
         lastOutcome = (status, message)
+        lastOutcomeSession = current.record.sessionID
         lastFailure = status == .failed ? (current.plan.title, message) : nil
         lastFailedRecord = nil
         if status == .failed {
@@ -356,6 +376,7 @@ final class RunController {
         }
         active = nil
         runningSession = nil
+        runningKind = nil
         runner = nil
         let then = self.then
         self.then = nil
@@ -418,8 +439,35 @@ final class RunController {
         }
     }
 
+    /// When the time left was last written into the run's log, and for which step (`EstimateLogLine`).
+    @ObservationIgnored private var estimateLogged: (date: Date, step: Int)?
+
+    /// Every 5 minutes, and 30 s into each step: the time left as shown, the estimate before its margin, and the step's own
+    /// progress, written into the run's log, so a wrong time can be traced to its step afterwards.
+    private func logEstimate() {
+        guard let active, let runner, !active.paused else { return }
+        let now = Date.now
+        let stepElapsed = now.timeIntervalSince(active.stepStartedAt)
+        let due: Bool = if let last = estimateLogged {
+            now.timeIntervalSince(last.date) >= EstimateLogLine.interval
+                || (last.step != active.stepIndex && stepElapsed >= EstimateLogLine.afterStepStart)
+        } else {
+            stepElapsed >= EstimateLogLine.afterStepStart
+        }
+        guard due else { return }
+        estimateLogged = (now, active.stepIndex)
+        let raw = active.estimator.estimate(index: active.stepIndex, stepElapsed: stepElapsed,
+                                            stepFraction: active.progress.fraction, completedSeconds: active.completedSeconds)
+        let shown = active.estimate(at: now)
+        let line = EstimateLogLine.line(at: now, fraction: shown.fraction, shown: shown.total, raw: raw.total, stepLeft: raw.step,
+                                        stepIndex: active.stepIndex, stepCount: active.stepCount, stepElapsed: stepElapsed,
+                                        stepFraction: active.progress.fraction, detail: active.progress.detail)
+        Task { await runner.note(line) }
+    }
+
     private func checkMemory() {
         checkFolders()
+        logEstimate()
         if let active, !active.paused, phone != nil {
             let estimate = active.estimate()
             let kit = model?.sessions.first { $0.id == active.record.sessionID }?.name

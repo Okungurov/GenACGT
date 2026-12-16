@@ -1,5 +1,6 @@
 import AppKit
 import GenACGTKit
+import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -78,8 +79,31 @@ extension AppModel {
         goalConsentGiven(id)
     }
 
+    /// Why a health reading of this kit may not start now, or nil: the module off, no consent (the Health Report window asks
+    /// for it), or a sample of more than one person. Asked wherever a reading starts (the menu, its shortcut, the window, a goal).
+    func healthBlocked(_ id: UUID) -> String? {
+        guard HealthModule.isOn else { return "Health reports are off: turn them on in Settings › Health." }
+        guard let session = sessions.first(where: { $0.id == id }), healthConsent(session) != nil else {
+            return "The person’s consent comes first: give it in the Health Report window."
+        }
+        if workspace?.sessionID == id, statsStore.stats.values.contains(where: { $0.mixture?.isMixed == true }) {
+            return "This sample holds more than one person’s DNA: a Health Report would mix them."
+        }
+        return nil
+    }
+
+    /// A reading that ended after its consent was withdrawn: what it wrote goes, and it is not shown.
+    func keepsHealthResult(_ id: UUID, file: URL) -> Bool {
+        if let session = sessions.first(where: { $0.id == id }), healthConsent(session) != nil { return true }
+        for kind in SessionVault.healthKinds { FileResults.remove(kind, for: file) }
+        health.forget(file)
+        return false
+    }
+
     /// Consent withdrawn: the kit's health findings leave the database, and its history says so (not what they were).
     func withdrawHealthConsent(_ id: UUID) {
+        // A reading going for this kit stops; one that ends meanwhile keeps nothing (`keepsHealthResult`).
+        if runs.runningSession == id, runs.runningKind == .health { runs.cancel() }
         if let workspace, workspace.sessionID == id, let source = healthSource(workspace) {
             FileResults.remove("health", for: source.url)
             FileResults.remove(HealthReads.kind, for: source.url)
@@ -110,19 +134,24 @@ extension AppModel {
             record.version.map { record.label.contains($0) ? record.label : "\(record.label) \($0)" } ?? record.label
         }
         let bcftools = tools.versions["bcftools"] ?? "bcftools"
-        let caller = "\(bcftools): mpileup at ClinVar's sites (-q 20 -Q 20 -d 500, allele depths), call -m"
+        // Whose calls the report reads: the lab's own VCF, a chip's genotypes, or GenACGT's reading of the genome.
+        let caller = workspace.labGenomeVCF?.url == source.url ? "The lab’s own calls (\(source.url.lastPathComponent)), their records at ClinVar’s sites"
+            : source.isChip ? "The chip’s genotypes at ClinVar’s single-base sites"
+            : "\(bcftools): mpileup at ClinVar's sites (-q 20 -Q 20 -d 500, allele depths), call -m, a man’s X and Y with one copy"
         let version = AppUpdater.shownText
-        return HealthReportDocument(person: healthPerson(session), lab: card.knownLab, kitID: card[.kitID], test: test, coverage: source.isChip ? nil : coverage,
+        var document = HealthReportDocument(person: healthPerson(session), lab: card.knownLab, kitID: card[.kitID], test: test, coverage: source.isChip ? nil : coverage,
                                     file: source.url.lastPathComponent, report: report, quality: card[.health], aligner: aligner, caller: caller,
                                     appVersion: version, medicines: health.medicines[source.url.path], inheritance: health.inheritance(),
                                     male: card.isFemale ? false : card[.sex]?.hasPrefix("Male") == true ? true : nil,
                                     predictions: health.predictions[source.url.path], proteinGenes: health.proteinGenes())
+        document.benign = health.benign()
+        return document
     }
 
     /// Medicines: PharmCAT on a GRCh38 genome, after its ClinVar reading (Analyze Health does both). Needs PharmCAT
     /// (Settings › Health) and Java 17 or newer.
     func analyzeMedicines(_ file: URL, reference: URL, workspace: SessionWorkspace, session: WGSSession, then next: @escaping () -> Void = {}) {
-        guard HealthModule.isOn, health.isPharmCATReady, let folders = workspace.folders(for: session), let tools = toolSet else { next(); return }
+        guard healthBlocked(session.id) == nil, health.isPharmCATReady, let folders = workspace.folders(for: session), let tools = toolSet else { next(); return }
         let card = kitCard(for: session)
         let forensics = workspace.inputs.first { $0.files.first == file }.flatMap(workspace.bamForensics) ?? workspace.outputForensics[file.path]
         let sample = forensics?.readGroups.compactMap(\.sample).first
@@ -142,6 +171,7 @@ extension AppModel {
                 let plan = try PharmCAT.plan(file: file, reference: reference, sample: sample, male: male, data: HealthStore.pharmcatFolder,
                                              java: java, folders: folders, tools: tools, cyrius: health.cyrius, threads: hardware.plan.threads)
                 runs.start(plan, session: session.id) { [self] status in
+                    guard keepsHealthResult(session.id, file: file) else { health.medicinesEnded(file, report: nil, error: nil); return }
                     let report = status == .succeeded ? MedicinesReport.cached(for: file) : nil
                     health.medicinesEnded(file, report: report, error: report == nil && status != .cancelled ? "PharmCAT didn’t finish: see the run’s log." : nil)
                     if report != nil { note(.health, "Medicines analyzed", "PharmCAT \(PharmCAT.version) on \(file.lastPathComponent).", session: session.id) }
@@ -155,7 +185,7 @@ extension AppModel {
 
     /// AI predictions: AlphaMissense on a GRCh38 genome, after its medicines (Analyze Health does all three).
     func analyzePredictions(_ file: URL, reference: URL, workspace: SessionWorkspace, session: WGSSession) {
-        guard HealthModule.isOn, health.isAlphaMissenseReady, !runs.isRunning, let folders = workspace.folders(for: session), let tools = toolSet else { return }
+        guard healthBlocked(session.id) == nil, health.isAlphaMissenseReady, !runs.isRunning, let folders = workspace.folders(for: session), let tools = toolSet else { return }
         let card = kitCard(for: session)
         let forensics = workspace.inputs.first { $0.files.first == file }.flatMap(workspace.bamForensics) ?? workspace.outputForensics[file.path]
         let sample = forensics?.readGroups.compactMap(\.sample).first
@@ -165,6 +195,7 @@ extension AppModel {
                                               folders: folders, tools: tools, threads: hardware.plan.threads)
             health.predictionsBegan(file)
             runs.start(plan, session: session.id) { [self] status in
+                guard keepsHealthResult(session.id, file: file) else { health.predictionsEnded(file, report: nil, error: nil); return }
                 let report = status == .succeeded ? PredictionsReport.cached(for: file) : nil
                 health.predictionsEnded(file, report: report, error: report == nil && status != .cancelled ? "AlphaMissense’s lookup didn’t finish: see the run’s log." : nil)
                 if report != nil { note(.health, "AI predictions made", "AlphaMissense on \(file.lastPathComponent).", session: session.id) }
@@ -289,7 +320,8 @@ struct HealthReportWindow: View {
                                   systemImage: "exclamationmark.triangle")
                                 .font(.callout).foregroundStyle(Palette.warning)
                         }
-                        if document.sections.first?.section != .discuss { MedicinesSection(workspace: workspace, document: document) }
+                        // No sections: the line after the list shows it (an empty report showed Medicines twice).
+                        if let first = document.sections.first, first.section != .discuss { MedicinesSection(workspace: workspace, document: document) }
                         ForEach(document.sections, id: \.section) { group in
                             VStack(alignment: .leading, spacing: Space.sm) {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -311,13 +343,21 @@ struct HealthReportWindow: View {
         }
         .task(id: source?.url.path) { if let source { store.load(source.url) } }
         .sheet(isPresented: $exporting) {
-            if let document { ExportHealthReportSheet(document: document, sessionID: sessionID) { exported = $0 } }
+            if let document {
+                ExportHealthReportSheet(document: document, sessionID: sessionID, folder: Self.defaultFolder(session)) { exported = $0 }
+            }
         }
         .confirmationDialog("Withdraw consent for \(model.healthPerson(session))?", isPresented: $withdrawing, titleVisibility: .visible) {
             Button("Withdraw and Remove Findings", role: .destructive) { model.withdrawHealthConsent(sessionID) }
         } message: {
             Text("The kit’s health findings are removed from this Mac. PDFs already exported stay where they were saved.")
         }
+    }
+
+    /// Where Save… opens: the kit's own folder (its results, beside the lab's files as a rule), else its Source.
+    static func defaultFolder(_ session: WGSSession) -> URL? {
+        [session.kitResultsFolder, session.folders[.input]?.url].compactMap { $0 }
+            .first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     @ViewBuilder
@@ -335,7 +375,7 @@ struct HealthReportWindow: View {
         if document != nil {
             Button("Export PDF…") { exporting = true }
                 .buttonStyle(.borderedProminent)
-                .help("Save the report as a PDF for the person to take to their GP")
+                .help("See the report as a PDF, then save it for the person to take to their GP")
         }
         if let exported {
             ShareButton(url: exported)
@@ -438,18 +478,39 @@ private struct HealthFindingRow: View {
     }
 }
 
-/// Export PDF…: an optional password, then where to save it.
-private struct ExportHealthReportSheet: View {
+/// Export PDF…: the PDF as it will print, its options beside it (a password, AI predictions), then Save… into the kit's
+/// folder unless another is chosen. The preview lives in memory only: nothing is written until Save.
+struct ExportHealthReportSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let document: HealthReportDocument
     let sessionID: UUID
+    let folder: URL?
     let saved: (URL) -> Void
     @State private var protect = true
     @State private var password = ""
     @State private var predictions = false
+    @State private var preview: PDFDocument?
 
     var body: some View {
+        HStack(spacing: 0) {
+            PDFPreview(document: preview)
+                .frame(minWidth: 520, minHeight: 640)
+            Divider()
+            options.frame(width: 320)
+        }
+        .frame(idealWidth: 880, idealHeight: 760)
+        .task(id: predictions) { preview = PDFDocument(data: HealthReportPDF.render(document, predictions: predictions)) }
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Save…") { export() }.disabled(protect && password.count < 4)
+            }
+        }
+        .noInitialFocus()
+    }
+
+    private var options: some View {
         Form {
             Section {
                 Toggle("Protect with a Password", isOn: $protect)
@@ -463,19 +524,11 @@ private struct ExportHealthReportSheet: View {
             } header: {
                 Text("Export Health Report")
             } footer: {
-                Text(protect ? "Send the password apart from the file: by a call or a text message, not in the same email." : "Anyone who has the file can read it.")
+                Text((protect ? "Send the password apart from the file: by a call or a text message, not in the same email." : "Anyone who has the file can read it.")
+                     + (folder.map { " Save… opens in this kit’s folder (\($0.lastPathComponent)); you can choose another." } ?? ""))
             }
         }
         .formStyle(.grouped)
-        .fitsContent()
-        .frame(width: 440)
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Export…") { export() }.disabled(protect && password.count < 4)
-            }
-        }
-        .noInitialFocus()
     }
 
     private func export() {
@@ -483,6 +536,7 @@ private struct ExportHealthReportSheet: View {
         panel.allowedContentTypes = [.pdf]
         panel.nameFieldStringValue = document.fileName
         panel.canCreateDirectories = true
+        panel.directoryURL = folder
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try HealthReportPDF.render(document, password: protect ? password : nil, predictions: predictions).write(to: url, options: .atomic)
@@ -492,6 +546,23 @@ private struct ExportHealthReportSheet: View {
         } catch {
             model.errorMessage = "Unable to save the Health Report: \(error.localizedDescription)"
         }
+    }
+}
+
+/// The PDF as Preview shows it: pages one under another, scaled to the width.
+struct PDFPreview: NSViewRepresentable {
+    let document: PDFDocument?
+
+    func makeNSView(context: Context) -> PDFView {
+        let view = PDFView()
+        view.autoScales = true
+        view.displayMode = .singlePageContinuous
+        view.displaysPageBreaks = true
+        return view
+    }
+
+    func updateNSView(_ view: PDFView, context: Context) {
+        if view.document !== document { view.document = document }
     }
 }
 

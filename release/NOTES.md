@@ -2,7 +2,7 @@
      Publish it as a full release, never "Set as a pre-release" (gh release create without --prerelease): GenACGT's update
      check asks GitHub's releases/latest, which skips pre-releases, so people would never be told of it. The beta is said
      by Info.plist's GenACGTStage, the title, and the note below. Then the formula's and the cask's version and sha256. -->
-# GenACGT 26.3 beta
+# GenACGT 26.4 beta
 
 > **Beta.** GenACGT works on the kits it was tried on, but not yet on many Macs or many labs' files. Check what
 > matters against another tool, and report what goes wrong in Issues. (Drop this note, and GenACGTStage in Info.plist.in, when it is no longer a beta.)
@@ -13,30 +13,38 @@ anywhere.
 
 ## What is new
 
-- **Much less memory while exporting.** An export of everything (23andMe v5, GEDmatch, the panel VCF, the whole-genome
-  VCF and gVCF) from a 48x genome took GenACGT to about 1 GB; it now stays under 250 MB, on a 16 GB Mac under 200 MB.
-  GenACGT also gives the memory it frees back to macOS at once (it had kept freed large blocks until it quit).
-- **Exports from a kit with both a BAM and its CRAM archive read the BAM:** reading by region from a CRAM made the
-  panel step four times slower (a whole export 43 minutes instead of 33 on an M1 Pro).
-- **The panel VCF names only the chromosomes its header declares.** A few chip positions the liftover places on
-  GRCh38's unplaced contigs (164 of a million) were lines on contigs the file never declared.
-- **Export no longer waits on a missing reference:** it fetches the genome itself, shown in Active, and starts.
-- **GEDmatch's export is its zip alone**, the same table as 23andMe v5's under its own name; files the kit already has
-  are marked with a green check and not made again.
-- **Each run's log says more:** the memory GenACGT and its tools held, and for steps run in pieces the pieces' times
-  with the Mac's load and temperature, so a slow run says why.
-- The 23andMe v5, GEDmatch, and panel VCF files are the same as before, byte for byte, but the date line and the
-  unplaced contigs' lines. Calls were checked again against GIAB's HG002 truth: unchanged.
-- **Opening several new kits while a build runs no longer swells GenACGT:** a Y search reads only chrY's part of the
-  liftover chain, and Y searches take turns (six kits opened at once: about 190 MB, was up to 550 MB).
-- **Genopoisk's kits:** their sequencer, GeneMind SURFSeq 5000, is told by its read names (machine and flow cells), and
-  their Strelka test shows as a Y test like Big Y-700, not as a low-pass genome.
-- **A Y test's badge wears its reference's colour:** Big Y on GRCh38 orange, Strelka on T2T red.
-- **Source Quality opens in a window of its own** (⇧⌘I, or its summary in the middle of Source's title), and Make sits
-  right under Source.
-- **Every link to a folder or file is Finder's icon**, first in its row, its path shown on hover.
-- **The Health Report tile shows only once Health Reports are turned on** in Settings › Health, and a Y test never asks
-  for a GRCh38 build for health.
+- **A whole-genome build takes half the time and half the disk.** The aligner's reads go into bins by position, each bin
+  is sorted whole in memory, and the sorted bins flow straight into duplicate marking: a 104-gigabase kit on an M5 Pro
+  in 22.5 minutes instead of 45, with 84 GB of Temp instead of 179. A 16 GB Mac sorts two bins at a time, without swap.
+- **Each haplogroup is read from the build that reads it best.** The Y comes from the T2T build, filled in from GRCh38
+  where T2T read nothing; the mtDNA from the same file, so both name one build. A GRCh37 or GRCh38 BAM's mtDNA is found
+  with no genome downloaded.
+- **A Y call no longer stands on markers that mislead every kit:** 31,000 of YFull's markers whose alleles do not fit the
+  tree, that women read, that read two alleles or sit in repeated copies, are set aside, and a site counts from 3 reads.
+  Designed by Valery Metov. One damaged read of an ancient kit no longer pulls its Y onto a sister branch, and the Y's
+  help says where GRCh38 alone reads another branch.
+- **Haplogroups are found again only on a newer YFull tree, or by Find Again**, and GenACGT asks for the trees as YFull
+  publishes them, once a month.
+- **A folder of several people's kits** (twenty CRAMs and BAMs side by side) is no longer read as one kit: Problems
+  offers Split into Kits, one kit per person.
+- **Health Report:** pathogenic variants of low penetrance (HFE, CHEK2, GBA1) are found and say so; two changes in one
+  recessive gene go to discuss with a doctor, not carrier status; Medicines show every diplotype PharmCAT finds; Export
+  PDF shows the report as it will print before it is saved.
+- **The mixed-sample check judges each site by its depth,** so a clean 15–20x kit is no longer called a mix of people.
+- **Labs and tests:** AncestryDNA's chromosomes 23–26 are read as X, Y and MT; a Big Y VCF's lines that failed FTDNA's
+  own filters, or lie outside its regions, are left out; a Strelka kit says how much of the Y it read.
+- **Active names the kit a run is for,** the kit stays first in Previous Kits while its run goes, and the time left no
+  longer leaps at a step's start or shows 8 hours for a 1-hour build.
+- **Each run's log says what every step cost:** processor time, bytes read and written, memory held, and the Mac's
+  memory compression.
+- **Downloads go on where a dropped connection left them,** and wait for the internet on a network with no way out.
+- **While a run goes, the bottom bar's Disk shows the room the run will take**, filled as it writes with a stretch of DNA.
+- **GenACGT works lighter:** at rest it uses a third of the processor it did, the Dock's icon stands still while the
+  screens are dark, and the app opens with half the work on its main thread.
+- **A kit moved by hand to another disk opens its own session again,** two kits' files of the same name and size keep
+  their own results, and a build's half-written file is never taken for the kit's.
+- **Open Kit takes a single CRAM, BAM or FASTQ:** its folder is the kit, or a folder of its own is made for it.
+- Fixes from George Gaál's pull requests: one copy of GenACGT per database, the database's alert without a crash.
 
 ## Install
 

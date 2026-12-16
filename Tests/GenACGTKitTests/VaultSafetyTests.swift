@@ -85,6 +85,43 @@ struct VaultSafetyTests {
         #expect(try vault.fileResult("chip", for: b) == Data("B".utf8))
     }
 
+    @Test func twoKitsFilesOfOneNameAndSizeKeepTheirOwnResults() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let vault = try SessionVault(url: dir.appending(path: "db.sqlite"))
+        let first = dir.appending(path: "A", directoryHint: .isDirectory), second = dir.appending(path: "B", directoryHint: .isDirectory)
+        for folder in [first, second] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let a = first.appending(path: "sample.bam"), b = second.appending(path: "sample.bam")
+        try Data("one hundred".utf8).write(to: a)
+        try Data("one hundred".utf8).write(to: b)
+        try vault.setFileResult("health", Data("A".utf8), for: a)
+
+        // B has none of its own yet: A's is not B's.
+        #expect(try vault.fileResult("health", for: b) == nil)
+        try vault.setFileResult("health", Data("B".utf8), for: b)
+        #expect(try vault.fileResult("health", for: a) == Data("A".utf8))
+        #expect(try vault.fileResult("health", for: b) == Data("B".utf8))
+        // A gone file's result by name is its own, never that of the file still on the disk.
+        try FileManager.default.removeItem(at: a)
+        #expect(try vault.fileResult("health", named: "sample.bam", path: a.path) == Data("A".utf8))
+        // Back from cold storage (a new inode, the old one gone): its row is found by name and size and taken over.
+        try Data("one hundred".utf8).write(to: a)
+        #expect(try vault.fileResult("health", for: a) == Data("A".utf8))
+    }
+
+    @Test func aSchema14FileKeysResultsByInode() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appending(path: "GenACGTAllkitsinfo.sqlite")
+        let file = dir.appending(path: "x.bam")
+        try Data("x".utf8).write(to: file)
+        try SessionVault(url: url).setFileResult("stats", Data("s".utf8), for: file)
+        raw(url, "PRAGMA user_version = 14")
+
+        let vault = try SessionVault(url: url)
+        #expect(try vault.fileResult("stats", for: file) == Data("s".utf8))
+    }
+
     @Test func aFileMadeBeforeSchemaChangeIsCopiedFirst() throws {
         let dir = try folder()
         defer { try? FileManager.default.removeItem(at: dir) }

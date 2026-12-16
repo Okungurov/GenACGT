@@ -12,8 +12,9 @@ struct Activity {
     var help: String
     /// The tool at work now: "samtools coverage".
     var tool: String?
-    /// The open session's test ("WGS", "Chip") and the reference a build writes, shown one above the other.
-    var test: String? = nil
+    /// The kit a run is for (its kit ID, else its name) over the reference the build writes: the run may be for a kit
+    /// that is not the open one.
+    var kit: String? = nil
     var reference: ReferenceBuild? = nil
     /// The time left in a few letters ("12 min", "2 h 5 min") for a narrow title bar; nil when not known.
     var short: String? = nil
@@ -50,6 +51,8 @@ extension AppModel {
         switch referenceDownloads.state(entry) {
         case .downloading(let fraction)?:
             let detail = referenceDownloads.progress[entry.id]?.text ?? entry.downloadBytes.formatted(.byteCount(style: .file))
+            if NetworkState.shared.waitsForUnmetered { return (fraction, "\(name): waiting for a network that is not metered (a phone’s hotspot or Low Data Mode); it goes on by itself.") }
+            if NetworkState.shared.isCutOff { return (fraction, "\(name): waiting for the internet at \(Int((fraction * 100).rounded()))%; it goes on by itself when the Mac is online again.") }
             return (fraction, "Downloading \(name): \(Int((fraction * 100).rounded()))% · \(detail)" + (referenceDownloads.from[entry.id].map { " · from \($0)" } ?? ""))
         case .waiting?: return (nil, "\(name) waits for the download before it.")
         case .choosing?: return (nil, "\(name): finding the fastest source…")
@@ -61,12 +64,28 @@ extension AppModel {
         }
     }
 
+    /// Whether a genome is on its way (a failed or finished download is not): a banner's button waits meanwhile.
+    func referenceIsComing(_ entry: ReferenceDownload?) -> Bool {
+        guard let entry else { return false }
+        if takingBack.contains(entry.id) { return true }
+        switch referenceDownloads.state(entry) {
+        case .failed?, .done?, nil: return false
+        default: return true
+        }
+    }
+
     /// An aligner's index on its way, in one line (Build BAM's row): nil when it is not coming.
     func indexProgress(_ fasta: URL, _ engine: AlignerEngine) -> (fraction: Double?, text: String, failed: Bool)? {
         switch indexDownloads.state(fasta, engine) {
         case .checking(let fraction)?:
             return (fraction, "\(engine.title)’s index: checking the genome by its MD5 first…", false)
         case .downloading(let progress)?:
+            if NetworkState.shared.waitsForUnmetered {
+                return (progress?.fraction, "\(engine.title)’s index: waiting for a network that is not metered (a phone’s hotspot or Low Data Mode); it goes on by itself.", false)
+            }
+            if NetworkState.shared.isCutOff {
+                return (progress?.fraction, "\(engine.title)’s index: waiting for the internet; it goes on by itself when the Mac is online again.", false)
+            }
             let rate = indexDownloads.rate(fasta, engine).map { " · \(Int64($0).formatted(.byteCount(style: .file)))/s" } ?? ""
             return (progress?.fraction, "Downloading \(engine.title)’s index" + (progress?.fraction.map { ": \(Int(($0 * 100).rounded()))%" } ?? "")
                     + (progress.map { " · \($0.text)" } ?? "") + rate, false)
@@ -113,6 +132,18 @@ extension AppModel {
                         help: progress.text + "." + then + " Settings › References shows it.")
     }
 
+    /// The kit ID of the kit a run is for, else the session's name.
+    /// Asked every second (Active and the Dock): the kit card is read once per session, not parsed each time (15 December
+    /// 2026: it was a tenth of the app's CPU during a build).
+    private func runKitName(_ id: UUID) -> String? {
+        guard let session = sessions.first(where: { $0.id == id }) else { return nil }
+        if let kitID = session.kitID { return kitID }
+        if let kept = runKitNames[id] { return kept }
+        let name = kitCard(for: session)[.kitID] ?? session.name
+        runKitNames[id] = name
+        return name
+    }
+
     func baseActivity(at date: Date) -> Activity? {
         if let active = runs.active {
             let estimate = active.estimate(at: date)
@@ -131,10 +162,18 @@ extension AppModel {
                 parts.append("step \(active.stepIndex + 1) of \(active.stepCount)")
             }
             parts.append(active.plan.title)
+            let session = runs.runningSession.flatMap { id in sessions.first { $0.id == id } }
+            let kit = runs.runningSession.flatMap(runKitName)
+            // The help names the kit too: its kit ID, and the session's name when that says something else; open or closed.
+            let whose = session.map { session in
+                let named = kit.map { $0 == session.name ? $0 : "\($0) (\(session.name))" } ?? session.name
+                let where_ = session.id == selectedSessionID ? "the open kit" : "in Previous Kits"
+                return "Kit \(named), \(where_)\n"
+            } ?? ""
             return Activity(kind: active.paused ? "Paused" : "Run", line: parts.joined(separator: " · "), fraction: fraction,
-                            help: "\(active.plan.title)\nStep \(active.stepIndex + 1) of \(active.stepCount): \(active.stepTitle)"
+                            help: whose + "\(active.plan.title)\nStep \(active.stepIndex + 1) of \(active.stepCount): \(active.stepTitle)"
                                 + (active.progress.detail.map { "\n\($0)" } ?? "") + "\nPause or Cancel in the Run window (Option-Command-P, Command-Period)",
-                            reference: Self.reference(of: active.plan), short: active.paused ? nil : estimate.total.map(shortRemaining),
+                            kit: kit, reference: Self.reference(of: active.plan), short: active.paused ? nil : estimate.total.map(shortRemaining),
                             genome: active.progress.genome)
         }
         if let move = moving {

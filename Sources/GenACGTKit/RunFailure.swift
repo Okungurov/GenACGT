@@ -52,6 +52,11 @@ public enum RunFailure {
             ("run's folder is gone",
              "The folder this run worked in is gone: its disk was disconnected, or the folder was deleted or moved while the run went.",
              "Connect the disk or put the kit's folder back, then start the run again. Nothing is wrong with GenACGT."),
+            // After the reference rows: a missing reference says so above. A file gone to a cloud drive or another disk
+            // (PersonP's CRAM, 13 December 2026) was told by its echo down the pipe, "Failed to read from standard input".
+            ("no such file or directory",
+             "A file this run reads is not on this Mac: it was moved, renamed, put in the Trash, or is kept on a disk or cloud drive that isn’t here.",
+             "Put the file back or connect its disk (a cloud drive’s file: download it first), then run again. Details names the file."),
             ("could not start a tool",
              "A tool GenACGT needs could not start.",
              "Reinstall GenACGT, or copy the error report if it repeats."),

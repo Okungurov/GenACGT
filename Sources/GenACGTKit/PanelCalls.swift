@@ -117,14 +117,7 @@ public struct PanelCalls: Sendable {
         mutating func add(_ line: Substring) {
             var f = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
             guard f.count >= 5 else { return }
-            let alleles = [f[2]] + (f[3] == "." ? [] : f[3].split(separator: ",").map(String.init))
-            let snp = alleles.allSatisfy { $0.count == 1 || $0 == "<*>" }
-            if !snp, let first = f[2].first {
-                let copies = f[4].split(whereSeparator: { $0 == "/" || $0 == "|" })
-                f[2] = String(first)
-                f[3] = "."
-                f[4] = copies.contains(".") ? f[4] : copies.map { _ in "0" }.joined(separator: "/")
-            }
+            let snp = MicroarrayExport.anchor(&f)
             let key = "\(f[0]):\(f[1])"
             let row = f.joined(separator: "\t")
             if let at = index[key] {
@@ -298,14 +291,7 @@ public struct PanelGenotypes: Sendable {
             rawNames[chrom] = f[0]
             var isSNP = true
             if anchorIndels {
-                let alleles = [f[2]] + (f[3] == "." ? [] : f[3].split(separator: ",").map(String.init))
-                isSNP = alleles.allSatisfy { $0.count == 1 || $0 == "<*>" }
-                if !isSNP, let first = f[2].first {
-                    let copies = f[4].split(whereSeparator: { $0 == "/" || $0 == "|" })
-                    f[2] = String(first)
-                    f[3] = "."
-                    f[4] = copies.contains(".") ? f[4] : copies.map { _ in "0" }.joined(separator: "/")
-                }
+                isSNP = MicroarrayExport.anchor(&f)
             }
             let depth = f.count >= 6 ? Int(f[5]) : nil
             let genotype = MicroarrayExport.genotype(ref: f[2], alt: f[3], gt: f[4], depth: depth)

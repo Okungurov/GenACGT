@@ -14,6 +14,11 @@ let package = Package(
                 cSettings: [.headerSearchPath("include"), .unsafeFlags(["-O2", "-Wno-shorten-64-to-32"])]),
         // liblzma's multithreaded xz decoder, from the liblzma macOS ships: an index archive unpacks on every core.
         .target(name: "CLZMA", linkerSettings: [.linkedLibrary("lzma")]),
+        // genacgt-bins (C): a BAM's records laid out in bins by position, each bin sorted whole in memory, the sorted bins
+        // read in order into markdup (14 December 2026): no unsorted BAM and sort's parts on disk side by side. In the app
+        // beside its executable.
+        .executableTarget(name: "genacgt-bins", dependencies: ["CLibdeflate"],
+                          cSettings: [.unsafeFlags(["-O2"])]),
         .executableTarget(
             name: "GenACGT",
             dependencies: ["GenACGTKit"],

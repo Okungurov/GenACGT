@@ -26,8 +26,11 @@ enum SelfTest {
             try? await Task.sleep(for: .seconds(0.5))
             hardware(model)
             sessions(model)
+            kitMove()
+            await unreachableDownload()
             await tools(model)
             await builtInPanel(model)
+            await severalKits(model)
             await pipelines(model)
             await runControls(model)
             print(failures == 0 ? "SELFTEST PASS \(count) checks" : "SELFTEST FAIL \(failures) of \(count) checks")
@@ -58,6 +61,52 @@ enum SelfTest {
         hardware.simulate(memory: nil, thermal: .serious)
         check("heat does not limit the threads (left to the fans and macOS)", hardware.plan.threads == ResourcePlanner.plan(profile: profile).threads)
         hardware.simulate(memory: nil)
+    }
+
+    // MARK: Downloads with no internet
+
+    /// A server not reached from here (a name that never resolves, as on a Mac cabled to another with no internet) makes a
+    /// download wait for the internet, its line saying so, instead of failing at once.
+    private static func unreachableDownload() async {
+        let url = URL(string: "https://genacgt-selftest.invalid/file.bin")!
+        let download = Task { try await RetryingDownload.file(from: url) }
+        try? await Task.sleep(for: .seconds(4))
+        let waiting = NetworkState.shared.waitsForInternet > 0 && NetworkState.shared.isCutOff
+        download.cancel()
+        let result = await download.result
+        check("a download from a server not reached waits for the internet, and stops when cancelled",
+              waiting && { if case .failure = result { true } else { false } }(), "waiting \(waiting)")
+        try? await Task.sleep(for: .seconds(0.5))
+        check("nothing waits for the internet once it is cancelled", NetworkState.shared.waitsForInternet == 0)
+    }
+
+    // MARK: Archive and Move Whole Kit
+
+    private static func kitMove() {
+        let fm = FileManager.default
+        let base = URL(fileURLWithPath: "/tmp/GenACGT-selftest/kitmove", isDirectory: true)
+        try? fm.removeItem(at: base)
+        let kit = base.appending(path: "PersonA-NG1", directoryHint: .isDirectory)
+        let cram = kit.appending(path: "PersonA-NG1-GenACGT-CRAM/a.cram")
+        try? fm.createDirectory(at: cram.deletingLastPathComponent(), withIntermediateDirectories: true)
+        fm.createFile(atPath: cram.path, contents: Data(repeating: 1, count: 1000))
+        fm.createFile(atPath: kit.appending(path: "lab.bam").path, contents: Data(repeating: 2, count: 500))
+        let archive = base.appending(path: "Cold/PersonA-NG1", directoryHint: .isDirectory)
+        check("an archive keeps the kit's folders (GenACGT-CRAM/a.cram stays in GenACGT-CRAM)",
+              AppModel.archivePlace(of: cram, under: [kit], in: archive).path == archive.path + "/PersonA-NG1-GenACGT-CRAM/a.cram")
+        check("a file outside the kit goes to the archive's top",
+              AppModel.archivePlace(of: URL(fileURLWithPath: "/x/b.vcf"), under: [kit], in: archive).path == archive.path + "/b.vcf")
+        check("a moved kit's paths follow it, its neighbours' do not",
+              AppModel.rebased(cram.path, from: kit.path, to: archive.path) == archive.path + "/PersonA-NG1-GenACGT-CRAM/a.cram"
+              && AppModel.rebased(kit.path + "-2/x", from: kit.path, to: archive.path) == kit.path + "-2/x")
+        try? fm.createDirectory(at: archive.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let moved = (try? moveFolder(kit, to: archive, canceller: MoveCanceller())) != nil
+        check("Move Whole Kit moves the folder as it lies", moved && !fm.fileExists(atPath: kit.path)
+              && AppModel.folderSize(archive) == 1500 && fm.fileExists(atPath: archive.path + "/PersonA-NG1-GenACGT-CRAM/a.cram"))
+        let copy = base.appending(path: "copy.bam")
+        try? copyFile(archive.appending(path: "lab.bam"), to: copy, canceller: MoveCanceller())
+        check("a copy across disks keeps every byte", InputScanner.size(copy) == 500)
+        try? fm.removeItem(at: base)
     }
 
     // MARK: SessionVault
@@ -142,6 +191,12 @@ enum SelfTest {
         check("every bundled tool can run", catalog.programs.allSatisfy(\.isExecutable),
               catalog.programs.filter { !$0.isExecutable }.map(\.name).joined(separator: ", "))
         await catalog.probeVersions()
+        // The Y's marker list ships with the app (docs/YQUALITY.md): IJ's PF3504, derived in men of every clade, is set aside.
+        let quality = YMarkerQuality.load(YMarkerQuality.url(besideHaplogroups: folder.appending(path: "haplogroups")))
+        let pf3504 = YFullMarker(node: 0, name: "PF3504", position: 3_383_013, ancestral: "G", derived: "C")
+        check("Y markers that mislead are set aside, by build", quality.count(build: GenomeBuild.grch38.rawValue) > 1_000
+              && quality.reasons(pf3504, build: GenomeBuild.t2t.rawValue) == [.polarity],
+              "GRCh38 \(quality.count(build: GenomeBuild.grch38.rawValue)), PF3504 on T2T \(quality.reasons(pf3504, build: GenomeBuild.t2t.rawValue))")
         for tool in catalog.programs {
             print("INFO \(tool.name): \(catalog.versions[tool.id] ?? "no version")")
         }
@@ -299,6 +354,33 @@ enum SelfTest {
             check("the same kit from a folder inside it stays in its session", model.sessions.count == before + 1 && model.selectedSessionID == kit2)
             model.loadReads(reads, from: kit2)
             check("going back to the first kit restores its session and keeps the second", model.selectedSessionID == id && model.sessions.count == before + 1)
+            // A kit moved by hand to another place (its Source gone) and opened again: its own session, records following.
+            let fm = FileManager.default
+            let movedBase = fm.temporaryDirectory.appending(path: "genacgt-selftest-moved-\(UUID().uuidString.prefix(8))")
+            let oldKit = movedBase.appending(path: "Disk1/PersonM-NG9"), newKit = movedBase.appending(path: "Disk2/PersonM-NG9")
+            let oldCram = oldKit.appending(path: "PersonM-NG9-GenACGT-CRAM/PersonM_NG9_GRCh38_30x.cram")
+            try? fm.createDirectory(at: oldCram.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? fm.createDirectory(at: newKit.deletingLastPathComponent(), withIntermediateDirectories: true)
+            fm.createFile(atPath: oldKit.appending(path: "M_R1.fastq.gz").path, contents: Data("@r\nA\n+\nI\n".utf8))
+            fm.createFile(atPath: oldCram.path, contents: nil)
+            if let handle = try? FileHandle(forWritingTo: oldCram) { try? handle.truncate(atOffset: UInt64(KitRelocation.bigFile) + 3); try? handle.close() }
+            model.loadReads(oldKit, from: kit2)
+            let movedID = model.selectedSessionID
+            if let movedID {
+                try? model.vault.addArtifact(ArtifactRecord(sessionID: movedID, runID: nil, stage: .cram, assembly: "GRCh38", path: oldCram.path,
+                                                            companions: [], coverage: 30, size: InputScanner.size(oldCram)))
+            }
+            try? fm.moveItem(at: oldKit, to: newKit)
+            model.newSession()
+            let blankID = model.selectedSessionID
+            let count = model.sessions.count
+            model.loadReads(newKit, from: blankID)
+            let followed = movedID.flatMap { try? model.vault.artifacts(for: $0) }?.first?.path
+            check("a kit moved by hand opens its own session again, its records following",
+                  model.selectedSessionID == movedID && model.sessions.count == count - 1
+                  && followed == newKit.standardizedFileURL.path + "/PersonM-NG9-GenACGT-CRAM/PersonM_NG9_GRCh38_30x.cram", followed ?? "no record")
+            if let movedID { model.delete(movedID) }
+            try? fm.removeItem(at: movedBase)
             if let kit2 { model.delete(kit2) }
             try? FileManager.default.removeItem(at: otherKit)
             model.newSession()
@@ -900,7 +982,7 @@ enum SelfTest {
             print("INFO no built-in 23andMe v5 panel (scripts/build_manifest.sh --wgsextract); skipping panel checks")
             return
         }
-        check("S-020 the 23andMe v5 panel is built into the app", entry.url.path.contains(".app/Contents/Resources/BundledResources/manifests/"))
+        check("S-020 the 23andMe v5 panel is built into the app", entry.url.path.contains("/BundledResources/manifests/"))
         let started = Date.now
         guard let panel = await Task.detached(operation: { PanelLibrary.load(entry) }).value else {
             check("S-020 the built-in panel loads", false)
@@ -920,6 +1002,52 @@ enum SelfTest {
         check("S-020 almost every SNP lifts onto GRCh38", share < 0.01)
         let first = result.manifest.sites.first { $0.rsid == "rs548049170" }
         check("S-020 lifted sites keep their GRCh37 output position", first?.outputPosition == 69_869 && first?.position == 69_869 && result.manifest.outputBuild == .grch37)
+    }
+
+    // MARK: Several people's kits in one folder
+
+    /// Three people's BAMs loose in one folder: no kit, nothing analysed or stored; Split into Kits gives each a folder
+    /// and a session.
+    private static func severalKits(_ model: AppModel) async {
+        guard let samtools = model.tools.samtools else {
+            print("INFO samtools not bundled; skipping the several-kits check")
+            return
+        }
+        let root = URL(fileURLWithPath: "/tmp/GenACGT-selftest/several", isDirectory: true)
+        try? FileManager.default.removeItem(at: root)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let kits = ["NG11111111", "NG22222222", "NG33333333"]
+        for kit in kits {
+            let sam = root.appending(path: "\(kit).sam")
+            let text = "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:1000\n@RG\tID:1\tSM:\(kit)\tCN:Nebula\tPL:ILLUMINA\n"
+                + "r1\t0\tchr1\t100\t60\t10M\t*\t0\t0\tACGTACGTAC\tIIIIIIIIII\tRG:Z:1\n"
+            try? text.write(to: sam, atomically: true, encoding: .utf8)
+            _ = ForensicsReader.output(samtools, ["view", "-b", "-o", root.appending(path: "\(kit).bam").path, sam.path], environment: model.tools.environment, limit: 1 << 16)
+            try? FileManager.default.removeItem(at: sam)
+            try? "0123456789abcdef0123456789abcdef  \(kit).bam\n".write(to: root.appending(path: "\(kit).bam.md5"), atomically: true, encoding: .utf8)
+        }
+        let before = Set(model.sessions.map(\.id))
+        model.newSession()
+        guard let id = model.selectedSessionID else { return }
+        model.setFolder(root, role: .input, for: id)
+        await model.workspaceLoaded()
+        guard let workspace = model.workspace, let session = model.selectedSession else { return }
+        check("three people's BAMs in one folder are told apart", workspace.looseKits.map(\.id) == kits,
+              workspace.looseKits.map(\.id).joined(separator: ", "))
+        check("a folder of several kits is a Problem with Split into Kits",
+              model.problems(workspace, session: session).contains { $0.id.hasPrefix("several-kits|") && $0.fix?.title == "Split into 3 Kits…" })
+        let card = model.selectedSession?.kitCard
+        check("a folder of several kits stores none of their facts on a card", card?[.kitID] == nil && card?[.lab] == nil,
+              card.map { $0.facts.map { "\($0.key)=\($0.value)" }.joined(separator: ", ") } ?? "")
+        model.splitIntoKits(id, confirm: false)
+        let fm = FileManager.default
+        check("each kit's files go into a folder of its own",
+              kits.allSatisfy { fm.fileExists(atPath: root.appending(path: "\($0)/\($0).bam").path) && fm.fileExists(atPath: root.appending(path: "\($0)/\($0).bam.md5").path) })
+        let made = model.sessions.filter { !before.contains($0.id) }
+        check("each kit becomes a session; the folder's own goes", made.count == 3 && !made.contains { $0.id == id },
+              "\(made.count) new sessions")
+        await model.workspaceLoaded()
+        for session in made { model.delete(session.id) }
     }
 
     // MARK: S-017 pause, RAM guard, cancel

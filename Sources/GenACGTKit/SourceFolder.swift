@@ -13,6 +13,16 @@ public enum SourceFolder {
         let files = entries.filter { !isDirectory($0) }
         // Reads lying directly in the chosen folder: it is the kit's own folder.
         if !InputScanner.classify(files).isEmpty { return chosen }
+        // A GenACGT folder named for someone else than this folder lies beside the lab's (PersonA-GenACGT-BAM next to Cram in
+        // PersonA-NG00000003): the chosen folder is the kit's own, not one above it (10 December 2026: Source narrowed into
+        // Cram and showed only the CRAM). One named for this folder (2TB-GenACGT-FASTQ in 2TB) is the root's own results.
+        let own = ResultsLayout.cleanKit(chosen.lastPathComponent)
+        let resultsOfAKit = entries.contains { entry in
+            let name = entry.lastPathComponent
+            guard isDirectory(entry), InputScanner.isResultsFolderName(name), let at = name.range(of: "-GenACGT-") else { return false }
+            return ResultsLayout.cleanKit(String(name[..<at.lowerBound])) != own
+        }
+        if resultsOfAKit { return chosen }
         let kits = folders.filter { holdsKit($0, fileManager: fileManager) }
         guard kits.count == 1, let kit = kits.first else { return chosen }
         return kit

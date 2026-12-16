@@ -309,7 +309,7 @@ struct RunSection: View {
                 }
                 .padding(Space.md)
             }
-        } else if let (status, message) = model.runs.lastOutcome, status != .succeeded, !message.isEmpty {
+        } else if model.runs.lastOutcomeSession == session.id, let (status, message) = model.runs.lastOutcome, status != .succeeded, !message.isEmpty {
             PageCard(title: "Run") {
                 VStack(alignment: .leading, spacing: Space.sm) {
                     if status == .interrupted || status == .cancelled {

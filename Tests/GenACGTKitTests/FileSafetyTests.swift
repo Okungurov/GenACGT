@@ -1,4 +1,5 @@
 import Foundation
+import CLibdeflate
 import Testing
 @testable import GenACGTKit
 
@@ -82,5 +83,36 @@ import Testing
         let tmp = FileManager.default.temporaryDirectory
         #expect(DiskRoom.movesByRename(tmp.appending(path: "a.bam"), to: tmp.appending(path: "not-made-yet/GenACGT-BAM")))
         #expect(DiskRoom.volume(of: tmp.appending(path: "not-made-yet/deeper")) != nil)
+    }
+}
+
+/// AncestryDNA numbers X, Y, the PAR, and MT as 23–26: read as those chromosomes, not as autosomes.
+@Test func ancestryDNAChromosomeNumbersAreSexChromosomesAndMT() throws {
+    let file = FileManager.default.temporaryDirectory.appending(path: "GenACGTTests-ancestry-\(UUID().uuidString.prefix(8)).txt")
+    defer { try? FileManager.default.removeItem(at: file) }
+    try "rsid\tchromosome\tposition\tallele1\tallele2\nrs1\t1\t100\tA\tG\nrs2\t23\t200\tC\tC\nrs3\t24\t300\tT\tT\nrs4\t26\t73\tG\tG\n"
+        .write(to: file, atomically: true, encoding: .utf8)
+    let chip = ChipTest.File(path: file.path, lab: "AncestryDNA", build: "GRCh37", isVCF: false)
+    let found = try #require(ChipTest.genotypes(chip))
+    #expect(Set(found.byPosition.keys) == ["1:100", "X:200", "Y:300", "MT:73"])
+    #expect(BuildDetector.chipChromosome("25") == "X" && BuildDetector.chipChromosome("chr7") == "7")
+}
+
+/// A BGZF block whose bytes are not the ones its trailer's CRC32 describes does not inflate.
+@Test func aDamagedBGZFBlockDoesNotInflate() throws {
+    let text = Data(String(repeating: "chr1\t100\tA\tG\n", count: 50).utf8)
+    let deflated = try #require(Deflate.pack(text))
+    func le(_ v: UInt32, _ n: Int) -> [UInt8] { (0..<n).map { UInt8((v >> (8 * UInt32($0))) & 0xFF) } }
+    let crc = text.withUnsafeBytes { libdeflate_crc32(0, $0.baseAddress, $0.count) }
+    var block = Data([0x1f, 0x8b, 8, 4, 0, 0, 0, 0, 0, 0xff, 6, 0, 0x42, 0x43, 2, 0] + le(UInt32(18 + deflated.count + 8 - 1), 2))
+    block += deflated + Data(le(crc, 4) + le(UInt32(text.count), 4))
+    block.withUnsafeBytes { raw in
+        let bytes = raw.bindMemory(to: UInt8.self)
+        #expect(BGZF.inflateBlock(bytes, 0, bytes.count).map { Data($0) } == text)
+    }
+    block[block.count - 6] ^= 0xFF   // the CRC32
+    block.withUnsafeBytes { raw in
+        let bytes = raw.bindMemory(to: UInt8.self)
+        #expect(BGZF.inflateBlock(bytes, 0, bytes.count) == nil)
     }
 }

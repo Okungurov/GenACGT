@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// What GenACGT knows about labs and enrichment panels, read from `BundledResources/labs/catalog.json` (docs/LABS.md is made
 /// from it): a lab is told by its kit-ID pattern, a capture panel by the words a lab's report uses. To teach GenACGT another,
@@ -13,6 +14,9 @@ public struct LabCatalog: Sendable, Codable {
         public var note: String?
         /// The lab's Y capture test's name (Genopoisk's Strelka): a library enriched for the Y, like FTDNA's Big Y.
         public var yCapture: String?
+        /// false: the lab never writes its kit ID in a file's or folder's name, so a name like it says nothing (YSEQ's
+        /// WGS + its number is made by GenACGT from its pipeline's files; WGS2026 is a folder's year).
+        public var inNames: Bool?
     }
 
     public struct Panel: Sendable, Codable {
@@ -60,12 +64,31 @@ public struct LabCatalog: Sendable, Codable {
 
     public static func decode(_ data: Data) throws -> LabCatalog { try JSONDecoder().decode(LabCatalog.self, from: data) }
 
-    /// The lab whose kit-ID pattern the whole kit ID matches.
-    public func lab(forKitID kit: String) -> String? {
+    /// The lab whose kit-ID pattern the whole kit ID matches; `inName`: the kit ID was read from a file's or folder's name,
+    /// so labs that never write theirs there are left out.
+    public func lab(forKitID kit: String, inName: Bool = false) -> String? {
         labs.first { lab in
-            guard let pattern = lab.kitID, let expression = try? NSRegularExpression(pattern: "^(?:\(pattern))$") else { return false }
+            if inName, lab.inNames == false { return false }
+            guard let pattern = lab.kitID, let expression = Self.expression(pattern) else { return false }
             return expression.firstMatch(in: kit, range: NSRange(kit.startIndex..., in: kit)) != nil
         }?.name
+    }
+
+    /// Each kit-ID pattern compiled once: a lookup compiled every lab's pattern again (18 µs against 0.9 µs), and every
+    /// kit card asks, two or more times for each Previous Kits row it draws.
+    private static let expressions = Mutex<[String: NSRegularExpression]>([:])
+
+    private static func expression(_ pattern: String) -> NSRegularExpression? {
+        if let known = expressions.withLock({ $0[pattern] }) { return known }
+        guard let made = try? NSRegularExpression(pattern: "^(?:\(pattern))$") else { return nil }
+        expressions.withLock { $0[pattern] = made }
+        return made
+    }
+
+    /// The lab whose Y capture a library word names (@RG LB STRELKA: Genopoisk), for a kit whose ID tells no lab (Strelka_7).
+    public func lab(forYCaptureLibrary library: String?) -> String? {
+        guard let library, !library.isEmpty else { return nil }
+        return labs.first { $0.yCapture?.caseInsensitiveCompare(library) == .orderedSame }?.name
     }
 
     /// The name of a lab's Y capture test (Genopoisk: Strelka).

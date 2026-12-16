@@ -59,14 +59,26 @@ public enum PersonSplit {
 
     // MARK: Y
 
+    /// The Y's X-transposed region, GRCh37's 2.9–6.7 Mb lifted onto GRCh38 (UCSC's hg19ToHg38) and from there onto T2T
+    /// (the GRCh38 → CHM13 chain), 14 December 2026: before, GRCh38 and T2T kept its X reads as a second man's sites.
+    public static func xTransposed(_ build: GenomeBuild?) -> ClosedRange<Int>? {
+        switch build {
+        case .grch37: 2_900_000...6_700_000
+        case .grch38: 3_031_959...6_831_959
+        case .t2t: 2_709_122...6_484_282
+        default: nil
+        }
+    }
+
     /// bcftools query "%POS\t%REF\t%ALT\t[%AD]": sites read with two alleles, the smaller 15–50% of the reads, at
-    /// 6 reads or more. GRCh37's X-transposed region (2.9–6.7 Mb, where X reads land on Y) is left out.
+    /// 6 reads or more. The X-transposed region (where X reads land on Y) is left out on every build it is known on.
     public static func ySites(query text: String, build: GenomeBuild?) -> [Int: (major: Character, minor: Character)] {
+        let xtr = xTransposed(build)
         var sites: [Int: (Character, Character)] = [:]
         for line in text.split(whereSeparator: \.isNewline) {
             let f = line.split(separator: "\t")
             guard f.count >= 4, let position = Int(f[0]) else { continue }
-            if build == .grch37, (2_900_000...6_700_000).contains(position) { continue }
+            if let xtr, xtr.contains(position) { continue }
             let alleles = [String(f[1])] + f[2].split(separator: ",").map(String.init)
             let counts = f[3].split(separator: ",").compactMap { Int($0) }
             guard counts.count == alleles.count else { continue }
@@ -237,7 +249,7 @@ public enum PersonSplit {
 }
 
 extension PersonSplit {
-    /// Takes a mixed BAM or CRAM apart: two Y BAMs in `folder` named `<base>_Y_<branch>.bam`, each called on YFull's
+    /// Takes a mixed BAM or CRAM apart: two Y BAMs in `folder` named `<base>_man<N>_Y_<branch>.bam`, each called on YFull's
     /// tree, and the mitochondrion's profiles. Seconds to a few minutes: only Y's and MT's reads are read.
     public static func run(_ file: URL, build: GenomeBuild?, reference: URL, samtools: URL, bcftools: URL,
                            environment: [String: String], data: URL, yfull: YFullData?, folder: URL, base: String) async throws -> Result {
@@ -283,8 +295,9 @@ extension PersonSplit {
                                                          environment: environment, data: data, yfull: yfull)
             var man = Man(label: "Man \(index + 1)", share: Double(index == 0 ? first.count : second.count) / Double(max(1, first.count + second.count)),
                           file: draft.path, yfull: calls.yfull, yleaf: calls.yleaf)
-            // Named by its branch: Dante_GFX0000002_Y_N-FT269439.bam.
-            let named = folder.appending(path: "\(base)_Y_\(man.branch.replacingOccurrences(of: "/", with: "-")).bam")
+            // Named by the man and his branch: Dante_GFX0000002_man1_Y_N-FT269439.bam. The man's number keeps two men of
+            // one branch (or two unknown) apart: by the branch alone the second file replaced the first.
+            let named = folder.appending(path: "\(base)_man\(index + 1)_Y_\(man.branch.replacingOccurrences(of: "/", with: "-")).bam")
             if named != draft {
                 try? FileManager.default.removeItem(at: named)
                 try? FileManager.default.removeItem(at: URL(fileURLWithPath: named.path + ".bai"))
@@ -297,7 +310,11 @@ extension PersonSplit {
 
         // 4. The mitochondrion's profiles.
         var profiles: [MTProfile] = []
-        if let mt = contigs.first(where: { BuildDetector.canonical($0.name) == "MT" })?.name, let namer = MTNamer.bundled(in: data) {
+        // Only a mitochondrion that is rCRS: the sites are named by its positions (hg19's Yoruba and T2T's rotated one would give
+        // false variants), so on those builds no profile is made.
+        let mtContig = contigs.first { BuildDetector.canonical($0.name) == "MT" }
+        if let mt = mtContig?.name, let length = mtContig?.length, HaplogroupFinder.mitochondrionIsRCRS(length: length, md5: nil, build: build),
+           let namer = MTNamer.bundled(in: data) {
             let pileup = try run(samtools, ["mpileup", "-A", "-Q", "20", "-q", "20", "-d", "100000", "-r", mt, "-f", reference.path, indexed], limit: 256 << 20)
             // Each profile named on YFull's MTree (haplogrep and Java did this until November 2026).
             for (share, variants) in fitMT(mtSites(pileup: pileup)) {
@@ -325,7 +342,9 @@ extension PersonSplit {
                 let joined = work.appending(path: "joined\(index).bam")
                 _ = try run(samtools, ["cat", "-o", joined.path, y.path, mtPart.path])
                 let hg = profiles[index].haplogroup?.haplogroup ?? "mt"
-                let final = folder.appending(path: "\(base)_\(men[index].label.replacingOccurrences(of: " ", with: "").lowercased())_Y_\(men[index].branch)_mt_\(hg).bam")
+                let final = folder.appending(path: "\(base)_\(men[index].label.replacingOccurrences(of: " ", with: "").lowercased())_Y_\(men[index].branch.replacingOccurrences(of: "/", with: "-"))_mt_\(hg.replacingOccurrences(of: "/", with: "-")).bam")
+                // Never over the man's own Y file, which is read here.
+                guard final != y else { throw CocoaError(.fileWriteFileExists) }
                 try? FileManager.default.removeItem(at: final)
                 _ = try run(samtools, ["sort", "-o", final.path, joined.path])
                 _ = try run(samtools, ["index", "-@", Pipelines.indexThreads, final.path])
@@ -337,7 +356,7 @@ extension PersonSplit {
             if profiles.count >= 3 {
                 let hg = profiles[2].haplogroup?.haplogroup ?? "mt"
                 let part = try mtFile(for: 2, named: "mt2.bam")
-                let final = folder.appending(path: "\(base)_woman_mt_\(hg).bam")
+                let final = folder.appending(path: "\(base)_woman_mt_\(hg.replacingOccurrences(of: "/", with: "-")).bam")
                 try? FileManager.default.removeItem(at: final)
                 _ = try run(samtools, ["sort", "-o", final.path, part.path])
                 _ = try run(samtools, ["index", "-@", Pipelines.indexThreads, final.path])

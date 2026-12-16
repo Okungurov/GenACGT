@@ -22,28 +22,52 @@ final class YFullDownloader {
     static var folder: URL { Store.supportFolder.appending(path: "yfull", directoryHint: .isDirectory) }
     var data: YFullData { YFullData(folder: Self.folder) }
 
-    /// When the tree was last compared with YFull's current version (at most every 10 minutes).
-    @ObservationIgnored private var lastCheck: Date?
+    /// YFull publishes the YTree once a month and the MTree on the 1st (13 December 2026, the person's word): once this
+    /// month's tree has come, GitHub is not asked again until the next month; until then once a day at most (Kit
+    /// `TreeSchedule`). The times are kept across launches (defaults yfull.lastCheck, yfull.lastNewTree,
+    /// yfull.lastMTreeCheck, yfull.lastNewMTree; a test store keeps them for this launch only).
+    private static func stored(_ key: String) -> Date? {
+        Store.isOverridden ? nil : UserDefaults.standard.object(forKey: key) as? Date
+    }
+    private static func store(_ date: Date, _ key: String) {
+        if !Store.isOverridden { UserDefaults.standard.set(date, forKey: key) }
+    }
+    /// When the YTree was last compared with YFull's current version.
+    @ObservationIgnored private var lastCheck: Date? = YFullDownloader.stored("yfull.lastCheck") {
+        didSet { if let lastCheck { Self.store(lastCheck, "yfull.lastCheck") } }
+    }
+    /// When a new YTree last arrived.
+    @ObservationIgnored private var lastNewTree: Date? = YFullDownloader.stored("yfull.lastNewTree") {
+        didSet { if let lastNewTree { Self.store(lastNewTree, "yfull.lastNewTree") } }
+    }
     /// When YBrowse's list was last asked for (while the positions are kept ones, again after a day: YBrowse updates every 24 hours).
     @ObservationIgnored private var lastPositionsTry: Date?
     /// Why the last preparation placed the tree with the positions known before (YBrowse not reached, or its list fell
     /// short), for Settings; nil when YBrowse's list was used. This launch only: after it, Settings says it in general.
     private(set) var positionsProblem: String?
 
-    /// Before a Y search: asks GitHub for YFull's current tree version (a few bytes) and downloads the new tree
-    /// when it has moved on, then runs `then`. Without a downloaded tree, or offline, `then` runs at once.
+    /// Before a Y search and at the daily check: asks GitHub for YFull's current tree version (a few bytes, when
+    /// `TreeSchedule` says) and downloads the new tree when it has moved on, then runs `then`. Without a downloaded tree, or offline, `then` runs at once.
     func refreshIfNewer(force: Bool = false, then: @escaping @MainActor () -> Void) {
-        guard data.isReady, !isWorking, force || lastCheck.map({ Date.now.timeIntervalSince($0) > 600 }) ?? true,
-              let url = YFullData.sources.first(where: { $0.name == "current_version.txt" })?.url else { then(); return }
-        lastCheck = .now
-        let current = data.treeVersion
-        // A tree placed with the positions known before (YBrowse not reached): YBrowse is asked again, once a day at most (Thomas Krahn: YBrowse updates every 24 hours)
+        // A tree placed with the positions known before (YBrowse not reached): YBrowse is asked again, once a day at most
+        // (Thomas Krahn: YBrowse updates every 24 hours), whatever the month's tree did
         // (not from a test store: 37 MB from YSEQ's server for a snapshot).
         let retryPositions = !Store.isOverridden && data.positionsAreKept
             && lastPositionsTry.map { Date.now.timeIntervalSince($0) > 24 * 3600 } ?? true
+        let treeDue = force || TreeSchedule.isDue(lastCheck: lastCheck, lastNew: lastNewTree)
+        guard data.isReady, !isWorking, treeDue || retryPositions,
+              let url = YFullData.sources.first(where: { $0.name == "current_version.txt" })?.url else { then(); return }
+        guard treeDue else { download(positionsOnly: true, then: then); return }
+        lastCheck = .now
+        let current = data.treeVersion
         Task {
             let version = await Self.publishedVersion(url)
-            if let version, version != current { download(then: then) }
+            if let version, version != current {
+                download {
+                    if self.data.treeVersion == version { self.lastNewTree = .now }
+                    then()
+                }
+            }
             else if retryPositions { download(positionsOnly: true, then: then) }
             else { then() }
         }
@@ -53,7 +77,13 @@ final class YFullDownloader {
 
     /// YFull's MTree, read once per version (5 MB of JSON).
     @ObservationIgnored private var mtreeCache: (version: String, tree: YFullMTree)?
-    @ObservationIgnored private var lastMTreeCheck: Date?
+    @ObservationIgnored private var lastMTreeCheck: Date? = YFullDownloader.stored("yfull.lastMTreeCheck") {
+        didSet { if let lastMTreeCheck { Self.store(lastMTreeCheck, "yfull.lastMTreeCheck") } }
+    }
+    /// When a new MTree last arrived.
+    @ObservationIgnored private var lastNewMTree: Date? = YFullDownloader.stored("yfull.lastNewMTree") {
+        didSet { if let lastNewMTree { Self.store(lastNewMTree, "yfull.lastNewMTree") } }
+    }
     private(set) var mtreeState: State = .idle
 
     /// The app's bundled data folder (set once by the model): its haplogroups folder holds the MTree shipped with the app.
@@ -108,16 +138,21 @@ final class YFullDownloader {
     }
 
     /// Before an mtDNA call (and when a session opens): with YFull's data chosen in Settings (the YTree is downloaded),
-    /// the MTree comes too, and a newer one replaces it (checked every 10 minutes at most). Offline, nothing changes.
+    /// the MTree comes too, and a newer one replaces it (checked as `TreeSchedule` says). Offline, nothing changes.
     func refreshMTreeIfNewer(force: Bool = false, then: @escaping @MainActor () -> Void) {
         guard data.isReady || data.hasMTree, mtreeState == .idle || isFailed(mtreeState),
-              force || lastMTreeCheck.map({ Date.now.timeIntervalSince($0) > 600 }) ?? true,
+              force || TreeSchedule.isDue(lastCheck: lastMTreeCheck, lastNew: lastNewMTree),
               let url = YFullData.mtreeSources.first(where: { $0.name == "mtree_version.txt" })?.url else { then(); return }
         lastMTreeCheck = .now
         let current = data.mtreeVersion
         Task {
             let version = await Self.publishedVersion(url)
-            if let version, version != current { downloadMTree(then: then) } else { then() }
+            if let version, version != current {
+                downloadMTree {
+                    if self.data.mtreeVersion == version { self.lastNewMTree = .now }
+                    then()
+                }
+            } else { then() }
         }
     }
 
@@ -132,10 +167,11 @@ final class YFullDownloader {
 
     private func isFailed(_ state: State) -> Bool { if case .failed = state { true } else { false } }
 
-    /// Both trees against GitHub's current versions, now (launch, then every 6 hours): a newer one is downloaded.
+    /// Both trees against GitHub's current versions when `TreeSchedule` says (daily until the month's tree has come) (launch, then every
+    /// 6 hours it looks): a newer one is downloaded.
     func checkForUpdates() async {
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in refreshIfNewer(force: true) { done.resume() } }
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in refreshMTreeIfNewer(force: true) { done.resume() } }
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in refreshIfNewer { done.resume() } }
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in refreshMTreeIfNewer { done.resume() } }
     }
 
     func downloadMTree(then: (@MainActor () -> Void)? = nil) {

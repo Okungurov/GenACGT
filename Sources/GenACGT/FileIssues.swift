@@ -22,13 +22,14 @@ extension AppModel {
     }
 
     /// One kind of a file's problems goes (the others stay), noted in the kit's history.
-    func dropIssues(_ kind: FileIssue.Kind, of file: URL, session id: UUID?) {
+    func dropIssues(_ kind: FileIssue.Kind, of file: URL, session id: UUID?,
+                    why: String = "The pair’s reads are in order; sizes alone are no longer taken for a problem.") {
         var all = FileResults.issues(for: file)
         guard all.contains(where: { $0.kind == kind }) else { return }
         all.removeAll { $0.kind == kind }
         FileResults.setIssues(all, for: file)
         fileIssueVersion += 1
-        note(.check, "Problem cleared: \(file.lastPathComponent)", "The pair’s reads are in order; sizes alone are no longer taken for a problem.", session: id)
+        note(.check, "Problem cleared: \(file.lastPathComponent)", why, session: id)
     }
 
     /// A file's problems as Source shows them: a FASTQ pair's are its own, kept under R1, and show on R2 too.
@@ -66,7 +67,19 @@ extension AppModel {
         let measured = workspace.alignedInputs.map { ($0.files[0], $0.files[0].lastPathComponent) }
             + workspace.artifacts.filter { !$0.isDeleted && [.bam37, .bamT2T, .bamLab, .cram].contains($0.stage) }.map { ($0.url, $0.url.lastPathComponent) }
         guard let (mixedFile, mixedName) = measured.first(where: { statsStore.stats[$0.0.path]?.mixture?.isMixed == true }),
-              let mixture = statsStore.stats[mixedFile.path]?.mixture else { return }
+              let mixture = statsStore.stats[mixedFile.path]?.mixture else {
+            // No file reads as a mix now (a file without duplicate marking is no longer judged; a build of GenACGT's
+            // reads one person): the mark the check left goes. A problem the person wrote is kind .note, untouched.
+            if measured.contains(where: { statsStore.stats[$0.0.path]?.mixture != nil }) {
+                for input in workspace.inputs {
+                    for file in input.files {
+                        dropIssues(.mixed, of: file, session: id,
+                                   why: "No file of the kit reads as more than one person’s DNA: a file whose duplicates were never marked is not judged.")
+                    }
+                }
+            }
+            return
+        }
         let finding = String(format: "DNA of more than one person: %.0f%% of %d variable sites read at odd shares (one person gives about 14%%). The lab mixed samples or the sample was contaminated.", mixture.oddShare * 100, mixture.variableSites)
         for input in workspace.inputs {
             for file in input.files {

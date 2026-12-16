@@ -69,14 +69,22 @@ public struct AlignmentStats: Sendable, Equatable, Codable {
         /// Of those, read 10–35% or 65–90%: few for one person (about 14% in a clean 30x kit), many in a mix (54% in a
         /// kit of three people).
         public var oddShare: Double
+        /// No read in the sample is marked a duplicate: the file never went through duplicate marking (WGS Extract's
+        /// T2T CRAM of TSAB0001: fixmate, sort, no markdup; 63% copies). A PCR or sequencer error copied onto three reads
+        /// of one strand passes for another person's allele (43% odd sites as it is, 12% with the copies marked), so the
+        /// share tells nothing. nil: measured before this was asked (`cached` fills it in from the sample).
+        public var duplicatesUnmarked: Bool?
 
-        public init(variableSites: Int, oddShare: Double) {
+        public init(variableSites: Int, oddShare: Double, duplicatesUnmarked: Bool? = nil) {
             self.variableSites = variableSites
             self.oddShare = oddShare
+            self.duplicatesUnmarked = duplicatesUnmarked
         }
 
-        public var isMixed: Bool { variableSites >= 200 && oddShare >= 0.3 }
-        public var isDoubtful: Bool { variableSites >= 200 && oddShare >= 0.2 && !isMixed }
+        /// Whether the share can be judged at all.
+        public var isJudged: Bool { duplicatesUnmarked != true && variableSites >= 200 }
+        public var isMixed: Bool { isJudged && oddShare >= 0.3 }
+        public var isDoubtful: Bool { isJudged && oddShare >= 0.2 && !isMixed }
 
         /// samtools mpileup (with the reference) over the sample windows.
         public static func read(pileup text: String) -> Mixture {
@@ -114,7 +122,31 @@ public struct AlignmentStats: Sendable, Equatable, Codable {
                 let share = Double(alt.value) / Double(total)
                 guard share >= 0.1 else { return }
                 variable += 1
-                if share < 0.35 || (share > 0.65 && share < 0.9) { odd += 1 }
+                if share < 0.9, Self.isOdd(alt: alt.value, of: total) { odd += 1 }
+            }
+
+            /// Odd for one person's heterozygous site: its allele count lies in a 5% tail of the binomial at half (14
+            /// December 2026). At 30 reads that is 10 or fewer, or 20 or more: the 35% and 65% this was calibrated with (a
+            /// clean 30x kit about 14%, a mix of three 54%). Fixed shares made thinner kits look mixed: at 15 reads a clean
+            /// heterozygote falls outside 35–65% 30% of the time.
+            static func isOdd(alt: Int, of total: Int) -> Bool {
+                let cut = lowTail(total)
+                return alt <= cut || alt >= total - cut
+            }
+
+            /// The largest k with P(X ≤ k) ≤ 0.05 for X ~ Binomial(n, 0.5).
+            static func lowTail(_ n: Int) -> Int {
+                var term = pow(0.5, Double(n)), sum = 0.0, k = -1
+                if term == 0 {   // n over about 1,000: the normal approximation
+                    return Int((Double(n) / 2 - 1.645 * sqrt(Double(n)) / 2).rounded(.down))
+                }
+                for i in 0...n {
+                    sum += term
+                    if sum > 0.05 { break }
+                    k = i
+                    term *= Double(n - i) / Double(i + 1)
+                }
+                return k
             }
         }
     }
@@ -204,10 +236,20 @@ public struct AlignmentStats: Sendable, Equatable, Codable {
         coversGenome && SexEstimate.isUnclear(counts: contigs.lazy.map { ($0.name, Double($0.length), Double($0.mapped)) })
     }
 
-    /// Reads on the mitochondrion: false for a Y-only file (FTDNA's Big Y), which has no mtDNA to search.
+    /// Enough reads on the mitochondrion to call it: false for a Y-only file (FTDNA's Big Y), and for a Y capture whose
+    /// chrM holds only off-target reads (Genopoisk's Strelka_7: 1,062 reads, under 1x after duplicates; some Strelka kits
+    /// capture the mitochondrion, some don't). The call takes a base from 10 reads or more, so a few stray reads found
+    /// no branch on the MTree and stood as a Problem. A genome at 0.5x reads its mitochondrion at about 75x.
     public var hasMitochondrion: Bool {
-        contigs.contains { BuildDetector.canonical($0.name) == "MT" && $0.mapped > 0 }
+        contigs.contains { contig in
+            guard BuildDetector.canonical(contig.name) == "MT", contig.mapped > 0, contig.length > 0 else { return false }
+            let depth = depth(contig) ?? Double(contig.mapped) * 150 / Double(contig.length)
+            return depth >= Self.readableMTDepth
+        }
     }
+
+    /// The mitochondrion's depth (from the counts) below which it is not called.
+    public static let readableMTDepth = 20.0
 
     /// Y and MT in a genome's header with no read on them: the lab cut them out (MyHeritage's CRAM of @PersonK:
     /// 4.8x on chr1, nothing on Y or MT), so the file tells no Y or mtDNA haplogroup, and no sex. Empty for a file that
@@ -416,7 +458,10 @@ public struct AlignmentStats: Sendable, Equatable, Codable {
                                                          environment: environment, bytes: 16 << 20) { window.add($0); lines += 1 }
                 if status == 0, lines > 0 { counter.variable += window.variable; counter.odd += window.odd; anyLine = true }
             }
-            if anyLine { stats.mixture = counter.mixture }
+            if anyLine {
+                stats.mixture = counter.mixture
+                stats.mixture?.duplicatesUnmarked = sample.map { $0.duplicateShare == 0 }
+            }
         }
         return stats
     }
@@ -523,7 +568,10 @@ public struct AlignmentStats: Sendable, Equatable, Codable {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         // Older full stats without coverage rows (samtools coverage did not run): measure again.
-        guard let stats = try? decoder.decode(AlignmentStats.self, from: data), !stats.isFull || stats.hasCoverageRows else { return nil }
+        guard var stats = try? decoder.decode(AlignmentStats.self, from: data), !stats.isFull || stats.hasCoverageRows else { return nil }
+        if stats.mixture != nil, stats.mixture?.duplicatesUnmarked == nil {
+            stats.mixture?.duplicatesUnmarked = stats.sample.map { $0.duplicateShare == 0 }
+        }
         return stats
     }
 

@@ -44,15 +44,27 @@ public final class LiveReads: @unchecked Sendable {
     /// Where the running tools read the kit's reads: the first (a chain's first command reads the source) that has a BAM
     /// or FASTQ of its arguments open, at its read offset; else a FASTQ that one of them writes (samtools fastq turning a
     /// CRAM into reads), at its end. Nil when none works on reads (a download, an index build, a reference).
-    public static func place(_ running: [ToolLog.Entry],
+    /// `kit`: the kit's own folders (its Source and its results); `temp`: Temp, where only a FASTQ is read (the reads a CRAM
+    /// was unpacked into), never a build's work (its bins, their FIFOs, an unsorted BAM). Empty: any file, as before.
+    public static func place(_ running: [ToolLog.Entry], kit: [URL] = [], temp: URL? = nil,
                              position: (URL, Int32) -> Int64? = { OpenFiles.readPosition(of: $0.path, in: [$1]) }) -> Place? {
+        func allowed(_ file: URL) -> Bool {
+            guard !kit.isEmpty || temp != nil else { return true }
+            let path = file.standardizedFileURL.path
+            if kit.contains(where: { path.hasPrefix($0.standardizedFileURL.path + "/") }) { return true }
+            if let temp, path.hasPrefix(temp.standardizedFileURL.path + "/") {
+                let name = file.lastPathComponent.lowercased()
+                return [".fastq", ".fq", ".fastq.gz", ".fq.gz"].contains { name.hasSuffix($0) }
+            }
+            return false
+        }
         for entry in running {
-            for file in readFiles(entry.arguments, written: false) where !file.isCRAM && !isDataless(file) {
+            for file in readFiles(entry.arguments, written: false) where !file.isCRAM && !isDataless(file) && allowed(file) {
                 if let offset = position(file, entry.pid) { return Place(file: file, offset: offset) }
             }
         }
         for entry in running {
-            for file in readFiles(entry.arguments, written: true) where !isDataless(file) {
+            for file in readFiles(entry.arguments, written: true) where !isDataless(file) && allowed(file) {
                 let size = InputScanner.size(file)
                 if size > 0 { return Place(file: file, offset: size, writing: true) }
             }
@@ -71,8 +83,23 @@ public final class LiveReads: @unchecked Sendable {
             guard isOutput == written else { return nil }
             let name = argument.lowercased()
             let kinds = [".bam", ".cram", ".fastq", ".fq", ".fastq.gz", ".fq.gz"]
-            return kinds.contains { name.hasSuffix($0) } ? URL(fileURLWithPath: argument) : nil
+            guard kinds.contains(where: { name.hasSuffix($0) }), !isSpecialFile(argument) else { return nil }
+            return URL(fileURLWithPath: argument)
         }
+    }
+
+    /// A plain file only: never a FIFO, whose bytes a read takes from the tool at its other end (15 December 2026: the
+    /// sorted bins flow into markdup through FIFOs named s0005.bam; the Dock's reading opened one, took bytes from the
+    /// stream, and `genacgt-bins cat` read a damaged block: "BGZF block too large", two whole builds failed on the M5).
+    static func isRegularFile(_ path: String) -> Bool {
+        var info = stat()
+        return stat(path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFREG
+    }
+
+    /// There, and not a plain file (a FIFO, a device).
+    static func isSpecialFile(_ path: String) -> Bool {
+        var info = stat()
+        return stat(path, &info) == 0 && (info.st_mode & S_IFMT) != S_IFREG
     }
 
     /// Kept only in iCloud: never opened (that would download it).
@@ -121,7 +148,7 @@ public final class LiveReads: @unchecked Sendable {
 
     /// What the file is, by its first bytes: BGZF (gzip with the BC field) holding a BAM or FASTQ, one gzip stream, or text.
     static func kind(of file: URL) -> Kind? {
-        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        guard isRegularFile(file.path), let handle = try? FileHandle(forReadingFrom: file) else { return nil }
         defer { try? handle.close() }
         guard let head = try? handle.read(upToCount: 1 << 16), head.count >= 4 else { return nil }
         let bytes = [UInt8](head)

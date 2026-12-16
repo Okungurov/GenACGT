@@ -22,7 +22,7 @@ public struct KitCard: Sendable, Equatable, Codable {
             self.value = value
             self.source = source
             self.origin = origin ?? Origin(source: source)
-            let parsed = Self.parse(source)
+            let parsed = file != nil && tree != nil ? (file: file, tree: tree) : Self.parse(source)
             self.file = file ?? parsed.file
             self.tree = tree ?? parsed.tree
         }
@@ -39,18 +39,23 @@ public struct KitCard: Sendable, Equatable, Codable {
             // A conclusion of GenACGT's stored as the lab's before `.inferred` existed is read as GenACGT's.
             let fromSource = Origin(source: source)
             origin = stored == .file && fromSource == .inferred ? .inferred : stored ?? fromSource
-            let parsed = Self.parse(source)
-            file = (try? c.decodeIfPresent(String.self, forKey: .file)) ?? parsed.file
-            tree = (try? c.decodeIfPresent(String.self, forKey: .tree)) ?? parsed.tree
+            let storedFile = try? c.decodeIfPresent(String.self, forKey: .file)
+            let storedTree = try? c.decodeIfPresent(String.self, forKey: .tree)
+            let parsed = storedFile != nil && storedTree != nil ? (file: storedFile, tree: storedTree) : Self.parse(source)
+            file = storedFile ?? parsed.file
+            tree = storedTree ?? parsed.tree
         }
 
         /// The file and tree in the words GenACGT wrote them in: "YFull tree v14.06.0 on x.bam", "YFull MTree v1.02…, 46
         /// mutations on the path; haplogrep (PhyloTree) H1 on x.bam: quality …", "the build of x.bam", "… split from x.bam".
+        /// Most sources ("typed", "@RG CN") name neither: a plain look for the words comes first, since every fact made or
+        /// decoded asks and a Swift regex is slow (a sixth of the main thread's work at launch, 16 December 2026).
         static func parse(_ source: String) -> (file: String?, tree: String?) {
             var tree: String?
-            if let m = source.firstMatch(of: /^YFull (?:M)?[Tt]ree v([^ ,]+)/) { tree = String(m.1) }
+            if source.hasPrefix("YFull "), let m = source.firstMatch(of: /^YFull (?:M)?[Tt]ree v([^ ,]+)/) { tree = String(m.1) }
             var file: String?
-            if let m = source.firstMatch(of: /(?: on | split from |the build of )([^ :;()]+\.(?:bam|cram|txt|csv|vcf|vcf\.gz|zip))/) {
+            if source.contains(" on ") || source.contains(" split from ") || source.contains("the build of "),
+               let m = source.firstMatch(of: /(?: on | split from |the build of )([^ :;()]+\.(?:bam|cram|txt|csv|vcf|vcf\.gz|zip))/) {
                 file = String(m.1)
             }
             return (file, tree)
@@ -105,7 +110,7 @@ public struct KitCard: Sendable, Equatable, Codable {
 
     public enum Key: String, Sendable, Codable, CaseIterable {
         case person, lab, kitID, sample, testDate, instrument, instrumentID, runNumber, flowcells, runs, lanes, platform,
-             library, readLength, readPairs, q30, coverage, sex, yCoverage, yHaplogroup, yChip, mtHaplogroup, mtChip, haploBuild, indexSequence, sourceFormat, sourceBuild, labAligner, reference, size, testType, health, haploFrom, cutOut, labReport, material, extraction, libraryKit, captureKit
+             library, readLength, readPairs, q30, coverage, sex, yCoverage, yHaplogroup, yChip, mtHaplogroup, mtChip, haploBuild, indexSequence, sourceFormat, sourceBuild, labAligner, reference, size, testType, health, haploFrom, cutOut, labReport, material, extraction, libraryKit, captureKit, mtBuild
 
         public var title: String {
             switch self {
@@ -148,6 +153,7 @@ public struct KitCard: Sendable, Equatable, Codable {
             case .extraction: "Extraction"
             case .libraryKit: "Library prep"
             case .captureKit: "Capture kit"
+            case .mtBuild: "mtDNA read on"
             }
         }
     }
@@ -237,6 +243,8 @@ public struct KitCard: Sendable, Equatable, Codable {
 
     /// The Y is man 1's of a mixed sample taken apart: the whole file's Y (both men at once) never replaces it.
     public var yIsFromSplit: Bool { origin(.yHaplogroup) == .split }
+    /// A mixed sample's mtDNA: the biggest profile, given to man 1 (`takeHaplogroups`).
+    public var mtIsFromSplit: Bool { origin(.mtHaplogroup) == .split }
 
     /// "Lab": what GenACGT writes as @RG CN and into file names when the lab is not known. It is no lab.
     public static let placeholderLab = "Lab"
@@ -282,7 +290,21 @@ public struct KitCard: Sendable, Equatable, Codable {
             replace(.mtHaplogroup, mt + "?", source: "the biggest mtDNA profile of the mixed sample, given to \(man.label) by share",
                     origin: .split, file: splitFile ?? file)
             facts.removeAll { $0.key == .mtChip }
-        } else if let mt = found.mt {
+        } else {
+            takeMT(found, file: file, name: name, build: build)
+        }
+    }
+
+    /// The mtDNA call of `file`, which may be another file than the Y's (9 December 2026: mtDNA from GRCh38 first, the Y from
+    /// T2T): its build is kept as mtBuild only when it differs from the Y's (`haploBuild`).
+    public mutating func takeMT(_ found: HaplogroupResults, file: String, name: String? = nil, build: String?) {
+        let shown = name ?? file
+        if let build, build != self[.haploBuild] {
+            replace(.mtBuild, build, source: "the build of \(shown)", origin: .haplogroup, file: file)
+        } else {
+            facts.removeAll { $0.key == .mtBuild }
+        }
+        if let mt = found.mt {
             // YFull's MTree name when it is placed (deeper than PhyloTree's), haplogrep's otherwise.
             let haplogrep = mt.isClassified ? String(format: "haplogrep (PhyloTree) %@ on %@: quality %.2f, %d variants", mt.haplogroup, shown, mt.quality, mt.variants)
                                             : "\(mt.variants) variants on \(shown)"
@@ -379,7 +401,7 @@ public struct KitCard: Sendable, Equatable, Codable {
                                   "gz", "bz2", "ora", "bai", "crai", "csi", "json", "txt", "csv", "vcf", "zip", "lanes", "lane", "sample",
                                   // A pipeline's steps in a file name ("ULMEDCB00001.md.cram": duplicates marked), no person.
                                   "md", "dedup", "markdup", "rmdup", "sorted", "sort", "recal", "bqsr", "final", "realigned", "aligned",
-                                  "filtered", "merged", "b37", "hs37d5", "primary", "analysis",
+                                  "filtered", "merged", "b37", "hs37d5", "primary", "analysis", "partial",
                                   // A lab's name in its file names ("…-WGS-Sequencing_com-11-07-26.1.fq.gz").
                                   "sequencing", "com", "sequencingcom",
                                   // An aligner in a file name (YSEQ's "00000_bwa-mem_hg38_sorted.bam").
@@ -426,6 +448,8 @@ public struct KitCard: Sendable, Equatable, Codable {
             // The padded sample and the flow cell joined, as the file name was cut before Biocampus's names were known.
             || (fact.key == .kitID && fact.source == "file name" && fact.value.wholeMatch(of: /\d{12}-[A-Z0-9]+/) != nil)
             || (fact.key == .person && fact.source.hasPrefix("folder or file name") && person(around: "\u{1}", in: ["\u{1}." + fact.value]) == nil)
+            // A person read from a build's half-written file (x_GRCh38_partial.bam in Source, 15 December 2026).
+            || (fact.key == .person && fact.source.hasPrefix("folder or file name") && fact.value.split(separator: " ").contains("partial"))
             // A read group's empty value (DRAGEN's PL0, LB0, PU0) kept on a card made before it was told apart.
             || (fact.key == .platform && isPlaceholder(fact.value, tag: "PL"))
             || (fact.key == .library && isPlaceholder(fact.value, tag: "LB"))
@@ -435,7 +459,7 @@ public struct KitCard: Sendable, Equatable, Codable {
 
     /// A fact read from a lab file's header or statistics (it follows the files; haplogroups are kept apart).
     public static func isFromFiles(_ fact: Fact) -> Bool {
-        guard ![.yHaplogroup, .yChip, .mtHaplogroup, .mtChip, .haploBuild, .haploFrom, .person].contains(fact.key) else { return false }
+        guard ![.yHaplogroup, .yChip, .mtHaplogroup, .mtChip, .haploBuild, .mtBuild, .haploFrom, .person].contains(fact.key) else { return false }
         return fact.origin == .file || fact.origin == .statistics || fact.origin == .inferred
     }
 
@@ -501,9 +525,9 @@ public struct KitCard: Sendable, Equatable, Codable {
         return "WGS" + match.1
     }
 
-    public static func lab(forKitID kit: String) -> String? {
+    public static func lab(forKitID kit: String, inName: Bool = false) -> String? {
         // The labs and their kit-ID patterns are in BundledResources/labs/catalog.json (`LabCatalog`).
-        if let lab = LabCatalog.shared.lab(forKitID: kit) { return lab }
+        if let lab = LabCatalog.shared.lab(forKitID: kit, inName: inName) { return lab }
         // Biocampus's padded sample number as a kit ID: 000006543210 is kit 654321.
         if biocampusKit(sample: kit) != nil { return "Biocampus" }
         return nil
@@ -609,12 +633,12 @@ public struct KitCard: Sendable, Equatable, Codable {
                 card.add(.sample, sample, source: "file name")
             } else if let kit = stem.components(separatedBy: CharacterSet(charactersIn: "_.")).first, kit.count >= 3 {
                 card.add(.kitID, kit, source: "file name")
-                card.add(.lab, lab(forKitID: kit), source: "kit ID pattern")
+                card.add(.lab, lab(forKitID: kit, inName: true), source: "kit ID pattern")
             }
             // The file says only the lab's sample name (brg3_L00_R1.fq.gz): the kit's folder, or the one above, may hold its ID.
             if card[.lab] == nil, let folder = folderKit(of: file) {
                 card.replace(.kitID, folder.kit, source: "folder name (\(folder.name))")
-                card.add(.lab, lab(forKitID: folder.kit), source: "kit ID pattern")
+                card.add(.lab, lab(forKitID: folder.kit, inName: true), source: "kit ID pattern")
                 if let sample = stem.components(separatedBy: CharacterSet(charactersIn: "_.")).first, sample != folder.kit {
                     card.add(.sample, sample, source: "file name")
                 }
@@ -630,8 +654,8 @@ public struct KitCard: Sendable, Equatable, Codable {
         for _ in 0..<2 {
             let name = folder.lastPathComponent
             let bare = name.hasPrefix("@") ? String(name.dropFirst()) : name
-            if lab(forKitID: bare) != nil { return (bare, name) }
-            if let part = bare.split(whereSeparator: { "-_.".contains($0) }).map(String.init).first(where: { lab(forKitID: $0) != nil }) {
+            if lab(forKitID: bare, inName: true) != nil { return (bare, name) }
+            if let part = bare.split(whereSeparator: { "-_.".contains($0) }).map(String.init).first(where: { lab(forKitID: $0, inName: true) != nil }) {
                 return (part, name)
             }
             folder = folder.deletingLastPathComponent()
@@ -752,9 +776,9 @@ public struct KitCard: Sendable, Equatable, Codable {
         let ftdna = isFTDNAPipeline(forensics.programs.compactMap(\.commandLine))
         if ftdna { card.add(.lab, "FTDNA", source: "its storage in @PG (ftdna_customer_files)") }
         // A sample name like "WGSE" (WGS Extract’s) is no kit ID; a Nebula or Dante kit ID in the file name comes first ("OK_NG00000001-T2T.cram").
-        if let kit = input.files[0].lastPathComponent.split(whereSeparator: { "-_.".contains($0) }).map(String.init).first(where: { lab(forKitID: $0) != nil }) {
+        if let kit = input.files[0].lastPathComponent.split(whereSeparator: { "-_.".contains($0) }).map(String.init).first(where: { lab(forKitID: $0, inName: true) != nil }) {
             card.add(.kitID, kit, source: "file name")
-            card.add(.lab, lab(forKitID: kit), source: "kit ID pattern")
+            card.add(.lab, lab(forKitID: kit, inName: true), source: "kit ID pattern")
         }
 
         // Biocampus (MGI DNBSEQ) pads its kit number to 12 digits with a 0 after it: SM "000001234560" is kit 123456.

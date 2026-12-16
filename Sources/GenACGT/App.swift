@@ -15,7 +15,7 @@ import SwiftUI
 @main
 struct GenACGTApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var model = AppModel(vault: Store.openVault())
+    @State private var model: AppModel
     @ObservedObject private var menu = MenuState.shared
 
     init() {
@@ -24,6 +24,20 @@ struct GenACGTApp: App {
         let off = MallocLargeCache.isOffForThisProcess
         MallocLargeCache.keepToThisProcess()
         AppModel.log.notice("malloc's large cache \(off ? "off" : "on", privacy: .public) for GenACGT itself")
+        // One copy per database, then the database itself, both before SwiftUI builds the window (13 December 2026).
+        // A second copy downloaded into the same files as the first (#23). And `openVault`'s alert for a database that
+        // doesn't open needs a run loop of its own: run from a lazy @State during SwiftUI's first update, it aborted in
+        // AttributeGraph and was never seen (#22).
+        Store.claimDatabase()
+        // This launch's tools, cloned out of the app before anything finds them: a `brew upgrade` that swaps GenACGT.app
+        // under a run no longer changes the tools its later steps start (#25).
+        if ProcessInfo.processInfo.environment[BinaryCatalog.overrideKey]?.isEmpty != false,
+           let bundled = BinaryCatalog.locate(resourceURL: Bundle.main.resourceURL),
+           let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
+           let copy = LaunchTools.snapshot(of: bundled, into: caches.appending(path: "com.genacgt.app/tools", directoryHint: .isDirectory)) {
+            setenv(BinaryCatalog.overrideKey, copy.path, 1)
+        }
+        _model = State(initialValue: AppModel(vault: Store.openVault()))
     }
 
     var body: some Scene {
@@ -264,6 +278,9 @@ struct GenACGTApp: App {
                 Button("Optimize This Kit’s Disk Space…") { model.showsOptimize = true }
                     .keyboardShortcut("o", modifiers: [.command, .option])
                     .disabled(!menu.hasSession || menu.running)
+                Button("Move Whole Kit…") { model.chooseWholeKitArchive() }
+                    .keyboardShortcut("k", modifiers: [.command, .option, .control])
+                    .disabled(!menu.hasSession || menu.running)
                 Button("Cancel Move") { model.cancelMove() }
                     .keyboardShortcut(".", modifiers: [.command, .option])
                     .disabled(model.moving == nil)
@@ -275,6 +292,9 @@ struct GenACGTApp: App {
                     .disabled(!menu.hasSession || menu.running)
                 Button("Put the Lab’s Files in a Folder…") { model.tuckLabFilesFromMenu() }
                     .keyboardShortcut("f", modifiers: [.command, .option, .control])
+                    .disabled(!menu.hasSession || menu.running)
+                Button("Split Folder into Kits…") { model.splitIntoKitsFromMenu() }
+                    .keyboardShortcut("l", modifiers: [.command, .option, .control])
                     .disabled(!menu.hasSession || menu.running)
                 Divider()
                 Button("Cache and Uninstall…") { model.showSettings(.storage) }
@@ -347,6 +367,7 @@ struct GenACGTApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NetworkPath.start()
         // Started from a terminal, the process is not a foreground app yet.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
@@ -366,9 +387,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static var address: ((URL) -> Void)?
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls where url.scheme == "genacgt" { AppDelegate.address?(url) }
-        for url in urls where url.hasDirectoryPath || (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-            AppDelegate.openFolder?(url)
-        }
+        // A folder, or one file of reads (a lab's CRAM in Downloads, #9): `AppModel.openKit(file:)` finds or makes its folder.
+        for url in urls where url.isFileURL { AppDelegate.openFolder?(url) }
     }
 
     /// The running run's title, and how to stop it: set by the main window.
@@ -406,9 +426,9 @@ enum Store {
     }
 
     /// True when APP_STORE points somewhere else (tests, snapshots, seed data).
-    static var isOverridden: Bool {
-        !(ProcessInfo.processInfo.environment["APP_STORE"] ?? "").isEmpty
-    }
+    /// Read once: views ask it while drawing, and building the whole environment each time was a sixth of the bottom
+    /// bar's cost at rest (15 December 2026).
+    static let isOverridden: Bool = !(ProcessInfo.processInfo.environment["APP_STORE"] ?? "").isEmpty
 
     private static var homeSupport: URL {
         URL.applicationSupportDirectory.appending(path: "GenACGT", directoryHint: .isDirectory)
@@ -500,6 +520,35 @@ enum Store {
     /// Panels made from raw data files.
     static var importedPanels: URL { supportFolder.appending(path: "manifests", directoryHint: .isDirectory) }
 
+
+    /// The lock this copy holds on its database (`claimDatabase`): kept open until the process ends.
+    nonisolated(unsafe) private static var databaseLock: Int32?
+
+    /// One copy of GenACGT per database (`InstanceLock`). A second copy (another GenACGT.app, `open -n`, the binary run in
+    /// Terminal) brings the first forward and quits before it touches anything; one with a test store (APP_STORE) says so
+    /// and quits with 1. A disk that takes no locks runs without one, as before.
+    static func claimDatabase() {
+        // A test store's lock lies beside it; the person's in Application Support/GenACGT, which a database move at this
+        // launch (`prepareDatabase`, after the lock) or a chosen database folder never changes.
+        let file = isOverridden ? InstanceLock.file(for: url) : homeSupport.appending(path: ".GenACGT.lock")
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        switch InstanceLock.acquire(file) {
+        case .held(let fd):
+            databaseLock = fd
+        case .unavailable(let why):
+            AppModel.log.error("no lock on \(file.path, privacy: .public): \(why, privacy: .public); running without one")
+        case .taken:
+            AppModel.log.notice("another GenACGT has \(url.path, privacy: .public) open: it comes forward and this copy quits")
+            if isOverridden {
+                FileHandle.standardError.write(Data("Another GenACGT has \(url.path) open.\n".utf8))
+                exit(1)
+            }
+            let me = ProcessInfo.processInfo.processIdentifier
+            NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "com.genacgt.app")
+                .first { $0.processIdentifier != me }?.activate()
+            exit(0)
+        }
+    }
 
     static func openVault() -> SessionVault {
         prepareDatabase()

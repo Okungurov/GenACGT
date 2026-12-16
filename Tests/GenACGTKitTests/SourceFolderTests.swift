@@ -27,10 +27,18 @@ struct SourceFolderTests {
 
     @Test("A root whose one kit folder holds only GenACGT's result folders is that kit's folder")
     func kitResultsOnly() throws {
-        let root = try tree([], folders: ["personu/PersonU-GenACGT-BAM", "2TB-GenACGT-FASTQ"])
-        defer { try? FileManager.default.removeItem(at: root) }
-        // The root's own results folder (2TB-GenACGT-FASTQ) is never a kit's folder.
+        let outer = try tree([], folders: ["2TB/personu/PersonU-GenACGT-BAM", "2TB/2TB-GenACGT-FASTQ"])
+        defer { try? FileManager.default.removeItem(at: outer) }
+        let root = outer.appending(path: "2TB")
+        // The root's own results folder (2TB-GenACGT-FASTQ, named for the root) is never a kit's folder.
         #expect(SourceFolder.narrowed(root).lastPathComponent == "personu")
+    }
+
+    @Test("A kit's folder with Cram and its own GenACGT folders beside stays as chosen")
+    func kitFolderWithItsResultsStays() throws {
+        let root = try tree(["Cram/PersonA_T2T.cram"], folders: ["PersonA-GenACGT-BAM", "PersonA-GenACGT-Microarray"])
+        defer { try? FileManager.default.removeItem(at: root) }
+        #expect(SourceFolder.narrowed(root) == root)
     }
 
     @Test("A folder with reads of its own stays as chosen")

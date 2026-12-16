@@ -35,6 +35,30 @@ What GenACGT takes from WGS Extract (GPL-3):
 - WGS Extract's settings for the mitochondrion's pileup, and its Stats page as the model for GenACGT's statistics; the
   Stats reports WGS Extract wrote beside a BAM are read and kept.
 
+## Thank you, Valery Metov
+
+**Valery Metov** ([valalav](https://github.com/valalav)) brought Oleg into this world and helps him find his way in
+it. He works on the Y chromosome himself: an interactive atlas of the Y-DNA branch
+[J-Y94477](https://github.com/valalav/j-y94477), [Yleaf-T2T](https://github.com/valalav/Yleaf-T2T), and
+[DNA-utils-universal](https://github.com/valalav/DNA-utils-universal), tools for Y-STR markers and haplogroups.
+
+On 14 December 2026 he read GenACGT's code through and sent a review of 28 points. What it changed:
+
+- Two kits' files of the same name and size no longer share or overwrite each other's results, health ones included.
+- A health reading never starts, or keeps what it found, without the person's consent.
+- Split by Person no longer writes one man's file over the other's.
+- Two changes in one recessive gene are shown to discuss with a doctor, not as a carrier's.
+- Recurrent Y SNPs, a thin or ancient mitochondrion, AncestryDNA's chromosome numbers, a man's X and Y in health
+  calls, a damaged BGZF block, and the mixed-sample check at lower coverage are read correctly.
+
+The same day he sent his per-locus quality reference for Y-STR and Y-SNP calls, and GenACGT's quality of the Y's markers
+is built on it (`docs/YQUALITY.md`): a status with its reasons instead of a score, the ancestral and derived alleles
+named, never taken from the reference, deletions counted against a call, the depth a known marker needs, and a rejection
+ledger for every marker set aside. With it 31,000 markers that misled every kit were found and set aside, among them the
+IJ markers that led an N man into IJ. His Y-STR layers are the plan for GenACGT's STRs (`docs/YSTR.md`).
+
+Thank you, Valery.
+
 ## Thank you
 
 - **Heng Li**, for [bwa](https://github.com/lh3/bwa), [minibwa](https://github.com/lh3/minibwa) (with **Nils Homer**),
@@ -101,6 +125,8 @@ Foundation). GenACGT carries none of them, but its tools could not run without t
   YFull's MTree, and calls kept from before still carry haplogrep's name. What a chip test reports for a mitochondrion
   is named on haplogrep's rCRS-oriented copy of PhyloTree 17, by haplogrep's weighted Kulczynski measure, ported to
   Swift. Weissensteiner et al., [HaploGrep 2, Nucleic Acids Res 2016](https://doi.org/10.1093/nar/gkw233).
+- **Valery Metov's per-locus quality reference** (14 December 2026): the design of GenACGT's Y marker quality, a
+  status and reasons per marker and per site (`YMarkerQuality`, `docs/YQUALITY.md`).
 
 ## Data GenACGT ships or downloads
 

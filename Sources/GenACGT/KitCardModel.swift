@@ -24,7 +24,7 @@ extension AppModel {
         // A kit ID a file carries with source "session" is the identity GenACGT wrote: the folder's name when nothing better was
         // known ("personu" stood above the lab's GFX0000001 for good). The lab's own kit ID in SM comes before it.
         let kitID = (card.fact(.kitID)?.source == "session" ? sampleKit : nil) ?? card[.kitID] ?? sampleKit
-        return KitIdentity(lab: card[.lab] ?? kitID.flatMap(KitCard.lab(forKitID:)) ?? KitCard.placeholderLab,
+        return KitIdentity(lab: card[.lab] ?? kitID.flatMap { KitCard.lab(forKitID: $0) } ?? KitCard.placeholderLab,
                            kitID: kitID ?? KitIdentity.clean(session.name))
     }
 
@@ -102,17 +102,27 @@ extension AppModel {
             let keepStored = stored != nil && session.kitCard != nil
                 && (shownResults?.isKept == true || (rank.map { $0 < stored! && $0.file != stored!.file } ?? true))
             if keepStored, let kept = session.kitCard {
-                for key in [KitCard.Key.yHaplogroup, .yChip, .mtHaplogroup, .mtChip, .haploBuild, .haploFrom] {
+                for key in [KitCard.Key.yHaplogroup, .yChip, .mtHaplogroup, .mtChip, .haploBuild, .mtBuild, .haploFrom] {
                     if let fact = kept.fact(key) { card.facts.removeAll { $0.key == key }; card.facts.append(fact) }
+                }
+                // The mtDNA follows its own rule (the Y's file, else GRCh38) even while the Y stays with a better file that is gone.
+                if !card.mtIsFromSplit, let mt = StatsSource.forMT(workspace), let found = haploStore.results[mt.id], found.mt != nil {
+                    card.takeMT(found, file: mt.url.lastPathComponent, build: (found.genomeBuild ?? mt.build)?.short)
                 }
             } else if let shown = shownResults {
                 let name = shown.isKept ? "\(shown.file) (kept; the file is gone)" : shown.file
                 // A mixed sample taken apart (its split kept with the file): the header shows its main person, man 1.
                 // The split of the file the calls came from, else of the mixed lab file (a build made from mixed reads).
-                let splitFile = haplo.flatMap { personSplit(for: $0.url) != nil ? $0.url : nil } ?? mixedLabFile?.files[0]
-                let split = splitFile.flatMap { personSplit(for: $0) }
+                // Each split read once: a database read and a decode, on every drawing of the header.
+                let haploSplit = haplo.flatMap { personSplit(for: $0.url) }
+                let splitFile = haploSplit != nil ? haplo?.url : mixedLabFile?.files[0]
+                let split = haploSplit ?? splitFile.flatMap { personSplit(for: $0) }
                 card.takeHaplogroups(shown.results, file: shown.file, name: name, build: shown.build, split: split,
                                      splitFile: splitFile?.lastPathComponent)
+                // The mtDNA from its own file (`StatsSource.forMT`) when that is another than the Y's; a split sample's stays the split's.
+                if split == nil, let mt = haploStore.shownMT(workspace), mt.file != shown.file {
+                    card.takeMT(mt.results, file: mt.file, build: mt.build)
+                }
                 // The lab's original file (Original), or one GenACGT made or an earlier build of yours (Yours). A file that
                 // is gone counts by its record: GenACGT made it when an artifact record names it, else it is the lab's.
                 let input = workspace.inputs.first { $0.files.first?.lastPathComponent == shown.file }
@@ -163,7 +173,11 @@ extension AppModel {
             // What kind of test: a genome when the lab sent reads.
             if !workspace.inputs.isEmpty {
                 let measured = workspace.alignedInputs.compactMap { statsStore.stats[$0.files[0].path] }
-                let yOnly = workspace.fastqInputs.isEmpty && !measured.isEmpty && measured.allSatisfy { !$0.coversGenome && ($0.isYMTCut || ($0.yDepth ?? 0) > 1) }
+                // A whole genome of the kit's own (the CRAM that replaced the lab's BAM, a build from the lab's reads) makes
+                // it a genome, though the lab's file left here is a Y and MT cut (PersonA-NG00000003: Nebula 35x).
+                let ownGenome = StatsSource.all(workspace).contains { !$0.isPartBuild && statsStore.stats[$0.id]?.coversGenome == true }
+                let yOnly = workspace.fastqInputs.isEmpty && !ownGenome && !measured.isEmpty
+                    && measured.allSatisfy { !$0.coversGenome && ($0.isYMTCut || ($0.yDepth ?? 0) > 1) }
                 if yOnly {
                     // Y only: FTDNA's Big Y (Y-700 reads 150 bp, the older Y-500 100 bp), else a Y and MT cut of a genome.
                     let names = workspace.inputs.flatMap(\.files).map { $0.lastPathComponent.lowercased() }
@@ -182,6 +196,10 @@ extension AppModel {
                     // A Y capture (Genopoisk's Strelka) reads Y many times deeper than the rest: a Y test, not a low-pass genome.
                     if !card.isCapture, let genome = measured.first(where: \.coversGenome), let y = genome.yDepth,
                        let depth = genome.meanDepth, depth > 0, y / depth >= KitCard.yCaptureRatio {
+                        // A kit whose ID tells no lab (Strelka_7) still says Strelka in its library (@RG LB): that is Genopoisk's.
+                        if card[.lab] == nil, let lab = LabCatalog.shared.lab(forYCaptureLibrary: card[.library]) {
+                            card.add(.lab, lab, source: "the library name in @RG LB (\(card[.library] ?? ""))")
+                        }
                         card.replace(.testType, KitCard.yCaptureTest(lab: card[.lab]),
                                      source: String(format: "chrY read at %.1fx against %.1fx over the genome: a library enriched for the Y", y, depth))
                     } else if !card.isCapture {
@@ -243,7 +261,7 @@ extension AppModel {
                     card.replace(.health, KitQuality.report(stats, md5Matches: md5, build: lab.build, file: workspace.fileStatus(lab.url)).summary,
                                  source: "Source Quality of \(lab.url.lastPathComponent)" + (stats.isFull ? "" : " (a read sample; the whole file next)"))
                 } else if let y = stats.yDepth {
-                    card.replace(.health, KitQuality.yOnlySummary(y),
+                    card.replace(.health, KitQuality.yOnlySummary(y, read: KitQuality.yRead(stats, build: lab.build)),
                                  source: "a Y-only file: \(lab.url.lastPathComponent)")
                 }
             }
@@ -350,6 +368,8 @@ extension AppModel {
     }
 
     func storeKitCard(for session: WGSSession) {
+        // Several people's kits loose in Source: their facts mixed are nobody's card.
+        if let workspace, workspace.sessionID == session.id, !workspace.looseKits.isEmpty { return }
         let card = kitCard(for: session)
         let old = session.kitCard
         // Named after its Source folder ("123456-kit", "PersonM-GFX0000002") unless the person named it.

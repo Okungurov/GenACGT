@@ -52,6 +52,8 @@ if [[ -n "$stale" ]]; then
   fi
   touch "$bin"
 fi
+# The empty folders swift build leaves in the temporary folder (an hour old) go.
+"$here/tools/sweep_build_temp.sh"
 
 # The Applications folder Finder shows (9 December 2026, the person's wish); an admin writes it with no password.
 apps=/Applications; [[ -w "$apps" ]] || apps="$HOME/Applications"
@@ -62,6 +64,11 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/$name"
 # Release builds drop local debug symbols (the binary shrinks by about a third); crash logs keep function names.
 [[ "$config" == "release" ]] && strip -x "$app/Contents/MacOS/$name"
+# genacgt-bins (Sources/genacgt-bins, C): a build's sort by position in bins (SortBins); found beside the app's executable.
+if [[ -x "$scratch/$config/genacgt-bins" ]]; then
+  cp "$scratch/$config/genacgt-bins" "$app/Contents/MacOS/genacgt-bins"
+  [[ "$config" == "release" ]] && strip -x "$app/Contents/MacOS/genacgt-bins"
+fi
 sed -e "s/__BUILD__/$(date +%Y%m%d%H%M)/" "$here/Info.plist.in" > "$app/Contents/Info.plist"
 # The icon: Icon/AppIcon.icon -> Resources/Assets.car + AppIcon.icns, rebuilt when it changed.
 if [[ -d "$here/Icon/AppIcon.icon" ]] && ! xcrun --find actool >/dev/null 2>&1 && [[ ! -f "$here/Resources/Assets.car" ]]; then
@@ -114,6 +121,7 @@ if [[ -d "$app/Contents/Resources/BundledResources" ]]; then
   done < <(find "$app/Contents/Resources/BundledResources" -type f -print0)
   echo "bundled tools: $tools Mach-O files signed"
 fi
+[[ -f "$app/Contents/MacOS/genacgt-bins" ]] && { codesign --force --sign "$identity" --timestamp=none "$app/Contents/MacOS/genacgt-bins" 2>&1 | grep -v "replacing existing signature" || true; }
 codesign --force --sign "$identity" "$app" 2>&1 | grep -v "replacing existing signature" || true
 echo "installed $app (signed: ${identity})"
 
@@ -154,6 +162,11 @@ if [[ " $* " == *" --open "* ]]; then
     osascript -l JavaScript -e "ObjC.import('AppKit'); \$.NSRunningApplication.runningApplicationWithProcessIdentifier($pid).terminate" >/dev/null 2>&1 || true
   done
   for _ in {1..40}; do pgrep -x "$name" >/dev/null || break; sleep 0.5; done
+  # An open alert keeps the app from quitting; opening it then only brought the old copy forward, said nowhere.
+  if pgrep -x "$name" >/dev/null; then
+    echo "$name did not quit (an alert or sheet open in it?): the new build is installed but not running. Close it and run again." >&2
+    exit 1
+  fi
   # The copy an earlier build.sh put in ~/Applications goes once it has quit, so Launchpad and Spotlight list one GenACGT
   # (a link there, Homebrew's, is not this script's).
   old="$HOME/Applications/$name.app"

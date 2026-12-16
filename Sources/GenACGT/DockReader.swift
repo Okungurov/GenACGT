@@ -41,14 +41,25 @@ final class DockReader {
     private let live = LiveReads()
     private var sampling = false
     private var sampled = Date.distantPast
-    private static let sampleEvery: TimeInterval = 6, readsPerSample = 6
+    private static let sampleEvery: TimeInterval = 20, readsPerSample = 12
 
     /// The Dock shows the reading now (the self-test asks).
     var isReading: Bool { showing && NSApp.dockTile.contentView === view }
 
+    /// The screens are dark or the session is not on screen (locked, another user).
+    private var unseen = false
+    private var observers: [NSObjectProtocol] = []
+
     func start(model: AppModel) {
         guard watch == nil else { return }
         self.model = model
+        let center = NSWorkspace.shared.notificationCenter
+        for (name, value) in [(NSWorkspace.screensDidSleepNotification, true), (NSWorkspace.screensDidWakeNotification, false),
+                              (NSWorkspace.sessionDidResignActiveNotification, true), (NSWorkspace.sessionDidBecomeActiveNotification, false)] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.unseen = value }
+            })
+        }
         watch = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.check() }
         }
@@ -64,7 +75,10 @@ final class DockReader {
     private func check() {
         guard let model else { return }
         let activity = model.baseActivity(at: .now)
+        // Nobody sees the Dock with the screens dark or the Mac locked: the strand comes to rest and waits (a night's
+        // build drew 30 frames a second for hours, the Dock's process about 15% of a core on the M1).
         let moves = activity.map { $0.kind != "Paused" } == true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            && !unseen
         if flowStart != nil {
             // Flowing: on while the work goes; when it ends or pauses, the strand comes to rest on the icon, and `tick`
             // takes it from there (work that comes back meanwhile starts it again once it stands).
@@ -85,6 +99,7 @@ final class DockReader {
             rate = 1
             lastTick = .now
             landing = nil
+            model.hardware.dockFlows = true
             frames = Timer.scheduledTimer(withTimeInterval: 1 / DockReading.framesPerSecond, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.tick() }
             }
@@ -121,6 +136,7 @@ final class DockReader {
         show(DockReading.frame(at: elapsed, strand: strand, landing: landing))
         // At rest on the icon: the flow is over; the work ended (the Dock's icon again) or paused (the still picture).
         if let landing, elapsed >= landing.ends {
+            model?.hardware.dockFlows = false
             frames?.invalidate()
             frames = nil
             self.flowStart = nil
@@ -137,8 +153,13 @@ final class DockReader {
         sampling = true
         sampled = .now
         let live = live, count = Self.readsPerSample
+        // Only the kit's own files (Source, its results) and a FASTQ in Temp: never a build's work in Temp (15 December
+        // 2026: the bins' FIFO s0005.bam was read here and two builds failed).
+        let sessions = [model?.runs.runningSession, model?.selectedSessionID].compactMap { id in model?.sessions.first { $0.id == id } }
+        let kit = sessions.flatMap { [$0.folders[.input]?.url, $0.kitResultsFolder].compactMap { $0 } }
+        let temp = sessions.first?.tempFolder
         Task.detached(priority: .utility) { [weak self] in
-            let reads = LiveReads.place(ToolLog.shared.snapshot().running).map { live.reads(at: $0, count: count) } ?? []
+            let reads = LiveReads.place(ToolLog.shared.snapshot().running, kit: kit, temp: temp).map { live.reads(at: $0, count: count) } ?? []
             await self?.take(reads)
         }
     }
@@ -161,6 +182,7 @@ final class DockReader {
     /// The work ended: the icon as macOS draws it.
     private func end() {
         guard showing else { return }
+        model?.hardware.dockFlows = false
         frames?.invalidate()
         frames = nil
         showing = false

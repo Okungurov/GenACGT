@@ -37,6 +37,7 @@ struct ContentView: View {
         // A new YFull tree: the closed kits read on the old one are checked again (the open one by its page).
         .onChange(of: model.yfull.revision) { model.retraceHaplogroups() }
         .task {
+            model.hardware.isWorking = { [runs = model.runs] in runs.isBusy }
             model.hardware.start()
             SeedData.insertIfRequested(into: model)
             model.importLogFiles()
@@ -58,7 +59,13 @@ struct ContentView: View {
             model.openSettingsAction = openSettings
             model.openWindowAction = openWindow
             AppDelegate.activeRun = { model.runs.active?.record.title }
-            AppDelegate.openFolder = { url in model.loadReads(SourceFolder.narrowed(url), from: nil) }
+            AppDelegate.openFolder = { url in
+                if url.hasDirectoryPath || (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                    model.loadReads(SourceFolder.narrowed(url), from: nil)
+                } else {
+                    model.openKit(file: url, from: nil)
+                }
+            }
             AppDelegate.address = { url in model.runAddress(url) }
             AppDelegate.stopRun = { model.runs.clearQueue(); model.runs.cancel() }
             Snapshot.runIfRequested(model: model, openSettings: openSettings)

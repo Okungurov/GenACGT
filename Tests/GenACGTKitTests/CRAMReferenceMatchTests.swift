@@ -44,6 +44,13 @@ struct CRAMReferenceMatchTests {
         let other = reference(contigs: [("chr1", 248_956_422)])
         #expect(ReferenceGuardian.reference(matching: cramForensics(), among: [other]) == nil)
     }
+
+    @Test("The FASTA the header names, but of another sequence (its chrM's MD5 differs), is not the match")
+    func namedFastaOfAnotherSequenceDoesNot() {
+        var other = reference(contigs: lengths)
+        other.contigMD5 = ["chrM": "00000000000000000000000000000000"]
+        #expect(ReferenceGuardian.reference(matching: cramForensics(), among: [other]) == nil)
+    }
 }
 
 @Suite("A build takes GenACGT's own genome of its build")

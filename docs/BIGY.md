@@ -10,6 +10,10 @@ Measured 20 November 2026 on one Big Y-700 kit (Person D: `0026-….bam`, `varia
   customer's kit number, which no file holds.
 - VCF (`##source=aengine`, hg38): 182,357 chrY lines, a line at every tested site: 175,349 `0/0` (ancestral, with AD),
   4,963 `0/1`, 1,969 `1/1`. Read as the reads at the Y markers, it gives the same Y as the BAM.
+  FILTER is `PASS` on 149,428 lines; the other 32,929 (18%) name the test they failed (`QUAL=16.571722`, `GTL=0.457575`,
+  `DP=1;…`): the readme says they are kept "for your informational purposes only". Since 14 December 2026 (Valery
+  Metov's review) only `PASS` (or `.`) lines are read, and only inside `regions.bed`: R-FT9334 (yleaf R-S3366) as before,
+  on YTree as of that day.
 - `regions.bed`: 23,441 stretches, 14.87 Mb (26% of chrY's 57.2 Mb length) that passed FTDNA's checks. Reads outside it are
   QC-failed (flag 0x200: 2,948,259 of 7,518,144, the same size as the reads outside the BED). Inside, 29.9x on average,
   every base read at least once.
@@ -92,6 +96,27 @@ From the MolGen forum (forum.molgen.org, topic 15017 "BigY или WGS?", read 20
 - **YFull's comparison chart of 17 June 2020** (same wiki, "Average Read Depth", read from a screenshot; different people): width of
   the Y covered, Big Y-700 77.09%, genomes 99.26–99.77% (Full Genomes, YSEQ, Nebula, Dante), 23Mofang 90.86%, Yoogene 69.83%;
   mean depth on the Y, Big Y-700 37.7x, genomes 10.0–22.3x; Y STRs read, Big Y-700 80.9%, genomes 87.4–92.5%.
+
+- **A table of 19 YFull reports from the same thread** (a forum member's Google Sheet, read 12 December 2026; the YFull
+  branches in it are of R, N, I, and Q, so its columns are different people, except where noted). What it shows that the
+  posts above do not:
+  - **One person, Big Y VCF against Big Y BAM on GRCh38** (Tora_sama, the same YTree: 446,163 SNPs in it): positive 2,785
+    against 2,879 (+3.4% from the BAM), no call 3,589 against 869, novel SNPs 12 against 17 (best quality 7 against 8).
+    YFull counts more positions as analysed from the VCF (21,604 against 19,461): the VCF has a line at every tested site,
+    so more of them are no calls. A Big Y read from its VCF alone (`BigYVCF`) places the man, as ours did, but gives a few
+    percent fewer positive SNPs and fewer novel ones than its BAM.
+  - **YFull's "length coverage for age"** (the Y region YFull dates branches with): 8.35–8.42 Mb in every full test, Big Y
+    on GRCh38 or T2T and 30x genomes on T2T or hg19 alike. For the age of a branch a Big Y-700 gives up nothing; it loses
+    length outside that region only (on T2T 42.8–46.5% of the Y against 95.7–98.5% for 30x genomes, as NathanS's 46%).
+  - **A Big Y on T2T against GRCh38** (different people): length 26.8–29.0 Mb (43–46%) against 18.0–18.3 Mb (76–77% of
+    GRCh38's smaller region), novel SNPs 37–67 against 16–18, but more of them one-read or low quality (12 and 3 against 7
+    and 0 one-read): the reads in T2T's new Y are mostly repeat copies (above).
+  - **Low pass and capture:** MyHeritage's 2.2x genome on T2T: 2,477 positive, 4,757 no call, 53% of the Y, 1.81 Mb for
+    age (a fifth): the branch, not its age. Genopoisk's Strelka on T2T: 13.7x mean but 2x median (deep on its targets, thin
+    elsewhere), 26% of the Y, 1.63 Mb for age, 1,173 positive; a failed one 3% of the Y, 247 positive, 18,047 no call.
+    So the Y depth alone (`KitQuality.plentyY`) says too little about a capture: the share of the Y read matters.
+  - **A 30x genome on hg19:** 99.71% of YFull's hg19 region, 40 no calls, 3,098 positive: a whole genome reads all of
+    the region its build has, whichever build.
 
 So: 7–10% fewer positions the haplogroup tree uses (GRCh38, same-sample comparisons: 7–9% fewer positive SNPs, 3–5% fewer
 called in all, about 21% less covered length), 18–24% less covered Y in our strict measurement on T2T, about a third less

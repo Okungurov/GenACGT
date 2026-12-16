@@ -13,11 +13,13 @@ public enum RangeDownload {
     }
 
     /// Fetches bytes `first...last` of `url` into `descriptor` at offset `first`. Returns the bytes written (the range's length).
+    /// `written` hears the bytes in place so far after each chunk, so a try cut off midway can ask only for the rest.
     public static func fetch(_ url: URL, _ first: Int64, _ last: Int64, into descriptor: Int32,
-                             session: URLSession = .shared, timeout: TimeInterval = 60) async throws -> Int64 {
+                             session: URLSession = .shared, timeout: TimeInterval = 60,
+                             written reached: (@Sendable (Int64) -> Void)? = nil) async throws -> Int64 {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.setValue("bytes=\(first)-\(last)", forHTTPHeaderField: "Range")
-        let writer = Writer(descriptor: descriptor, offset: first)
+        let writer = Writer(descriptor: descriptor, offset: first, reached: reached)
         let task = session.dataTask(with: request)
         task.delegate = writer
         let written: Int64 = try await withTaskCancellationHandler {
@@ -40,11 +42,13 @@ public enum RangeDownload {
         private let first: Int64
         private var failure: Error?
         private var continuation: CheckedContinuation<Int64, Error>?
+        private let reached: (@Sendable (Int64) -> Void)?
 
-        init(descriptor: Int32, offset: Int64) {
+        init(descriptor: Int32, offset: Int64, reached: (@Sendable (Int64) -> Void)?) {
             self.descriptor = descriptor
             self.position = offset
             self.first = offset
+            self.reached = reached
         }
 
         func start(_ continuation: CheckedContinuation<Int64, Error>) {
@@ -72,7 +76,7 @@ public enum RangeDownload {
                     done += n
                 }
             }
-            if ok { position += Int64(data.count) } else { failure = Failure.write; dataTask.cancel() }
+            if ok { position += Int64(data.count); reached?(position - first) } else { failure = Failure.write; dataTask.cancel() }
         }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {

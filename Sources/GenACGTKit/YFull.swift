@@ -44,17 +44,25 @@ public struct YFullMarker: Sendable, Equatable, LiftableYSNP {
     public var position: Int
     public var ancestral: Character
     public var derived: Character
+
+    public init(node: Int, name: String, position: Int, ancestral: Character, derived: Character) {
+        (self.node, self.name, self.position, self.ancestral, self.derived) = (node, name, position, ancestral, derived)
+    }
     /// Branch and name: one marker of the tree, in any build.
     var key: String { "\(node)|\(name)" }
+    public var liftIdentity: String { key }
 }
 
 public enum YFullMarkers {
     /// Joins the tree with YBrowse's VCF (read line by line): one marker per SNP group that YBrowse places.
     /// YBrowse: CHROM POS ID REF ALT … INFO with AA=<ancestral>; the derived allele is the other one.
     public static func join(tree: YFullTree, ybrowseVCFLines: (( (Substring) -> Void) -> Void)) -> [YFullMarker] {
-        var lookup: [String: (node: Int, group: Int)] = [:]
+        // Every branch a name is on: a recurrent SNP (the same mutation on two lines) is a marker of each.
+        var lookup: [String: [(node: Int, group: Int)]] = [:]
         for (n, node) in tree.nodes.enumerated() {
-            for (g, group) in node.groups.enumerated() { for name in group where lookup[name] == nil { lookup[name] = (n, g) } }
+            for (g, group) in node.groups.enumerated() {
+                for name in group where !(lookup[name]?.contains { $0 == (n, g) } ?? false) { lookup[name, default: []].append((n, g)) }
+            }
         }
         var placed: [Int: [Int: YFullMarker]] = [:]
         ybrowseVCFLines { line in
@@ -63,13 +71,15 @@ public enum YFullMarkers {
             guard f.count >= 8, let position = Int(f[1]) else { return }
             // YBrowse lists an SNP's names comma-joined ("FGC10176,Y2915"): any of them may be the tree's.
             let names = f[2].split(separator: ",").map(String.init)
-            guard let name = names.first(where: { lookup[$0] != nil }), let (node, group) = lookup[name], placed[node]?[group] == nil,
+            guard let name = names.first(where: { lookup[$0] != nil }), let places = lookup[name],
                   f[3].count == 1, f[4].count == 1, let ref = f[3].first, let alt = f[4].first,
                   let aa = f[7].split(separator: ";").first(where: { $0.hasPrefix("AA=") })?.dropFirst(3).first else { return }
             let ancestral = Character(aa.uppercased())
             let derived = ancestral == Character(ref.uppercased()) ? Character(alt.uppercased()) : Character(ref.uppercased())
             guard "ACGT".contains(ancestral), "ACGT".contains(derived), ancestral != derived else { return }
-            placed[node, default: [:]][group] = YFullMarker(node: node, name: name, position: position, ancestral: ancestral, derived: derived)
+            for (node, group) in places where placed[node]?[group] == nil {
+                placed[node, default: [:]][group] = YFullMarker(node: node, name: name, position: position, ancestral: ancestral, derived: derived)
+            }
         }
         return placed.values.flatMap(\.values).sorted { $0.position < $1.position }
     }
@@ -204,7 +214,23 @@ public struct YFullHaplogroup: Sendable, Equatable, Codable {
     /// holds: PersonE read YP4649 derived and YP4647, YP4650, YP4652, YP4655 ancestral in R-YP4647 of YTree 14.06, and
     /// YFull's live tree has R-YP4649 above R-YP4647. The branch then reads as that SNP's (R-YP4649).
     public var splitOf: String? = nil
+    /// Markers of the list set aside for this build, by reason (`YMarkerQuality.Reason`'s raw value), and the sites read
+    /// by too few reads to count (kept for review): what the call did not stand on.
+    public var setAside: [String: Int]? = nil
+    public var review: Int? = nil
     public var isConfident: Bool { derived >= 1 && pathAgreement >= 0.95 }
+
+    /// One line for the Y's help: what was left out and why.
+    public var qualityNote: String? {
+        var parts: [String] = []
+        if let setAside, !setAside.isEmpty {
+            let total = setAside.values.reduce(0, +)
+            let why = YMarkerQuality.Reason.allCases.compactMap { r in setAside[r.rawValue].map { "\($0.formatted()) \(r.words)" } }
+            parts.append("\(total.formatted()) markers set aside: " + why.joined(separator: ", "))
+        }
+        if let review, review > 0 { parts.append("\(review.formatted()) read by 1 or 2 reads, not counted") }
+        return parts.isEmpty ? nil : parts.joined(separator: "; ") + "."
+    }
 
     public init(branch: String, path: [String], derived: Int, ancestral: Int, pathAgreement: Double, notIn: [String], unread: Int,
                 formed: Int? = nil, tmrca: Int? = nil, treeVersion: String) {
@@ -226,7 +252,7 @@ public enum YFullPredictor {
     public static func states(_ markers: [YFullMarker], pileup: [Int: PileupCall], minReads: Int = 1, majority: Double = 0.9) -> [Int: (d: Int, a: Int)] {
         var counts: [Int: (d: Int, a: Int)] = [:]
         for marker in markers {
-            guard let call = pileup[marker.position], call.depth >= minReads, let (base, share) = call.called, share >= majority else { continue }
+            guard let call = pileup[marker.position], call.informative >= minReads, let (base, share) = call.called, share >= majority else { continue }
             if base == marker.derived { counts[marker.node, default: (0, 0)].d += 1 } else if base == marker.ancestral { counts[marker.node, default: (0, 0)].a += 1 }
         }
         return counts
@@ -246,14 +272,26 @@ public enum YFullPredictor {
         for (id, pair) in states where pair.count == 2 {
             if let i = index[id] { counts[i] = (d: pair[0], a: pair[1]) }
         }
-        let start = anchor.flatMap { index[$0] }
-        var call = predict(tree: tree, counts: counts, version: version)
-        if let start, let found = call, !found.path.contains(tree.nodes[start].id) {
-            call = predict(tree: tree, counts: counts, version: version, from: start)
-                ?? YFullHaplogroup(branch: tree.nodes[start].id, path: tree.path(to: start), derived: 0, ancestral: 0, pathAgreement: 0,
-                                   notIn: [], unread: 0, treeVersion: version)
+        return predict(tree: tree, counts: counts, version: version, anchor: anchor.flatMap { index[$0] })
+    }
+
+    /// The walk from the root, started again below `anchor` (yleaf's branch) when it stopped above it on its line (yleaf's
+    /// curated markers reach deeper: Strelka's O-F2137 under O-A9459) or left the anchor's major clade ("N" of N-L708:
+    /// reads from X on Y's X-transposed region lead it into a sister clade, IJ for an N man). A walk that took another line
+    /// inside the clade stands: an ancient kit's one damaged read (C>T) made yleaf's deepest SNP FGC13685 and pulled
+    /// X000001 from R-Y286226, read on 14 markers with none against, onto R-YP420 (14 December 2026).
+    public static func predict(tree: YFullTree, counts: [Int: (d: Int, a: Int)], version: String, anchor start: Int?) -> YFullHaplogroup? {
+        let call = predict(tree: tree, counts: counts, version: version)
+        guard let start else { return call }
+        let anchorID = tree.nodes[start].id
+        let anchorPath = tree.path(to: start)
+        let clade = anchorID.split(separator: "-").first.map(String.init).flatMap { name in tree.nodes.first { $0.id == name }?.id } ?? anchorID
+        if let found = call, found.path.contains(anchorID) || (found.path.contains(clade) && !anchorPath.contains(found.branch)) {
+            return call
         }
-        return call
+        return predict(tree: tree, counts: counts, version: version, from: start)
+            ?? YFullHaplogroup(branch: anchorID, path: tree.path(to: start), derived: 0, ancestral: 0, pathAgreement: 0,
+                               notIn: [], unread: 0, treeVersion: version)
     }
 
     /// Below the call: a sub-branch whose SNPs read clearly derived for some (6 reads or more, 90% one base) and clearly
@@ -266,7 +304,7 @@ public enum YFullPredictor {
         for child in tree.nodes[at].children {
             var derived: Set<String> = [], ancestral = 0
             for marker in byNode[child] ?? [] {
-                guard let read = pileup[marker.position], read.depth >= minReads, let (base, share) = read.called, share >= 0.9 else { continue }
+                guard let read = pileup[marker.position], read.informative >= minReads, let (base, share) = read.called, share >= 0.9 else { continue }
                 if base == marker.derived { derived.insert(marker.name) } else if base == marker.ancestral { ancestral += 1 }
             }
             guard !derived.isEmpty, ancestral > 0 else { continue }

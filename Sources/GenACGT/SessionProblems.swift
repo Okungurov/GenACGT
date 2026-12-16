@@ -21,11 +21,11 @@ struct SessionProblem: Identifiable {
 extension AppModel {
     static func dismissedKey(_ id: String) -> String { "problem.dismissed." + id }
 
-    /// The problems of the open session, from what it already knows (no file is read here: a view asks).
-    func problems(_ workspace: SessionWorkspace, session: WGSSession) -> [SessionProblem] {
+    /// The problems' first rows: a file whose chromosomes are named unlike its reference's (a CRAM can't be read, a BAM's
+    /// regions miss), with the paths of those files. The Reference notice asks this alone, since it reads no database.
+    func namingProblems(_ workspace: SessionWorkspace) -> (problems: [SessionProblem], files: Set<String>) {
         var found: [SessionProblem] = []
         var namingFiles = Set<String>()
-        // A file whose chromosomes are named unlike its reference's: a CRAM can't be read, a BAM's regions miss.
         for input in workspace.alignedInputs {
             guard let forensics = workspace.bamForensics(input), [.ucsc, .ensembl].contains(forensics.identity.naming) else { continue }
             let file = input.files[0]
@@ -67,6 +67,14 @@ extension AppModel {
                     }, download: entry))
             }
         }
+        return (found, namingFiles)
+    }
+
+    /// The problems of the open session, from what it already knows (no file is read here: a view asks).
+    func problems(_ workspace: SessionWorkspace, session: WGSSession) -> [SessionProblem] {
+        let naming = namingProblems(workspace)
+        var found = naming.problems
+        let namingFiles = naming.files
         // A CRAM that needs its reference, not found in the Reference Genome folder: the fix opens that window with the
         // reference this CRAM was made on ticked. A CRAM with its reference embedded is never here (`waitsForReference`).
         for source in alignedSources(workspace, session: session) where source.waitsForReference && !namingFiles.contains(source.url.path)
@@ -105,6 +113,8 @@ extension AppModel {
         if let haplo = StatsSource.forHaplogroups(workspace), !namingFiles.contains(haplo.url.path) {
             for kind in [HaploStore.Kind.y, .mt] {
                 guard let error = haploStore.error(kind, haplo) else { continue }
+                // A file with too few mitochondrial reads to call (a Y capture): the header says None, nothing to fix.
+                if kind == .mt, HaploRank.holdsMitochondrion(haplo.url) == false { continue }
                 let name = kind == .y ? "Y haplogroup" : "mtDNA haplogroup"
                 found.append(SessionProblem(
                     id: "haplo-\(kind == .y ? "y" : "mt")|" + haplo.url.lastPathComponent, title: "The \(name) of \(haplo.url.lastPathComponent) was not found",
@@ -197,6 +207,17 @@ extension AppModel {
                     self?.moveLabCopyIntoSource(cram, record: record, source: source, session: session.id)
                 }))
         }
+        // The lab's files put into one of the kit's own GenACGT folders (dragged there in the Finder): GenACGT never reads
+        // its folders as Source, so they belong back in Source, not Source moved into a folder of builds.
+        if let moved = relocations[session.id], let old = session.folders[.input]?.url, Self.isOwnResultsFolder(moved, of: old) {
+            found.insert(SessionProblem(
+                id: "strayed|" + moved.path,
+                title: "The lab’s files are in \(moved.lastPathComponent)",
+                detail: "That folder holds what GenACGT made, and it is never read as the lab’s files, so the kit can’t see them. Move them back into Source \(old.lastPathComponent), where they were, and the kit reads them again.",
+                fix: .init(title: "Move Back into Source", help: "Move the lab’s files and their indexes from \(moved.lastPathComponent) into \(old.lastPathComponent)") { [weak self] in
+                    self?.moveLabFilesBack(from: moved, into: old, session: session.id)
+                }), at: 0)
+        } else
         // The Source folder is gone, and the kit's files turned up elsewhere (moved to another disk).
         if let moved = relocations[session.id], let old = session.folders[.input]?.url {
             found.insert(SessionProblem(
@@ -210,16 +231,20 @@ extension AppModel {
                     setFolder(moved, role: .input, for: session.id)
                 }), at: 0)
         }
+        // A GRCh38 build already asked for and waiting for its genome or index: the banners say so in place of their button
+        // (13 December 2026, #10: the button stayed as if the click had done nothing).
+        let waiting = UserDefaults.standard.dictionary(forKey: Self.waitingBuildKey) as? [String: String]
+        let waitsForGRCh38 = waiting?["session"] == session.id.uuidString && waiting?["target"] == "grch38"
         // Health reports read GRCh37 or GRCh38 only: a kit whose genome is on T2T alone needs a GRCh38 build first.
         if HealthModule.isOn, let file = healthNeedsBuild(workspace, session: session) {
             let build = healthSource(workspace)?.build?.short ?? "another build"
             found.append(SessionProblem(
                 id: "health-build|" + file.lastPathComponent,
                 title: "Health reports need a GRCh38 build: \(file.lastPathComponent) is on \(build)",
-                detail: "ClinVar, which the known disease variants come from, gives positions on GRCh37 and GRCh38 only. GenACGT can build a GRCh38 BAM from the lab’s reads with \(engine(for: .grch38).title)\(wholeGenomeTime(.grch38).map { " (\($0) on this Mac)" } ?? ""); the Health Report then reads the known disease variants from it.",
-                fix: .init(title: healthBuildTitle(), help: "A run in the Run window: the whole genome on GRCh38 (Option-Command-8)") { [weak self] in
+                detail: "ClinVar, which the known disease variants come from, gives positions on GRCh37 and GRCh38 only. GenACGT can build a GRCh38 BAM from the lab’s reads with \(engine(for: .grch38).title)\(wholeGenomeTime(.grch38).map { " (\($0) on this Mac)" } ?? ""); the Health Report then reads the known disease variants from it." + (waitsForGRCh38 ? " The build is asked for: it starts once GRCh38 and its index are here." : ""),
+                fix: waitsForGRCh38 ? nil : .init(title: healthBuildTitle(), help: "A run in the Run window: the whole genome on GRCh38 (Option-Command-8)") { [weak self] in
                     self?.buildWholeGenome(.grch38)
-                }))
+                }, download: referenceDownload(for: .grch38)))
         }
         // A lab's genome on GRCh37 with no GRCh38 file yet: GRCh38 is the main build (health report, microarray files, the
         // CRAM kept for storage), so GenACGT suggests it once; GRCh37 is still read as it is.
@@ -229,10 +254,10 @@ extension AppModel {
             found.append(SessionProblem(
                 id: "prefer-grch38|" + source.url.lastPathComponent,
                 title: "GRCh38 is the better build for this kit: \(source.url.lastPathComponent) is on GRCh37",
-                detail: "GenACGT reads GRCh37 as it is, but GRCh38 is its main build: the health report, the microarray files, and the CRAM kept for storage are made from it. GenACGT can make FASTQ from the lab’s file and build GRCh38 with \(engine(for: .grch38).title)\(wholeGenomeTime(.grch38).map { " (\($0) on this Mac)" } ?? ""). The lab’s file stays as it is.",
-                fix: .init(title: healthBuildTitle(), help: "A run in the Run window: the whole genome on GRCh38 (Option-Command-8)") { [weak self] in
+                detail: "GenACGT reads GRCh37 as it is, but GRCh38 is its main build: the health report, the microarray files, and the CRAM kept for storage are made from it. GenACGT can make FASTQ from the lab’s file and build GRCh38 with \(engine(for: .grch38).title)\(wholeGenomeTime(.grch38).map { " (\($0) on this Mac)" } ?? ""). The lab’s file stays as it is." + (waitsForGRCh38 ? " The build is asked for: it starts once GRCh38 and its index are here." : ""),
+                fix: waitsForGRCh38 ? nil : .init(title: healthBuildTitle(), help: "A run in the Run window: the whole genome on GRCh38 (Option-Command-8)") { [weak self] in
                     self?.buildWholeGenome(.grch38)
-                }))
+                }, download: referenceDownload(for: .grch38)))
         }
         // The lab's reads still in their ZIP (FTDNA's Big Y BAM, Dante's FASTQ): nothing can be read until they are unpacked.
         if workspace.inputs.isEmpty {
@@ -249,6 +274,20 @@ extension AppModel {
                         self?.unpackLabArchive(zip, session: session.id)
                     }))
             }
+        }
+        // Several people's kits loose in Source (a project's twenty CRAMs): no kit until each is in its own folder.
+        if !workspace.looseKits.isEmpty {
+            let kits = workspace.looseKits
+            let names = kits.prefix(6).map(\.id).joined(separator: ", ") + (kits.count > 6 ? ", and \(kits.count - 6) more" : "")
+            let unknown = workspace.looseUnknown.isEmpty ? ""
+                : " \(workspace.looseUnknown.count == 1 ? "One file names" : "\(workspace.looseUnknown.count) files name") no kit and stay where \(workspace.looseUnknown.count == 1 ? "it is" : "they are"): \(workspace.looseUnknown.prefix(4).map(\.lastPathComponent).joined(separator: ", "))."
+            found.append(SessionProblem(
+                id: "several-kits|\(kits.count)",
+                title: "This folder holds \(kits.count) people’s kits (\(names))",
+                detail: "A kit is one person’s files in a folder of their own. Read as one, their facts, coverage, and haplogroups would be mixed, so nothing is analysed here. GenACGT can put each kit’s files (its reads, indexes, and MD5s) into a folder named by its kit ID inside this one and open each as a kit of its own; renames on the same disk, nothing copied or changed." + unknown,
+                fix: runs.isBusy ? nil : .init(title: "Split into \(kits.count) Kits…", help: "Each kit’s files into a folder of its own, each a kit in Previous Kits; the first opens") { [weak self] in
+                    self?.splitIntoKits(session.id)
+                }))
         }
         // A folder inside Source holding another kit's files (downloaded into the wrong folder): left out of this kit.
         for (folder, kit) in workspace.foreignFolders.sorted(by: { $0.key.path < $1.key.path }) {
@@ -407,19 +446,10 @@ struct SessionProblems: View {
                             Text(problem.title).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
                             Text(problem.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             // The genome coming, as Settings › References shows it: nobody has to open that window to know.
-                            if let entry = problem.download, let coming = model.referenceProgress(entry) {
-                                if let fraction = coming.fraction { ProgressView(value: fraction).tint(Palette.warning) }
-                                Text(coming.text).font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                            }
+                            if let entry = problem.download { ProblemDownload(entry: entry) }
                         }
                         Spacer(minLength: Space.sm)
-                        if let fix = problem.fix, problem.download.flatMap({ model.referenceProgress($0) }) == nil {
-                            Button(fix.title, action: fix.run)
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                                .disabled(model.runs.isBusy)
-                                .help(fix.help)
-                        }
+                        if let fix = problem.fix { ProblemFix(fix: fix, download: problem.download) }
                         Button("Not Now") { model.dismissProblem(problem.id, session: session.id) }
                             .controlSize(.small)
                             .help("Leave it as it is for this kit")
@@ -430,6 +460,37 @@ struct SessionProblems: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 8).fill(Palette.warning.opacity(0.08)))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.warning.opacity(0.3)))
+        }
+    }
+}
+
+/// A problem's genome on its way. A view of its own: the download's every tick redrew the whole card, and with it every
+/// problem was worked out again (a database read and a decode for each BAM).
+private struct ProblemDownload: View {
+    @Environment(AppModel.self) private var model
+    let entry: ReferenceDownload
+
+    var body: some View {
+        if let coming = model.referenceProgress(entry) {
+            if let fraction = coming.fraction { ProgressView(value: fraction).tint(Palette.warning) }
+            Text(coming.text).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+        }
+    }
+}
+
+/// A problem's fix, hidden while its genome comes (a view of its own for the same reason).
+private struct ProblemFix: View {
+    @Environment(AppModel.self) private var model
+    let fix: SessionProblem.Fix
+    let download: ReferenceDownload?
+
+    var body: some View {
+        if !model.referenceIsComing(download) {
+            Button(fix.title, action: fix.run)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(model.runs.isBusy)
+                .help(fix.help)
         }
     }
 }
@@ -474,6 +535,41 @@ extension AppModel {
             relocations[id] = found
             then?(found)
         }
+    }
+
+    /// A folder inside Source that is one of GenACGT's own (GenACGT-CRAM…), or inside one.
+    nonisolated static func isOwnResultsFolder(_ folder: URL, of source: URL) -> Bool {
+        let base = source.standardizedFileURL.path, path = folder.standardizedFileURL.path
+        guard path.hasPrefix(base.hasSuffix("/") ? base : base + "/") else { return false }
+        return path.dropFirst(base.count).split(separator: "/").contains { InputScanner.isResultsFolderName(String($0)) }
+    }
+
+    /// Problems' Move Back into Source: the lab's big files found in the kit's GenACGT folder (same names and sizes as
+    /// Source held) and the files named after them (x.cram.crai, x.cram.md5) moved back, a rename on the same disk; never
+    /// over a file. The Source list and one line of the history follow.
+    func moveLabFilesBack(from folder: URL, into source: URL, session id: UUID) {
+        guard let session = sessions.first(where: { $0.id == id }) else { return }
+        var files = (try? vault.fileResultFiles(under: source.path)) ?? [:]
+        if let listed = session.sourceList { files.merge(listed) { kept, _ in kept } }
+        let fm = FileManager.default
+        let big = files.filter { $0.value >= KitRelocation.bigFile }.keys.map { URL(fileURLWithPath: $0).lastPathComponent }
+            .filter { files.values.contains(InputScanner.size(folder.appending(path: $0))) }
+        let names = ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? [])
+            .filter { name in big.contains { name == $0 || name.hasPrefix($0 + ".") } }
+        var moved: [URL] = [], failed: [String] = []
+        for name in names.sorted() {
+            let to = source.appending(path: name)
+            guard !fm.fileExists(atPath: to.path) else { failed.append(name + " (one is in Source already)"); continue }
+            do { try fm.moveItem(at: folder.appending(path: name), to: to); moved.append(to) } catch { failed.append(name) }
+        }
+        if !moved.isEmpty {
+            updateSourceList(id, adding: moved)
+            note(.moved, "Lab’s files moved back into Source",
+                 (["From \(folder.path) into \(source.path)."] + moved.map(\.lastPathComponent)).joined(separator: "\n"), session: id)
+        }
+        if !failed.isEmpty { errorMessage = "Not moved: " + failed.joined(separator: ", ") }
+        relocations[id] = nil
+        if selectedSession?.id == id { refreshWorkspace() }
     }
 
     /// Problems' Unpack: the lab's ZIP unpacked beside itself (ditto, off the main thread), then the kit is read again and
@@ -528,6 +624,81 @@ extension AppModel {
         return files
     }
 
+    /// Problems' Split into Kits: each kit loose in Source into <Source>/<kit ID> (`KitSplit`), each a session of its own.
+    /// The session the folder was opened in goes when nothing was made or run in it; else it stays on the folder, now one of
+    /// kits' folders. The first kit opens; the others wait in Previous Kits, analysed when opened (twenty at once would fill
+    /// the Mac). All of a kit's files move or none; a kit that could not move stays where it is and is said.
+    func splitIntoKits(_ id: UUID, confirm: Bool = true) {
+        guard let workspace, workspace.sessionID == id, let root = sessions.first(where: { $0.id == id })?.folders[.input]?.url,
+              !workspace.looseKits.isEmpty else { return }
+        guard !runs.isBusy else { errorMessage = "A run is going. Split the folder when it has finished."; return }
+        if KitRelocation.isCloud(root) {
+            errorMessage = "\(root.lastPathComponent) is in a cloud drive. Make a folder for each kit there in the Finder and open each as a kit."
+            return
+        }
+        let plan = KitSplit.plan(root: root, kits: workspace.looseKits, left: workspace.looseUnknown)
+        guard !plan.parts.isEmpty else {
+            errorMessage = "No kit’s files could be moved: a folder of the same name already holds files of the same names."
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Split \(root.lastPathComponent) into \(plan.parts.count) kits?"
+        let list = plan.parts.prefix(12).map { "\($0.kit): \($0.moves.count) file\($0.moves.count == 1 ? "" : "s")" }.joined(separator: "\n")
+            + (plan.parts.count > 12 ? "\n… and \(plan.parts.count - 12) more" : "")
+        alert.informativeText = "Each kit’s files go into a folder named by its kit ID in \(root.lastPathComponent), and each becomes a kit of its own. Renames on the same disk: nothing is copied or changed.\n\n" + list
+            + (plan.left.isEmpty ? "" : "\n\nStay where they are (no kit told): " + plan.left.map(\.lastPathComponent).joined(separator: ", "))
+        alert.addButton(withTitle: "Split into \(plan.parts.count) Kits")
+        alert.addButton(withTitle: "Cancel")
+        // The self-test splits without the alert.
+        guard !confirm || alert.runModal() == .alertFirstButtonReturn else { return }
+        var made: [URL] = []
+        var failed: [String] = []
+        for part in plan.parts {
+            do {
+                try KitSplit.carry(part)
+                made.append(part.folder)
+            } catch {
+                failed.append("\(part.kit): \(error.localizedDescription)")
+            }
+        }
+        guard !made.isEmpty else {
+            errorMessage = "No kit could be moved. " + failed.joined(separator: " ")
+            return
+        }
+        let wasEmpty = ((try? vault.artifacts(for: id)) ?? []).isEmpty && ((try? vault.runs(for: id)) ?? []).isEmpty
+        var first: UUID?
+        perform {
+            for folder in made {
+                let session = try makeSession()
+                try vault.setFolder(folder, role: .input, for: session.id)
+                note(.moved, "Kit split from \(root.lastPathComponent)", "Its files lay loose in \(root.path) beside other kits’ and were moved into \(folder.lastPathComponent) on the same disk.", session: session.id)
+                if first == nil { first = session.id }
+            }
+            if wasEmpty { try vault.delete(id) }
+            sessions = try vault.allSessions()
+        }
+        if !wasEmpty {
+            note(.moved, "Split into \(made.count) kits", made.map(\.lastPathComponent).joined(separator: "\n"), session: id)
+        }
+        if let first { selection = .session(first) }
+        if !failed.isEmpty {
+            errorMessage = "\(made.count) kits were made. These stayed where they were: " + failed.joined(separator: "; ")
+        }
+    }
+
+    /// Storage › Split Folder into Kits… (⌃⌥⌘L): the same as Problems' fix, or why there is nothing to split.
+    func splitIntoKitsFromMenu() {
+        guard let id = selectedSessionID else { return }
+        guard let workspace, workspace.sessionID == id, !workspace.looseKits.isEmpty else {
+            let alert = NSAlert()
+            alert.messageText = "This kit’s folder holds one kit"
+            alert.informativeText = "Nothing to split: the reads at the top of Source name one kit ID, or none. GenACGT splits a folder when its BAM, CRAM, or FASTQ files name two kits or more."
+            alert.runModal()
+            return
+        }
+        splitIntoKits(id)
+    }
+
     /// A folder opened as a kit of its own (a new session), whatever session holds the folder around it.
     func openAsNewKit(_ folder: URL) {
         perform {
@@ -546,7 +717,9 @@ extension AppModel {
         for session in sessions where session.id != workspace?.sessionID {
             findMovedSource(session) { [weak self] found in
                 guard let self, let found else { return }
-                let detail = "Its lab files are in \(found.path), no longer in its Source folder: open the kit and use that folder (Problems)."
+                let detail = Self.isOwnResultsFolder(found, of: session.folders[.input]?.url ?? found)
+                    ? "Its lab files are in \(found.path), one of GenACGT’s folders, which is never read as the lab’s files: open the kit and move them back into Source (Problems)."
+                    : "Its lab files are in \(found.path), no longer in its Source folder: open the kit and use that folder (Problems)."
                 if ((try? vault.events(for: session.id)) ?? []).contains(where: { $0.detail == detail }) { return }
                 note(.moved, "Source files found elsewhere", detail, session: session.id)
             }

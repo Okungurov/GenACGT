@@ -13,6 +13,10 @@ public enum DiskRoom {
     /// and the parts and the output are less. 1.8 is the worst kit and an eighth more. 2.4 refused PersonC's rebuild with 385 GB
     /// free (370 GB asked for Temp, 77 more for the BAM on the same disk) where 182 GB was used in all.
     public static let wholeBuildPerGigabase: Double = 1.8e9
+    /// Sorted in bins (`SortBins`, 14 December 2026): the bins (the unsorted BAM's size) and then, as each sorted bin is read
+    /// and removed, the BAM growing in their place. Measured on a 104 Gbp Dante kit on an M5 Pro: 84 GB at the peak against
+    /// 179 GB sorted the old way (0.81 GB per gigabase against 1.72); 1.0 leaves the worst kit known an eighth more.
+    public static let binnedBuildPerGigabase: Double = 1.0e9
     public static let pickPerGigabase: Double = 0.9e9
     /// A BAM or CRAM realigned in parts writes no whole unsorted BAM: the parts' FASTQ, then each part's unsorted and sorted BAM as the FASTQ
     /// goes, and at the end the sorted parts beside the merged BAM. Measured: a whole build of a 46 GB, 104 Gbp BAM on an M5 Pro took 63.7 GB of

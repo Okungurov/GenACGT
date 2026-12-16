@@ -267,7 +267,12 @@ public enum SpeedBook {
         guard let data = try? Data(contentsOf: url) else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([SpeedRun].self, from: data)) ?? []
+        return ((try? decoder.decode([SpeedRun].self, from: data)) ?? []).map(\.withoutOnceSteps)
+    }
+
+    /// A step a build runs once per reference, not per kit: the aligner's index, the FASTA's .fai. Its time is no build's.
+    public static func isOnceStep(_ title: String) -> Bool {
+        title.hasPrefix("Build the minibwa index") || title.hasPrefix("Build the BWA index") || title.hasPrefix("Index the reference")
     }
 
     public static func write(_ runs: [SpeedRun], to url: URL) throws {
@@ -280,7 +285,21 @@ public enum SpeedBook {
 
     /// Adds a finished build to a book, when it is big enough to say something.
     public static func record(_ run: SpeedRun, in url: URL) {
+        let run = run.withoutOnceSteps
         guard run.gigabases >= minimumGigabases, run.seconds >= minimumSeconds else { return }
         try? write(read(url) + [run], to: url)
+    }
+}
+
+extension SpeedRun {
+    /// The build without the steps it ran once per reference (`SpeedBook.isOnceStep`): an M1's first build held the 41
+    /// minutes of minibwa's index, and its next build was told 3 h 6 min for 1 h 52 min (15 December 2026).
+    public var withoutOnceSteps: SpeedRun {
+        guard let steps, steps.contains(where: { SpeedBook.isOnceStep($0.title) }) else { return self }
+        var run = self
+        let once = steps.filter { SpeedBook.isOnceStep($0.title) }
+        run.seconds = max(0, seconds - once.map(\.seconds).reduce(0, +))
+        run.steps = steps.filter { !SpeedBook.isOnceStep($0.title) }
+        return run
     }
 }

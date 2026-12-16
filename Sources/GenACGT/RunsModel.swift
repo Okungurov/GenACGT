@@ -44,6 +44,16 @@ extension AppModel {
     /// `what`: the run, named in the refusal ("Build T2T"), so a refusal says which run did not fit (26 November 2026: ⇧⌥⌘T
     /// started the whole build where ⌥⌘T, the candidates, was meant, and the message did not say so).
     func roomForWork(_ work: Int64, output: Int64 = 0, in folders: RunFolders, session: WGSSession, what: String? = nil) -> RunFolders? {
+        guard let chosen = fitWork(work, output: output, in: folders, session: session, what: what) else { return nil }
+        // What the run will take on its work's disk, for the bottom bar: a frame of that size, filled as it is written.
+        let need = DiskRoom.sameDisk(chosen.scratch, chosen.results) ? work + output : work
+        if need > 0, let free = DiskRoom.free(at: chosen.scratch) {
+            workReservation = WorkReservation(folder: chosen.scratch, bytes: need, freeAtStart: free)
+        }
+        return chosen
+    }
+
+    private func fitWork(_ work: Int64, output: Int64, in folders: RunFolders, session: WGSSession, what: String?) -> RunFolders? {
         let oneDisk = DiskRoom.sameDisk(folders.scratch, folders.results)
         let need = oneDisk ? work + output : work
         guard need > 0, let free = DiskRoom.free(at: folders.scratch), free < need else { return folders }
@@ -182,15 +192,18 @@ extension AppModel {
             let reads = lanes.compactMap(\.estimatedReads).reduce(0, +)
             return reads > 0 ? BuildTimeEstimator.gigabases(reads: reads, readLength: lanes.compactMap { $0.forensics?.reads.maxLength }.max() ?? 150) : nil
         case .bam(let url, let size):
-            // Its reads when its statistics are read (the counts are exact), else its size.
-            return statsStore.stats[url.path]?.totalGigabases ?? BuildTimeEstimator.gigabases(bamBytes: size)
+            // Its reads when its statistics are read (the counts are exact). Its size says nothing: a CRAM holds 1.4 to 14
+            // bases a byte on this Mac's own runs (an 8 h estimate for a 1 h build, 12 December 2026), so no time is shown yet.
+            _ = size
+            return statsStore.stats[url.path]?.totalGigabases
         case nil: return nil
         }
     }
 
     /// Temp a whole-genome build of these reads writes (`DiskRoom.wholeBuildPerGigabase`; a BAM or CRAM unpacked in parts, `partsBuildPerGigabase`).
     func wholeBuildWork(_ source: Pipelines.AlignSource?) -> Int64 {
-        let perGigabase = source.map { unpackParts(of: $0) > 1 } == true ? DiskRoom.partsBuildPerGigabase : DiskRoom.wholeBuildPerGigabase
+        let perGigabase = source.map { unpackParts(of: $0) > 1 } == true ? DiskRoom.partsBuildPerGigabase
+            : SortBins.locate() != nil ? DiskRoom.binnedBuildPerGigabase : DiskRoom.wholeBuildPerGigabase
         return gigabases(source).map { Int64($0 * perGigabase) } ?? 0
     }
 

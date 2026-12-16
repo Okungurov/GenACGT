@@ -43,6 +43,25 @@ public enum KitRelocation {
         return best?.folder
     }
 
+    /// The kit's old folder when `folder` is that kit moved by hand (14 December 2026: a kit's folder moved from one disk to
+    /// another in the Finder, then opened again, made a second session): a file GenACGT recorded for it, 50 MB or more,
+    /// lies in `folder` at the same place under it (up to three folders deep), with the same size. The old folder is the
+    /// record's path less that place; the one most records agree on wins. nil when no big record is found there.
+    public static func movedRoot(records: [(path: String, size: Int64)], in folder: URL) -> String? {
+        var votes: [String: Int] = [:]
+        for record in records where record.size >= bigFile {
+            let parts = record.path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+            for depth in 1...min(4, max(1, parts.count - 1)) {
+                let relative = parts.suffix(depth).joined(separator: "/")
+                guard InputScanner.size(folder.appending(path: relative)) == record.size else { continue }
+                let old = "/" + parts.dropLast(depth).joined(separator: "/")
+                if real(URL(fileURLWithPath: old)) != real(folder) { votes[old, default: 0] += 1 }
+                break
+            }
+        }
+        return votes.max { ($0.value, $1.key) < ($1.value, $0.key) }?.key
+    }
+
     /// A path with its links resolved (/var is /private/var), for comparing folders.
     static func real(_ url: URL) -> String { url.resolvingSymlinksInPath().standardizedFileURL.path }
 

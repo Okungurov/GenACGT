@@ -597,3 +597,253 @@ test store, the footprint every second with the tools that run): the six samples
   longer than its 5 s, and searches started one after another held their data together.
 - Left: about 20 MB for a few seconds after the last search with no tool running (the calls' own work), and the app's
   90 MB at rest after the six kits.
+
+## 25. Sorting in bins (M5 Pro, 24 GB, and M1 Pro, 16 GB, 14 December 2026)
+
+The aligner's records go into bins by position (`genacgt-bins split`, the reference cut by length into 255 stretches and one
+bin for the reads that mapped nowhere), in place of `samtools view -b -1` writing one unsorted BAM. After the aligning each
+bin is sorted whole in memory (`samtools sort -u -@ 2`), several side by side, and the sorted bins flow in order through FIFOs
+into `markdup --write-index` (`SortBins`). Each bin goes as soon as its sorted copy has been read. The input of both ways was
+the same: the kit's reads as the aligner's pipe hands them on (`collate | fixmate -m` of the kit's sorted BAM), so only what
+follows the aligner differs. Work on the 4 TB external disk on the M5 (the internal had 191 GB free), the internal on the M1.
+
+| What | Before: unsorted BAM, `sort -u \| markdup` | Bins |
+|---|---|---|
+| M5 Pro, PersonU's whole kit (Dante, 18.9x, 104 Gbp, 694 M records): writing after the aligner | 14.3 min | 12.9 min |
+| — sort and markdup | 30.5 min (`sort -@ 12 -m 512M`) | 9.6 min (6 bins at a time) |
+| — in all | 44.8 min | 22.5 min |
+| — Temp at the peak | 179 GB (1.72 per Gbp) | 84 GB (0.81 per Gbp) |
+| M1 Pro, chromosome 1 of the same kit (54 M records): in all | 104.9 s (`sort -@ 10 -m 512M`) | 86.2 s (4 at a time) |
+| — Temp at the peak | 13 GB | 6 GB |
+
+- The records were the same byte for byte (md5 of `samtools view`: 311b01eb… on the whole kit), and flagstat and markdup's
+  statistics too. Two lanes binned give the lanes' merge read for read (`SortBinsTests`), save that `samtools merge` moves
+  each read's RG tag to its end.
+- The time goes in sort's merge of its parts from disk: the bins never make parts. The prototype's writer (zlib, one thread
+  a bin) was the slower writer on the M1 (28 s against 16); `genacgt-bins` packs with libdeflate on several cores.
+- `DiskRoom.binnedBuildPerGigabase` is 1.0. A BAM or CRAM realigned in parts still sorts each part beside the next one's
+  aligning (0.61 GB per Gbp): the bins are not yet measured there.
+- `samtools cat` reads every input's header before any record, so FIFOs fed by sorts that run a few at a time stopped;
+  `genacgt-bins cat` opens its inputs one at a time.
+
+### 25a. Whole builds in the app, Temp on the internal disk (15 December 2026)
+
+The table above was measured with work on the 4 TB external disk (a Crucial P310, QLC, on Thunderbolt). With Temp on the
+internal SSD the old way sorts much faster, and the bins' gain in time is small; their gain in disk stays.
+Whole builds of PersonU's FASTQ (18.8x, 694 M records) to GRCh38 with minibwa, started by address
+(`tools/validate/bins/README.md`, step 4); times from each run's log.
+
+| Mac, way | Aligning | Sort and mark duplicates | Without the index | Disk |
+|---|---|---|---|---|
+| M1 Pro 16 GB, bins (all on the internal disk) | 2 h 12 min 22 s | 10 min 52 s | 2 h 23 min | free fell 147 → 78 GB |
+| M1 Pro 16 GB, old way (FASTQ and BAM on a 2 TB Thunderbolt disk) | 2 h 7 min 13 s | 14 min 42 s | 2 h 22 min | |
+| M5 Pro 24 GB, old way (FASTQ and BAM on the 4 TB) | 34 min 54 s | 8 min 45 s | 43.7 min | |
+| M5 Pro 24 GB, bins (the same) | 33 min 36 s | 6 min 54 s | 40.5 min | about 70 GB of Temp in the failed runs |
+
+- The M1's index was built there (no internet on that Mac): 41 min 24 s, `minibwa index -l`.
+- M1: the two BAMs have the same records and flagstat (md5 of `samtools view` 0a53adec…, of flagstat 8b4793a6…).
+- The sort step on an internal disk: 26% shorter on the M1, 21% on the M5. Against the external QLC disk (section 25) the
+  old way's sort took 30.5 min on the M5, 3.5 times its 8.7 min here: Settings and the README now say to keep Temp on the
+  internal disk, and no longer call a Thunderbolt disk as fast as the internal one.
+- Two bins builds on the M5 failed at the sort step ("BGZF block too large"): the Dock's reading (`LiveReads`) opened the
+  FIFO `s0005.bam` a tool had open, as it opens a BAM, and took bytes from markdup's stream. It opens plain files only now
+  (`LiveReads.isSpecialFile`, 1fe7862); the third build passed.
+- In those two failed builds the aligning took 56 and 64 min against 34, with the system's share of the CPU 17–20%
+  against 2%: Apple Intelligence's on-device model (`TGOnDeviceInferenceProvider`) held 9.6 GB, and the 24 GB Mac
+  compressed and swapped (swap 5 GB). Another app's memory can double a build's time.
+
+### 25b. How many sorts at a time, and markdup per bin (M5 Pro, 15 December 2026)
+
+PersonU's chr1–3 (151 M records) shuffled by name and split into 70 bins (`make_bins.sh`), the sort step alone with the
+same total memory shared (`par.sh`):
+
+| Sorts at a time | 4 | 6 | 8 | 9 | 12 | 18 |
+|---|---|---|---|---|---|---|
+| Sort step, s | 85 | 88 | 85 | 86 | 98 | 101 |
+
+The md5 of the records was the same at every N. More sorts do not help: markdup is the step's bottleneck. It reads and
+marks on one thread (its `-@` packs the output), about 1.8 M records a second. 12 and 18 are slower (less memory each).
+
+markdup per bin (`perbin.sh`): each sorted bin marked on its own, 9 side by side, then joined. On chr1–3 no record's
+flags differed from one markdup over all bins (0 of 151 M), so it went into the app (111656f), and **a whole kit showed
+it wrong**: one record of 694 M (chr1:11,968,839, `87S63M`, a duplicate in one markdup, not in the bins) lay at the end of
+the first bin (260 bins, about 11.97 Mb each). samtools finds duplicates by unclipped positions, and bins are cut by
+POS, so a soft-clipped copy can sit in the next bin, where that bin's markdup does not see it. chr1–3 agreed only
+because its 316 bins were cut elsewhere. Marking per bin would need the records within about 1 kb of each cut sorted
+into both bins as context.
+
+It would also gain little. With the bins' `drain` reading the whole sorted bin before it waits its turn (without that,
+markdup after sort stood still on a full pipe and the bins were marked one at a time: 100–118 s), chr1–3 took:
+
+| Bins at a time | 4 | 8 | 12 | 18 |
+|---|---|---|---|---|
+| markdup per bin, then packed on 18 threads (`par_markdup.sh`), s | 81 | 93 | 106 | 150 |
+| one markdup over the bins in order (`par.sh`), s | 85 | 85 | 98 | 101 |
+
+The cores are then all busy (sorts, markdups, and the packing share them). So the app keeps one markdup, sorts 4 bins at
+a time (`SortBins.Layout.mostAtOnce`, was 8: as fast, half the memory), and starts each bin by the memory free at that
+moment (`SortBins.sortsNow`). The whole kit's three M5 BAMs (old way, bins, and bins of 15 December before this) and the
+two M1 BAMs have the same records (md5 of `samtools view` 0a53adec…) and flagstat (md5 8b4793a6…); the per-bin build's
+were cb0426b6…, one duplicate fewer.
+
+### 25c. The app as it now stands: 4 bins at a time, each started by the memory free (15 December 2026)
+
+Whole builds of PersonU's FASTQ in the app (e2ac0ca and after; Temp on the internal disk):
+
+| Mac | Bins | Aligning | Sort and mark duplicates | In all | Internal disk at the peak |
+|---|---|---|---|---|---|
+| M5 Pro 24 GB | 125, 4 at a time (1,287 MB each) | 34 min 3 s | 7 min 12 s | 41.2 min | |
+| M1 Pro 16 GB | 183, 4 at a time (869 MB each) | 2 h 10 min 28 s | 11 min 24 s | 141.9 min | 54 GB less free (the BAM on the 2 TB) |
+
+- Both BAMs have the records and flagstat of every other build of the kit (0a53adec…, 8b4793a6…).
+- On the M5 the memory rule held one bin back for a while ("Memory was short at times: 3 to 4 bins sorted at a time").
+- 4 bins against 8 (M5) and 5 (M1): 18 s and 32 s more of 7 and 11 minutes, with half and four fifths of the memory.
+- The M1's tools spent 14% of their processor time in the system (2 h 45 min), the M5's 3%: see 25d.
+
+### 25d. Where the M1's system time goes, and 2 sorts at a time on 16 GB (M1 Pro, 15 December 2026)
+
+A whole build of PersonU on the M1 with f4eb00c (each step's costs in the log, `StepGauge`), sampled every minute with
+`top` for the whole Mac:
+
+| Step | Time | System share, the tools | System share, the whole Mac | Memory compressor |
+|---|---|---|---|---|
+| Aligning (minibwa, at most 7.9 GB) | 1 h 40 min 19 s | 5% (43 min of 15 h 26 min) | 9.1% | 148 M pages in, 139 M out (about 2.4 TB) |
+| Sort and mark duplicates (176 bins, 4 at a time) | 11 min 23 s | 19% (16 min of 81 min) | 16.4% | 8 M in, 7 M out; swap 1.4 → 5.2 GB |
+| The run | 111.7 min | 6% | | |
+
+- The rest of the Mac's system time is kernel_task (about 0.28 of a core all through: compressing memory), the Dock,
+  WindowServer, and Spotlight. The run's log counts only its tools.
+- The same build at about e2ac0ca took 141.9 min (aligning 2 h 10 min, the tools 14% system). Since then the Dock draws
+  15 frames a second and stands still when the screens are dark, and reads every 20 s in place of 6 (ef25d88, 6fea081,
+  439083c). Not proved to be the cause: a build with the screen on and one with it dark would tell. They did (section
+  29): the old Dock cost 2.6 minutes of the aligning, the screen on 9; neither is the half hour.
+- The memory rule never held a sort back ("Memory was short" is not in the log): `kern.memorystatus_level` counts memory
+  macOS can compress as free, and stayed at 75–84% while 60 MB were free.
+- The sort step alone on chr1–3 (`par.sh`, `TOTAL=7248`, the M1's memory for 4 sorts): 4 at a time 129 and 128 s, 2 at a
+  time 127 and 128 s, the same records (fb2dcfa6…), no swap. So a Mac whose plan has under 16 GB for the run sorts 2 at a
+  time (`SortBins.Layout.mostAtOnceSmall`), each with twice the memory.
+
+### 26. What the app itself and the Dock cost while a build runs (M5 Pro, 15 December 2026)
+
+Processor time of the Dock's process and GenACGT's, in share of one core, measured with `ps` over 90–120 s
+(the Dock hidden, as its owner keeps it):
+
+| | Dock | GenACGT |
+|---|---|---|
+| No work (two minutes after a launch) | 0.3% / 1.0% | 2.5% / 3.0% |
+| A build aligning, before (30 frames a second) | 2.6% | 9.6% |
+| The same, Dock at 15 frames a second | 1.3% | 9.6% |
+| The same, with 6fea081 | 1.3% | 8.1% |
+
+A profile (`sample`, symbols by `atos` from the build folder's unstripped binary) during the build found: the kit card
+parsed twice a second for Active's kit ID (0.9% of a core, now read once per run), the processor's temperature
+sensors found anew every 5 seconds (1.2%, now found once: 0.4%), the Dock's reads every 6 seconds (0.6%, now every 20).
+What is left is SwiftUI redrawing the bottom bar, the run card and Active (about 1.8%), each a tenth of a percent or so.
+
+At rest (no work; 10 minutes, the app open on a kit), the app spent 3.0% of a core, 2.1% with its window hidden: a
+profile with the window hidden showed the bottom bar drawn again every 2 seconds, as the hardware monitor wrote each
+new CPU sample, whether or not a window showed it; and Active's badge redrawn every second while it showed only
+"Active". Now the monitor samples only while a GenACGT window is on screen, a run goes (its memory guard reads it), or
+the Dock flows; Active ticks only while work goes on; `Store.isOverridden` is read once. At rest: **1.2%** of a core with
+the window showing (the bar's numbers), **0.4%** with it hidden; the Dock's process 0.2%. Then the bar's numbers every 5 seconds at rest (2 while working, at once on a memory-pressure event) and the disks' free room every 2 minutes at rest: **0.8%** with the window showing (5 minutes).
+
+### 27. samtools-rs 0.1.3 for the gVCF pieces (M5 Pro, 15 December 2026; PR 28)
+
+gecube's Rust port (`bcftools mpileup-call`, pinned at bfc2714, built with `cargo build --release --locked`) against
+the bundled `bcftools mpileup | call`, GenACGT's 20 Mb pieces of chr20, X, Y, and MT of four kits, all pieces at a time:
+
+| Kit | bcftools | samtools-rs 0.1.2 | samtools-rs 0.1.3 |
+|---|---|---|---|
+| Sequencing T2T, 11.1 M records | 40.2 s (16.6 s system) | 37.5 s (278 s system) | 21.7 s (4.0 s system) |
+| Dante GRCh38 18.8x, 7.8 M records | 42.1 s (20.8 s system) | — | 23.3 s (6.1 s system) |
+| DNK ancient 0.6x, 0.37 M records | 3.0 s | 23.6 s (276 s system) | 0.8 s (0.6 s system) |
+| Genopoisk Y capture, 0.41 M records | 6.8 s | 32.6 s (379 s system) | 3.5 s (0.7 s system) |
+
+Every piece identical to the pipe's, the header's date aside (0 of 65). 0.1.2 spent about 20 s of system time per
+piece whatever its size, so small kits were slower; 0.1.3 does not.
+
+The whole-genome export as the Export sheet runs it (16 December 2026): PR 28's three commits on main (6de7d2d), the
+export plan run by `PipelineRunner` (`SamtoolsRSWholeGenome`, the same plan the app starts), PersonU's GRCh38 BAM
+(18.8x, 45 GB, on the external 4 TB), the gVCF, the whole-genome VCF taken out of it, 23andMe v5, GEDmatch, and the
+panel VCF ticked together, Temp on the internal disk:
+
+| Step | bcftools | samtools-rs 0.1.3 |
+|---|---|---|
+| Call every base of the genome (gVCF) | 7 min 1 s (CPU 1 h 54 min user, 6 min system) | 3 min 43 s (57 min user, 3 min system) |
+| The VCF taken out of the gVCF | 12 s | 12 s |
+| The panel's positions read from the gVCF | 1 min 20 s | 1 min 21 s |
+| The whole export | 513 s | 315 s |
+
+The gVCF (23,236,023 records) and the VCF (4,866,352) are identical record for record, their headers differing only in
+the work folder's paths and the date; 23andMe v5 and GEDmatch differ only in their date line; the panel VCF is the same
+file byte for byte.
+
+A CRAM, which PR 28 still sends to bcftools (16 December 2026): GenACGT's own CRAM of a tellmeGen kit (GRCh38, 38.6x,
+60 GB, on the external 4 TB), samtools-rs 0.1.3 reading it with the same reference.
+
+| | stock tools | samtools-rs 0.1.3 | Same |
+|---|---|---|---|
+| gVCF pieces, chr20 (4 pieces at a time) | 49.1 s (167 s user, 9.5 s system) | 27.9 s (85 s user, 2.4 s system) | 4 of 4 |
+| gVCF pieces, chr1 (13 at a time) | 58.3 s (683 s user, 38 s system) | 33.2 s (368 s user, 9.7 s system) | 13 of 13 |
+| Make FASTQ over chr20, 4 parts (`view -e` \| `collate` \| `fastq -c 6`) | 22.2 s (216 s user, 13 s system) | 15.7 s (209 s user, 8.7 s system) | 12 of 12 files |
+
+`tools/validate/samtools_rs_gvcf_chr20.sh` with BAM= and CHROM=; the FASTQ by the app's 4-part commands over one
+chromosome (its pairs with a mate elsewhere come out as singles). In FASTQ most of the CPU is packing the gzip output,
+which both do with libdeflate, so the gain there is the CRAM's decoding.
+
+Every samtools and bcftools command GenACGT runs, with the app's arguments, C against samtools-rs 0.1.3
+(`tools/validate/samtools_rs_all.zsh` on PR 28's branch; 16 December 2026, M5 Pro, 8 threads): PersonU's chr20, X, Y,
+and MT from the GRCh38 BAM (36 M reads), FASTQ and lane halves made from it, the tellmeGen CRAM's chr21.
+
+| Command (as the app runs it) | C | samtools-rs | Same |
+|---|---|---|---|
+| `collate \| fastq` (Make FASTQ from a BAM) | 37.8 s | 23.3 s | yes |
+| `view -e \| collate \| fastq` (one of 4 parts) | 30.9 s | 22.0 s | yes |
+| CRAM `view \| collate \| fastq` | 13.4 s | 7.9 s | yes |
+| CRAM `view` a region to BAM | 5.2 s | 4.2 s | yes |
+| `cat` two lanes | 0.9 s | 0.3 s | yes |
+| `fixmate \| sort -u \| markdup --write-index` (.bai) | 38.5 s | 39.2 s | yes (records; the BAM's @PG names the program) |
+| `merge -u -c -p \| markdup --write-index` | 15.0 s | 17.9 s | yes |
+| `sort -l 1` | 26.8 s | 29.5 s | yes |
+| `import -1 -2` | 12.0 s | 20.6 s | yes |
+| Fix Pair (`import -i -s \| collate \| fastq`) | 58.9 s | 67.8 s | yes |
+| CRAM `idxstats` | 38.5 s | 46.0 s | yes |
+| bcftools `mpileup \| call` (health, AlphaMissense, MT, a CRAM's gVCF piece), `view -e/-a/-T/-R`, `query`, `filter`, `index -t` | about the same | about the same | yes |
+| `quickcheck`, `idxstats`, `flagstat`, `index`, `faidx`, `reheader`, `view -b -1` | about the same | about the same | yes |
+| `merge --write-index`, `view -b --write-index` | | "option not supported" | no |
+| bcftools `concat --naive` of the gVCF's pieces | | refuses: "Different headers" (only their command lines differ) | no |
+
+Not in samtools-rs: CRAM output, `samtools mpileup`, `samtools coverage`, bcftools `convert --gvcf2vcf`. So it gains in
+unpacking reads (1.4-1.7x) and in the gVCF's `mpileup-call` (2x), not in building a BAM, and is slower in `import` and
+a CRAM's `idxstats`.
+
+### 28. gecube's minibwa port (samtools-rs 0.1.3, bfc2714) against minibwa r429 (M5 Pro, 16 December 2026)
+
+| | C minibwa | the port | Same |
+|---|---|---|---|
+| `index -l`, GRCh38 no-alt | 33.5 min, 9.8 GB (docs/INDEXES.md) | 29.9 min, 8.6 GB | .l2b and .mbw byte for byte |
+| `index -l`, T2T-CHM13 v2.0 | 33.2 min, 11.3 GB | 28.7 min, 8.8 GB | byte for byte |
+| `map -t 16 -Y`, HG002 chr20 30x (12.4 M records) | 21.5 s, 8.7 GB | 21.4 s, 9.5 GB | every SAM record |
+| `map -t 16 -Y -K 50m` (the app's under 32 GB), twice | 20.4 / 20.6 s, 7.9 GB | 20.7 / 20.6 s, 8.6 GB | every SAM record |
+
+The same index (so Zenodo's archives serve it) and the same alignments, at the same speed; the index builds 11-14%
+faster in 1.2-2.5 GB less, but the aligning holds 0.7 GB more, which a 16 GB Mac feels. Not taken: no gain where the
+time goes.
+
+### 29. The M1's slower aligning: the screen, not the Dock (M1 Pro, 16 GB, 16 December 2026)
+
+Three builds of PersonU (Dante, 18.8x, one lane) to GRCh38 with minibwa, one after another overnight, the M1 locked and
+nothing else open (`ab_m1.sh`): the app of c318794 with the screen on and with it dark, then the app of e2ac0ca (its Dock
+at 30 frames a second, reading every 6 s even while locked) with the screen dark.
+
+| | Aligning | The tools' system share | Memory compressor, pages in | Sort and mark duplicates | Run |
+|---|---|---|---|---|---|
+| c318794, screen on | 1 h 44 min 7 s | 6% (55 of 15 h 52 min) | 207 M | 12 min 12 s (88 bins, 2 at a time) | 116.3 min |
+| c318794, screen dark | 1 h 35 min 5 s | 3% (24 of 15 h 2 min) | 34 M | 12 min 17 s | 107.4 min |
+| e2ac0ca, screen dark | 1 h 37 min 41 s | about 3% (the run's 32 min of 15 h 13 min) | not logged then | failed: a bin over 2 GB, fixed in c9843e6 | |
+
+- The two finished builds wrote the same records (0a53adec…), the same as on 15 December.
+- The old Dock costs 2.6 minutes of the aligning (3%), the screen on 9 minutes (10%): with the screen on the compressor
+  moved six times the pages, most likely as the display's and WindowServer's memory left minibwa's 7.9 GB less room.
+- Neither explains 15 December's 2 h 10 min (25d); what else held the M1's memory then was not recorded. The memory
+  other apps hold is what has cost most so far (`MemoryAdvice`: a build about 60% longer on 28 November).

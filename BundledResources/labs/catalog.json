@@ -27,7 +27,8 @@
         "WGS",
         "Y"
       ],
-      "note": "WGS and the customer's number; MGI DNBSEQ."
+      "note": "WGS and the customer's number, made by GenACGT from YSEQ's file names and pipeline (it is in no name YSEQ writes); MGI DNBSEQ.",
+      "inNames": false
     },
     {
       "name": "tellmeGen",

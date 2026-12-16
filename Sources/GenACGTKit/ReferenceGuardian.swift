@@ -117,7 +117,10 @@ public enum ReferenceGuardian {
 
     /// The FASTA a BAM or CRAM was made with: the file its @SQ UR names, else one with the same
     /// contigs (names and lengths), else any of the same build.
-    public static func reference(matching input: BAMForensics, among references: [ReferenceStatus]) -> ReferenceStatus? {
+    public static func reference(matching input: BAMForensics, among all: [ReferenceStatus]) -> ReferenceStatus? {
+        // A FASTA whose known contig MD5s differ from the file's (a plain T2T for a Y-masked T2T's CRAM, by name or path
+        // too) is never its reference.
+        let references = all.filter { !KnownReferences.conflict(input.contigMD5, $0.contigMD5) }
         if let path = input.referencePath.map({ $0.replacingOccurrences(of: "file://", with: "") }) {
             let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
             // The FASTA the header names counts only when it holds every contig of the file: a FASTA of that name with other
@@ -128,7 +131,7 @@ public enum ReferenceGuardian {
         }
         let wanted = Set(input.contigs)
         // The same contigs, and no telling contig of another sequence (a Y-masked T2T's CRAM against the plain T2T).
-        if let same = references.first(where: { $0.contigs.map(Set.init) == wanted && !KnownReferences.conflict(input.contigMD5, $0.contigMD5) }) { return same }
+        if let same = references.first(where: { $0.contigs.map(Set.init) == wanted }) { return same }
         // One holding every contig of the file, of the same sequence (not UCSC's hg38 for an analysis set's file: `KnownReferences.reads`).
         if let superset = references.first(where: { ref in
             ref.contigs.map { KnownReferences.reads(file: input.contigs, with: $0, fileMD5: input.contigMD5, referenceMD5: ref.contigMD5) } ?? false

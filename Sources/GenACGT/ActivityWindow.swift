@@ -1,4 +1,5 @@
 import GenACGTKit
+import OSLog
 import SwiftUI
 
 /// Window › Activity (Option-Command-A, or a click on Active): the tools at work now, each with what it does, why,
@@ -40,7 +41,34 @@ struct ActivityWindow: View {
                 .help("Forget the tools that ended (each kit’s history keeps its runs, and the database their results)")
         }
         .navigationTitle("Activity")
+        // What opens and closes this window, in the system log (Console: subsystem com.genacgt.app, category activity-window): the
+        // event that was being handled and who asked, for a window that comes back after a close (10 December 2026).
+        .onAppear { Self.watchWindow(); Self.log.notice("appeared; event \(String(describing: NSApp.currentEvent?.type.rawValue), privacy: .public) \(NSApp.currentEvent?.window?.title ?? "-", privacy: .public); \(Thread.callStackSymbols.prefix(14).joined(separator: " | "), privacy: .public)") }
+        .onDisappear { Self.log.notice("disappeared; event \(String(describing: NSApp.currentEvent?.type.rawValue), privacy: .public)") }
     }
+
+    private static let log = Logger(subsystem: "com.genacgt.app", category: "activity-window")
+
+    /// The calls that bring the window to the front or key (their stacks name who shows it again after a close).
+    @MainActor static func watchWindow() {
+        guard !watching else { return }
+        watching = true
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didExposeNotification, NSWindow.willCloseNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { incoming in
+                nonisolated(unsafe) let note = incoming
+                MainActor.assumeIsolated {
+                guard let window = note.object as? NSWindow, window.title == "Activity" else { return }
+                // The log keeps about 1,000 characters: the frames past the notification's own, by symbol only.
+                let frames = Thread.callStackSymbols.dropFirst(10).prefix(30).map { frame -> String in
+                    let parts = frame.split(separator: " ", omittingEmptySubsequences: true)
+                    return parts.count > 3 ? String(parts[3].prefix(38)) : String(frame.prefix(38))
+                }
+                log.notice("\(note.name.rawValue.replacingOccurrences(of: "NSWindow", with: ""), privacy: .public) \(frames.joined(separator: " < "), privacy: .public)")
+                }
+            }
+        }
+    }
+    @MainActor private static var watching = false
 }
 
 /// The first analysis's (or a run's) one scale, and each of its steps.
@@ -168,6 +196,9 @@ enum ToolDescription {
         case "bcftools index": return "indexes the variants"
         case "minibwa", "minibwa map", "bwa", "bwa mem": return "aligns the reads to the reference"
         case "bwa index", "minibwa index": return "indexes the reference for the aligner"
+        case "genacgt-bins split": return "lays the aligned reads out in bins by position"
+        case "genacgt-bins cat": return "joins the bins in order"
+        case "genacgt-bins drain": return "hands a sorted bin on in its turn"
         case "java_home": return "finds Java for PharmCAT"
         default: return ""
         }

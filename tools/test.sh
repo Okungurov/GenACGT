@@ -21,6 +21,7 @@ sweep() {
     find "$temp" -maxdepth 1 -name "$pattern" \( -newer "$marker" -o -mtime +1 \) -exec rm -rf {} + 2>/dev/null || true
   done
   rm -f "$marker"
+  "$here/tools/sweep_build_temp.sh"
 }
 trap sweep EXIT
 swift test --package-path "$here" --scratch-path ~/Library/Developer/GenACGT/test-build "${args[@]}" "$@"

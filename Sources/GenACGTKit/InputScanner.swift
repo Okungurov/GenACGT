@@ -47,6 +47,13 @@ public enum InputScanner {
         name.hasPrefix("genacgt-")
     }
 
+    /// A build's file while it is written (x_GRCh38_partial.bam, in the kit's results root, which is Source for a kit whose
+    /// results lie beside its files): never a kit's file. Read as one, it gave the card a person ("… partial"), a Y and
+    /// MT cut out, and another build's coverage (15 December 2026).
+    public static func isPartialFileName(_ name: String) -> Bool {
+        name.contains("_partial.")
+    }
+
     public static func scan(_ folder: URL, fileManager: FileManager = .default) -> [SequencingInput] {
         guard let enumerator = fileManager.enumerator(at: folder, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
                                                       options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
@@ -54,6 +61,7 @@ public enum InputScanner {
         for case let url as URL in enumerator {
             if enumerator.level > 3 { enumerator.skipDescendants(); continue }
             if isResultsFolderName(url.lastPathComponent) || isWorkFolderName(url.lastPathComponent) { enumerator.skipDescendants(); continue }
+            if isPartialFileName(url.lastPathComponent) { continue }
             if (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true { files.append(url) }
         }
         return classify(files.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending })

@@ -111,7 +111,8 @@ public struct HealthReport: Sendable, Equatable, Codable {
     }
 
     public static func cached(for file: URL) -> HealthReport? {
-        FileResults.read("health", for: file).flatMap { try? JSONDecoder().decode(HealthReport.self, from: $0) }
+        // A report of no site read is a reading that never happened (a file gone before 13 December 2026 was kept so): none.
+        FileResults.read("health", for: file).flatMap { try? JSONDecoder().decode(HealthReport.self, from: $0) }.flatMap { $0.read > 0 ? $0 : nil }
     }
 
     public func save(for file: URL) {
@@ -142,7 +143,12 @@ public enum ClinVar {
         for item in f[7].split(separator: ";") {
             if let eq = item.firstIndex(of: "=") { info[item[..<eq]] = item[item.index(after: eq)...] }
         }
-        guard let sig = info["CLNSIG"]?.split(separator: "|").first.map(String.init), kept.contains(sig) else { return nil }
+        // A modifier after a comma: low penetrance is still pathogenic (HFE, CHEK2, GBA1) and is kept, said in its
+        // significance; any other (risk factor, …) is not a pathogenic finding (Valery Metov's review, 14 December 2026).
+        guard let raw = info["CLNSIG"]?.split(separator: "|").first else { return nil }
+        let parts = raw.split(separator: ",").map(String.init)
+        guard let base = parts.first, kept.contains(base), parts.dropFirst().allSatisfy({ $0 == "_low_penetrance" }) else { return nil }
+        let sig = parts.joined(separator: ",")
         let stars = stars(String(info["CLNREVSTAT"] ?? ""))
         guard stars >= 1 else { return nil }
         // ORIGIN is a bit field: 1 germline. A variant known only from tumours is no germline finding.
@@ -155,7 +161,7 @@ public enum ClinVar {
         return ClinVarSite(chrom: BuildDetector.canonical(String(f[0])), position: position, ref: String(f[3]), alt: alt,
                            rsid: info["RS"].map { "rs" + $0.split(separator: "|")[0] },
                            gene: info["GENEINFO"].map { String($0.split(separator: ":")[0]) },
-                           condition: condition, significance: sig.replacingOccurrences(of: "_", with: " "),
+                           condition: condition, significance: sig.replacingOccurrences(of: ",_", with: ", ").replacingOccurrences(of: "_", with: " "),
                            stars: stars, variation: String(f[2]), frequency: frequency)
     }
 
@@ -186,6 +192,7 @@ public enum ClinVar {
     /// bytes a line. The step took minutes on an M1 Pro with nothing moving on screen, and read as hung (26 November 2026).
     public static func prepare(_ vcf: URL, to list: URL, progress: (@Sendable (Double) -> Void)? = nil) throws -> (count: Int, release: String) {
         var lines: [String] = []
+        var benign: [UInt64] = []
         var release = "unknown"
         let expected = max(1.0, Double(InputScanner.size(vcf)) / 51)
         var read = 0
@@ -197,12 +204,14 @@ public enum ClinVar {
                 return
             }
             if let site = site(line) { lines.append(Self.line(site)) }
+            else if let key = ClinVarBenign.key(line) { benign.append(key) }
         }
         guard lines.count > 10_000 else { throw HaplogroupFinder.Failure.tool("ClinVar gave only \(lines.count) pathogenic variants.") }
         let text = "# ClinVar \(release)\n" + lines.joined(separator: "\n") + "\n"
         let packed = try (Data(text.utf8) as NSData).compressed(using: .lzfse) as Data
         try FileManager.default.createDirectory(at: list.deletingLastPathComponent(), withIntermediateDirectories: true)
         try packed.write(to: list, options: .atomic)
+        try ClinVarBenign.write(benign, to: ClinVarBenign.file(beside: list))
         return (lines.count, release)
     }
 
@@ -292,7 +301,7 @@ extension ChipTest {
                     .compactMap { $0.count == 1 ? $0.first : nil }
             } else {
                 guard f.count >= 4, let p = Int(f[2]) else { continue }
-                chrom = BuildDetector.canonical(f[1]); position = p; rsid = f[0]
+                chrom = BuildDetector.chipChromosome(f[1]); position = p; rsid = f[0]
                 alleles = Array(f.count >= 5 && f[3].count == 1 ? f[3] + f[4] : f[3]).filter { "ACGT".contains($0) }
             }
             if rsid.hasPrefix("rs") { positions[rsid] = (chrom, position) }
@@ -347,9 +356,15 @@ extension Pipelines {
     }
 
     public static func healthReport(_ file: URL, reference: URL, sites: [ClinVarSite], contigs: [String], folders: RunFolders,
-                                    tools: ToolSet, threads: Int, runID: UUID = UUID()) throws -> (plan: PipelinePlan, calls: URL, work: URL) {
+                                    tools: ToolSet, threads: Int, sample: String? = nil, male: Bool? = nil,
+                                    runID: UUID = UUID()) throws -> (plan: PipelinePlan, calls: URL, work: URL) {
         let work = workFolder(folders, runID)
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        // A man's X outside the PARs and his Y are called with one copy (a woman has no Y), by the sample's @RG SM; the
+        // mitochondrion stays diploid, so a heteroplasmy reads as one copy of two. Sex unknown: every site diploid, as before.
+        let ploidy = work.appending(path: "ploidy.txt"), samples = work.appending(path: "samples.txt")
+        let sexed = try MicroarrayExport.writePloidy(ploidy, samples: samples, sample: sample, male: male, reference: reference, diploidMT: true)
+        let calling = sexed ? ["--ploidy-file", ploidy.path, "-S", samples.path] : []
         let regions = work.appending(path: "clinvar_sites.tsv")
         try ClinVar.regions(sites, contigs: contigs).write(to: regions, atomically: true, encoding: .utf8)
         let calls = work.appending(path: "clinvar_calls.vcf")
@@ -379,7 +394,7 @@ extension Pipelines {
             chains.append(CommandChain([
                 ToolCommand(tools.bcftools, ["mpileup", "-f", reference.path, "-R", piece.path, "-a", "FORMAT/AD,FORMAT/DP",
                                              "-q", "20", "-Q", "20", "-d", "500", "-Ou", input]),
-                ToolCommand(tools.bcftools, ["call", "-m", "-Ov"]),
+                ToolCommand(tools.bcftools, ["call", "-m"] + calling + ["-Ov"]),
             ], stdout: out))
         }
         let total = chains.count
@@ -447,5 +462,67 @@ public struct LabGenomeVCF: Sendable, Equatable {
             guard let id, let length else { return nil }
             return Contig(name: id, length: length)
         }
+    }
+}
+
+
+/// Single-base changes ClinVar classes benign or likely benign (one review star or more), or that it says are common (1% or
+/// more in ExAC, 1000 Genomes, or ESP): made from the same VCF as the pathogenic list, beside it. AlphaMissense's
+/// predictions leave them out (Valery Metov's review, 14 December 2026: a 3-star benign polymorphism AlphaMissense scores
+/// high was shown as unclassified). A VUS or a 0-star benign record hides nothing. Each change is one number (chromosome,
+/// position, ref, alt), sorted: about a million are 8 MB, looked up by binary search.
+public struct ClinVarBenign: Sendable {
+    let keys: [UInt64]
+
+    static let benign: Set<String> = ["Benign", "Likely_benign", "Benign/Likely_benign"]
+    static let chromosomes: [String: UInt64] = Dictionary(uniqueKeysWithValues: BuildDetector.primaryOrder.enumerated().map { ($1, UInt64($0 + 1)) })
+    static let bases: [Character: UInt64] = ["A": 0, "C": 1, "G": 2, "T": 3]
+
+    public static func file(beside list: URL) -> URL { list.deletingPathExtension().deletingPathExtension().appendingPathExtension("benign") }
+
+    public static func pack(chrom: String, position: Int, ref: String, alt: String) -> UInt64? {
+        guard let c = chromosomes[BuildDetector.canonical(chrom)], position > 0, position < 1 << 32, ref.count == 1, alt.count == 1,
+              let r = bases[Character(ref.uppercased())], let a = bases[Character(alt.uppercased())] else { return nil }
+        return c << 40 | UInt64(position) << 4 | r << 2 | a
+    }
+
+    /// The key of a VCF line that is such a change, else nil.
+    static func key(_ line: Substring) -> UInt64? {
+        guard !line.hasPrefix("#") else { return nil }
+        let f = line.split(separator: "\t", maxSplits: 8, omittingEmptySubsequences: false)
+        guard f.count >= 8, f[3].count == 1, f[4].count == 1, let position = Int(f[1]) else { return nil }
+        var info: [Substring: Substring] = [:]
+        for item in f[7].split(separator: ";") {
+            if let eq = item.firstIndex(of: "=") { info[item[..<eq]] = item[item.index(after: eq)...] }
+        }
+        let sig = info["CLNSIG"].map { String($0.split(separator: "|").first ?? "") } ?? ""
+        let classed = benign.contains(sig) && ClinVar.stars(String(info["CLNREVSTAT"] ?? "")) >= 1
+        let common = ["AF_EXAC", "AF_TGP", "AF_ESP"].contains { info[Substring($0)].flatMap { Double($0) }.map { $0 >= 0.01 } ?? false }
+        guard classed || common else { return nil }
+        return pack(chrom: String(f[0]), position: position, ref: String(f[3]), alt: String(f[4]))
+    }
+
+    static func write(_ keys: [UInt64], to url: URL) throws {
+        let sorted = Array(Set(keys)).sorted()
+        let raw = sorted.withUnsafeBytes { Data($0) }
+        try ((raw as NSData).compressed(using: .lzfse) as Data).write(to: url, options: .atomic)
+    }
+
+    public static func load(_ url: URL) -> ClinVarBenign? {
+        guard let packed = try? Data(contentsOf: url), let raw = try? (packed as NSData).decompressed(using: .lzfse) as Data,
+              raw.count % 8 == 0 else { return nil }
+        return ClinVarBenign(keys: raw.withUnsafeBytes { Array($0.bindMemory(to: UInt64.self)) })
+    }
+
+    public init(keys: [UInt64]) { self.keys = keys.sorted() }
+
+    public func contains(chrom: String, position: Int, ref: String, alt: String) -> Bool {
+        guard let key = Self.pack(chrom: chrom, position: position, ref: ref, alt: alt) else { return false }
+        var low = 0, high = keys.count
+        while low < high {
+            let middle = (low + high) / 2
+            if keys[middle] < key { low = middle + 1 } else { high = middle }
+        }
+        return low < keys.count && keys[low] == key
     }
 }

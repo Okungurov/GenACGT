@@ -181,6 +181,14 @@ final class AppUpdater {
     /// Asks GitHub now. The answer stays in `state`; a failure is kept quiet unless asked for (`announce`).
     func check(announce: Bool = false) async {
         guard state != .checking else { return }
+        // brew upgrade is running or has put the new version in: GitHub still names it as newer than this process, and
+        // `.available` again would let Update Now start a second brew upgrade beside the first.
+        switch state {
+        case .installing, .installed:
+            if announce { announceState() }
+            return
+        default: break
+        }
         guard let url = Self.releaseURL else {
             if announce { Self.say("Updates are not set up in this copy of GenACGT", "It names no place to look for new versions. Get the newest from GenACGT’s page on GitHub.") }
             return
@@ -203,14 +211,15 @@ final class AppUpdater {
             case .upToDate, .unknown: finish(.upToDate)
             }
         } catch {
-            state = .failed(error.localizedDescription)
+            if state == .checking { state = .failed(error.localizedDescription) }
             AppModel.log.error("update check: \(error.localizedDescription, privacy: .public)")
         }
         if announce { announceState() }
     }
 
     private func finish(_ new: State) {
-        state = new
+        // Update Now may have started brew upgrade while GitHub was answering: its `.installing` stays.
+        if state == .checking { state = new }
         lastCheck = Date()
         UserDefaults.standard.set(lastCheck, forKey: Self.lastCheckKey)
     }

@@ -70,15 +70,20 @@ public protocol LiftableYSNP {
     var position: Int { get set }
     var ancestral: Character { get set }
     var derived: Character { get set }
+    /// What makes it one marker (its name; YFull's branch and name): two markers at one position (a recurrent SNP on two
+    /// branches, two names of one site) both stay when lifted.
+    var liftIdentity: String { get }
 }
 
 extension Array where Element: LiftableYSNP {
-    /// The markers in another build; those no chain block covers on Y are left out, and the first at a position wins.
+    /// The markers in another build; those no chain block covers on Y are left out, and a marker that lands twice at one
+    /// position is kept once (by position and identity: until 14 December 2026 by position alone, which dropped the second
+    /// marker of a site).
     public func lifted(with chain: ChainFile) -> [Element] {
-        var seen = Set<Int>()
+        var seen = Set<String>()
         return compactMap { marker in
             guard let lifted = chain.lift(chrom: "chrY", position: marker.position), BuildDetector.canonical(lifted.chrom) == "Y",
-                  seen.insert(lifted.position).inserted else { return nil }
+                  seen.insert("\(lifted.position)|\(marker.liftIdentity)").inserted else { return nil }
             var moved = marker
             moved.position = lifted.position
             if lifted.reverse {
@@ -98,6 +103,7 @@ public struct YMarker: Sendable, Equatable, LiftableYSNP {
     public var position: Int
     public var ancestral: Character
     public var derived: Character
+    public var liftIdentity: String { name }
 }
 
 public enum YMarkerFile {
@@ -126,11 +132,15 @@ public struct PileupCall: Sendable, Equatable {
     public var depth: Int
     /// A, C, G, T.
     public var counts: [Int]
+    /// Reads that show A, C, G, or T here: the reads a call stands on (`depth` counts deletions and N too).
+    public var informative: Int { counts.reduce(0, +) }
 
+    /// The base most reads carry and its share of every read over the position: deletions (`*`) count against it, so
+    /// 9 deletions and one A is A at 10%, not 100% (Valery Metov's review, 14 December 2026).
     public var called: (base: Character, share: Double)? {
         let total = counts.reduce(0, +)
         guard total > 0, let best = counts.indices.max(by: { counts[$0] < counts[$1] }) else { return nil }
-        return (Array("ACGT")[best], Double(counts[best]) / Double(total))
+        return (Array("ACGT")[best], Double(counts[best]) / Double(max(total, depth)))
     }
 }
 
@@ -312,7 +322,7 @@ public enum YPredictor {
     /// ancestral or derived allele (anything else is discordant and left out).
     public static func calls(markers: [YMarker], pileup: [Int: PileupCall], minReads: Int = 1, majority: Double = 0.9) -> [Call] {
         markers.compactMap { marker in
-            guard let call = pileup[marker.position], call.depth >= minReads, let (base, share) = call.called else { return nil }
+            guard let call = pileup[marker.position], call.informative >= minReads, let (base, share) = call.called else { return nil }
             // yleaf rounds the share to one decimal of a percent, then truncates.
             guard Double(Int((share * 1000).rounded()) / 10) >= majority * 100 - 1e-9 else { return nil }
             if base == marker.ancestral { return Call(marker: marker.name, haplogroup: marker.haplogroup, state: "A") }
@@ -417,6 +427,14 @@ public struct MTHaplogroup: Sendable, Equatable, Codable {
     public var variants: Int
     /// The sample's differences from rCRS: 73G 263G 315.1C …
     public var polymorphisms: [String] = []
+    /// rCRS positions too thin to read (fewer reads than a call needs; nil in a call made before 14 December 2026): what
+    /// the sample carries there is not known, so the MTree's walk neither counts them for nor against a branch.
+    public var unread: [Int]? = nil
+    /// The rCRS positions read, for the MTree's walk; nil when every one was (or the call is older).
+    public var covered: Set<Int>? {
+        guard let unread, !unread.isEmpty else { return nil }
+        return Set(1...16_569).subtracting(unread)
+    }
     /// haplogrep named it on PhyloTree: calls made before November 2026. Since then the name here is empty and YFull's
     /// MTree, walked in Swift from the variants, gives the haplogroup (`HaplogroupResults.mtYFull`): no Java.
     public var isClassified: Bool { !haplogroup.isEmpty }
@@ -481,6 +499,27 @@ public enum MTAlignment {
         return median >= 40 ? 10 : max(3, median / 4)
     }
 
+    /// A BED of the chrM positions read by fewer reads than `minimumReads` (none at all included): masked as N in the
+    /// sample's consensus. Empty when every position is read.
+    static func thinRegions(pileup: String, contig: String, length: Int) -> String {
+        let minReads = minimumReads(pileup: pileup)
+        var read = Set<Int>()
+        for line in pileup.split(separator: "\n") where !line.hasPrefix("#") {
+            let f = line.split(separator: "\t", omittingEmptySubsequences: false)
+            guard f.count >= 10, !f[7].hasPrefix("INDEL"), let position = Int(f[1]), let ad = f[8].split(separator: ":").firstIndex(of: "AD") else { continue }
+            let values = f[9].split(separator: ":")
+            guard ad < values.count, values[ad].split(separator: ",").reduce(0, { $0 + (Int($1) ?? 0) }) >= minReads else { continue }
+            read.insert(position)
+        }
+        var lines: [String] = [], start: Int?
+        for position in 1...max(1, length + 1) {
+            let thin = position <= length && !read.contains(position)
+            if thin, start == nil { start = position }
+            if !thin, let begun = start { lines.append("\(contig)\t\(begun - 1)\t\(position - 1)"); start = nil }
+        }
+        return lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n"
+    }
+
     /// FASTA text to one uppercase sequence.
     public static func sequence(fasta: String) -> String {
         fasta.split(whereSeparator: \.isNewline).filter { !$0.hasPrefix(">") }.joined().uppercased()
@@ -506,6 +545,11 @@ public enum MTAlignment {
 
     /// Variants of the sample against rCRS, sorted by position. Nil when the sequences don't line up.
     public static func variants(sample text: String, rcrs reference: String) -> [String]? {
+        aligned(sample: text, rcrs: reference)?.variants
+    }
+
+    /// The same, and the rCRS positions where the sample is N (masked: too thin to read).
+    public static func aligned(sample text: String, rcrs reference: String) -> (variants: [String], unread: [Int])? {
         let r = Array(reference.utf8), band = 128
         guard let s = rotated(Array(text.utf8), to: r), abs(s.count - r.count) < band else { return nil }
         // Banded global alignment (match +1, mismatch -1, gap -2): rows rCRS, columns sample.
@@ -534,6 +578,7 @@ public enum MTAlignment {
         // Trace back, then write rCRS-numbered variants.
         var i = r.count, j = s.count
         var found: [(position: Int, order: Int, text: String)] = []
+        var unread: [Int] = []
         var insertion: [UInt8] = []
         func flush(after position: Int) {
             for (k, base) in insertion.reversed().enumerated() { found.append((position, k + 1, "\(position).\(k + 1)\(Character(UnicodeScalar(base)))")) }
@@ -544,6 +589,7 @@ public enum MTAlignment {
             switch move[here] {
             case 1:
                 flush(after: i)
+                if s[j - 1] == UInt8(ascii: "N"), r[i - 1] != UInt8(ascii: "N") { unread.append(i) }
                 if r[i - 1] != s[j - 1], s[j - 1] != UInt8(ascii: "N"), "ACGT".utf8.contains(s[j - 1]) {
                     found.append((i, 0, "\(i)\(Character(UnicodeScalar(s[j - 1])))"))
                 }
@@ -563,8 +609,9 @@ public enum MTAlignment {
         // Left out: the first and last two positions, where the circle was cut (a deletion at 1 and an
         // insertion at 16568 are the same base), and 3106–3107, rCRS's placeholder N that no sample carries.
         let r0 = r.count
-        return found.filter { $0.position > 2 && $0.position < r0 - 1 && !(3106...3107).contains($0.position) }
+        let variants = found.filter { $0.position > 2 && $0.position < r0 - 1 && !(3106...3107).contains($0.position) }
             .sorted { ($0.position, $0.order) < ($1.position, $1.order) }.map(\.text)
+        return (variants, unread.sorted())
     }
 }
 
@@ -597,11 +644,12 @@ public struct HaplogroupResults: Sendable, Equatable, Codable {
         let name = chip.haplogroup
         return call.path.contains(name) || [name, name + "*"].contains(call.branch) ? name : nil
     }
-    /// The rules the Y was read by, bumped when they change: 6 reads the chip's level off the deepest path; 5 names the chip by YFull's synonyms (Z92 for yleaf's S205); 4 places a Y read derived for part of a branch on its split
+    /// The rules the Y was read by, bumped when they change: 7 sets aside the list's misleading markers and counts a site on 3
+    /// reads or more on a Y read at depth (`YMarkerQuality`); 6 reads the chip's level off the deepest path; 5 names the chip by YFull's synonyms (Z92 for yleaf's S205); 4 places a Y read derived for part of a branch on its split
     /// part (PersonE's R-YP4649); 3 the chip reads the SNPs of its own older tree, any probe; 2 rsIDs only (it lost
     /// L1029, an i-probe); 1 every probe. A Y of older rules is found again, closed sessions' too (`retraceHaplogroups`).
     public var chipRule: Int?
-    public static let currentChipRule = 6
+    public static let currentChipRule = 7
     public var chipIsStale: Bool { (yChip != nil || yfull != nil) && chipRule != Self.currentChipRule }
     /// A Y call on a YFull tree older than `treeVersion` (nil: no tree to compare with).
     public func yIsOnOlderTree(_ treeVersion: String?) -> Bool {
@@ -612,8 +660,6 @@ public struct HaplogroupResults: Sendable, Equatable, Codable {
     public func yIsStale(treeVersion: String?) -> Bool {
         yIsOnOlderTree(treeVersion) || chipIsStale || (yfull != nil && !hasPileup)
     }
-    /// An mtDNA call to make again (an older way of calling) or to place again (an older walk of the MTree).
-    public var mtNeedsWork: Bool { mtIsStale || mtYFull.map { !$0.isCurrentWalk } == true }
     /// The build of the file the calls were read from (GenomeBuild's raw value), so the result says it when the file is gone.
     public var build: String?
     /// That build, known.
@@ -631,8 +677,26 @@ public struct HaplogroupResults: Sendable, Equatable, Codable {
     /// the reading a search has just made, which `save` puts there.
     public var yPileup: YPileup?
     public var pileupRef: String?
+    /// The whole chrY of the file (`YPicture`): its row's name, and the picture just made, which `save` puts there.
+    public var pictureRef: String?
+    public var yPicture: YPicture?
+    /// A T2T call filled in with a GRCh38 reading of the same kit (`HaplogroupFinder.mergedY`, 9 December 2026): that
+    /// reading's row (`pileupRef` of the GRCh38 file's results) and the file's name. The kit's Y is then the merged call, and
+    /// a new tree places it again from both rows, no file read.
+    public var yFillRef: String?
+    public var yFillFile: String?
+    /// The GRCh38 reading's own call, alone (14 December 2026, the person's wish): the help says where the merged call and
+    /// it part (`buildsNote`).
+    public var yFillCall: YFullHaplogroup?
     /// The Y's reads are kept (in the database, or just made).
     public var hasPileup: Bool { yPileup != nil || pileupRef != nil }
+
+    /// The kept picture of the whole chrY: the one just made, else the database's row by `pictureRef`.
+    public func keptPicture(in vault: SessionVault? = FileResults.vault) -> YPicture? {
+        if let yPicture { return yPicture }
+        guard let pictureRef, let vault else { return nil }
+        return YPicture.load(pictureRef, in: vault)
+    }
 
     /// The kept reads: the ones just made, else the database's row by `pileupRef`.
     public func keptPileup(in vault: SessionVault? = FileResults.vault) -> YPileup? {
@@ -650,7 +714,8 @@ public struct HaplogroupResults: Sendable, Equatable, Codable {
     // the same, and 82% of it was the branch names, the same in every kit). Records from before keep both inside:
     // they are read as they were and moved out when saved (`SessionVault` schema 13 does it for all at once).
     private enum CodingKeys: String, CodingKey {
-        case y, yfull, mt, mtYFull, mtVersion, chip, yChip, yfullChip, mtChip, chipRule, build, version, yStates, yAnchor, pileupRef, yPileup
+        case y, yfull, mt, mtYFull, mtVersion, chip, yChip, yfullChip, mtChip, chipRule, build, version, yStates, yAnchor, pileupRef, yPileup,
+             yFillRef, yFillFile, pictureRef, yFillCall
     }
 
     private struct EarlierPileup: Codable { var build: String; var packed: Data }
@@ -672,6 +737,10 @@ public struct HaplogroupResults: Sendable, Equatable, Codable {
         yStates = try c.decodeIfPresent([String: [Int]].self, forKey: .yStates)
         yAnchor = try c.decodeIfPresent(String.self, forKey: .yAnchor)
         pileupRef = try c.decodeIfPresent(String.self, forKey: .pileupRef)
+        yFillRef = try c.decodeIfPresent(String.self, forKey: .yFillRef)
+        pictureRef = try c.decodeIfPresent(String.self, forKey: .pictureRef)
+        yFillFile = try c.decodeIfPresent(String.self, forKey: .yFillFile)
+        yFillCall = try c.decodeIfPresent(YFullHaplogroup.self, forKey: .yFillCall)
         if let earlier = try c.decodeIfPresent(EarlierPileup.self, forKey: .yPileup) {
             yPileup = YPileup(build: earlier.build, calls: YPileup.legacyCalls(earlier.packed))
         }
@@ -694,6 +763,26 @@ public struct HaplogroupResults: Sendable, Equatable, Codable {
         if !hasPileup { try c.encodeIfPresent(yStates, forKey: .yStates) }
         try c.encodeIfPresent(yAnchor, forKey: .yAnchor)
         try c.encodeIfPresent(pileupRef, forKey: .pileupRef)
+        try c.encodeIfPresent(yFillRef, forKey: .yFillRef)
+        try c.encodeIfPresent(pictureRef, forKey: .pictureRef)
+        try c.encodeIfPresent(yFillFile, forKey: .yFillFile)
+        try c.encodeIfPresent(yFillCall, forKey: .yFillCall)
+    }
+
+    /// Where the GRCh38 reading alone parts from the kit's merged T2T call, said for the help; nil when they agree or
+    /// there was no GRCh38 reading. Above: GRCh38 read fewer of the branch's markers (a thinner file, its Y's gaps); another
+    /// line: the two builds read the reads differently, worth a look at the markers where they part.
+    public var buildsNote: String? {
+        guard let merged = yfull, let alone = yFillCall, alone.branch != merged.branch else { return nil }
+        let file = yFillFile ?? "the GRCh38 file"
+        if merged.path.contains(alone.branch) {
+            return "GRCh38 alone (\(file)) stops higher, at \(alone.branch): T2T reads markers below it that GRCh38 does not."
+        }
+        if alone.path.contains(merged.branch) {
+            return "GRCh38 alone (\(file)) goes deeper, to \(alone.branch): its reads there are not on T2T's markers, or T2T reads them ancestral."
+        }
+        let shared = zip(merged.path, alone.path).prefix { $0 == $1 }.last.map { $0.0 } ?? "the root"
+        return "GRCh38 alone (\(file)) reads \(alone.branch), another line below \(shared): the builds disagree; check the markers where they part."
     }
 
     /// Kept in the sessions database (FileResults), found again after a rename or a move.
@@ -726,6 +815,10 @@ public struct HaplogroupResults: Sendable, Equatable, Codable {
             record.pileupRef = name
             record.yPileup = nil
         }
+        if let picture = yPicture, let vault, let name = try? picture.store(in: vault) {
+            record.pictureRef = name
+            record.yPicture = nil
+        }
         return try? JSONEncoder().encode(record)
     }
 
@@ -742,12 +835,15 @@ public struct HaplogroupResults: Sendable, Equatable, Codable {
         yStates = calls.pileup == nil ? calls.yfullStates : nil
         yAnchor = calls.yfullAnchor
         if let pileup = calls.pileup { yPileup = pileup; pileupRef = nil }
+        if let picture = calls.picture { yPicture = picture; pictureRef = nil }
     }
 
     /// Another result's Y (a search that ended while the mtDNA's ran), or its mitochondrion: each kind's own fields.
     public mutating func takeY(from other: HaplogroupResults) {
         (y, yChip, chipRule, yfull, yfullChip, yStates, yAnchor, yPileup, pileupRef) =
             (other.y, other.yChip, other.chipRule, other.yfull, other.yfullChip, other.yStates, other.yAnchor, other.yPileup, other.pileupRef)
+        (yFillRef, yFillFile, yFillCall) = (other.yFillRef, other.yFillFile, other.yFillCall)
+        (yPicture, pictureRef) = (other.yPicture, other.pictureRef)
         build = build ?? other.build
         chip = other.chip ?? chip
     }
@@ -850,23 +946,78 @@ public enum HaplogroupFinder {
         public var yfullAnchor: String?
         /// The reads at every marker, kept in the database so the Y is placed again without the file.
         public var pileup: YPileup?
+        /// The whole chrY of the file (`YPicture`), kept beside the reads at the markers.
+        public var picture: YPicture?
     }
 
     @concurrent
     public static func findY(_ file: URL, build: GenomeBuild, reference: URL?, samtools: URL, environment: [String: String],
                              data: URL, yfull: YFullData? = nil, chip: ChipPanel? = nil) async throws -> YCalls {
-        try callY(build: build, data: data, yfull: yfull, chip: chip) { positions in
-            try pileupY(file, positions: positions, reference: reference, samtools: samtools, environment: environment)
+        var picture: YPicture?
+        var calls = try callY(build: build, data: data, yfull: yfull, chip: chip) { positions in
+            let whole = try pileupYWhole(file, positions: positions, build: build, reference: reference, samtools: samtools, environment: environment)
+            picture = whole.picture
+            return whole.calls
         }
+        calls.picture = picture
+        return calls
     }
 
     /// The same calls from a pileup the database kept (`YPileup`): a new tree or new rules place the Y with no file.
-    /// Markers the kept pileup never read (an SNP a newer tree added) read as unread.
+    /// Markers the kept pileup never read (an SNP a newer tree added) read as unread, unless the picture has them.
+    ///
+    /// With the kept picture of the whole chrY (`YPicture`), a marker the kept reads never asked about (a SNP a newer tree
+    /// added) is read from it: where the file differed from the reference as it was read, else the reference's base (from
+    /// `reference`, the build's chrY) over the depth band it was covered in. Without a reference only the differing ones.
     @concurrent
-    public static func replayY(_ kept: YPileup, data: URL, yfull: YFullData? = nil, chip: ChipPanel? = nil) async throws -> YCalls {
+    public static func replayY(_ kept: YPileup, picture: YPicture? = nil, reference: (@Sendable (Int) -> Character?)? = nil,
+                               data: URL, yfull: YFullData? = nil, chip: ChipPanel? = nil) async throws -> YCalls {
         guard let build = GenomeBuild(rawValue: kept.build) else { throw Failure.tool("The kept Y reads name no build.") }
-        let pileup = kept.calls
-        return try callY(build: build, data: data, yfull: yfull, chip: chip) { _ in pileup }
+        let known = kept.calls
+        let opened = picture?.build == kept.build ? picture?.opened() : nil
+        return try callY(build: build, data: data, yfull: yfull, chip: chip) { positions in
+            fillFromPicture(known, positions: positions, picture: opened, reference: reference)
+        }
+    }
+
+    /// The kept reads, and for each wanted position they lack, the picture's.
+    static func fillFromPicture(_ known: [Int: PileupCall], positions: [Int], picture: YPicture.Opened?,
+                                reference: (@Sendable (Int) -> Character?)?) -> [Int: PileupCall] {
+        guard let picture else { return known }
+        var calls = known
+        for position in positions where calls[position] == nil {
+            if let call = picture.call(at: position, reference: reference?(position)) { calls[position] = call }
+        }
+        return calls
+    }
+
+    /// A kit's Y from two of its readings, T2T the main one (9 December 2026, the person's rule): every marker T2T read stays
+    /// T2T's; one it did not read (no file of the kit covered it there, a cut, a thin part) takes GRCh38's reads, lifted onto
+    /// T2T with the chain (the bases turned over where the chain runs backwards). The call is then made on T2T as from a file.
+    public static func mergedY(t2t: YPileup, grch38: YPileup, data: URL, yfull: YFullData? = nil, chip: ChipPanel? = nil) async throws -> YCalls {
+        guard t2t.build == GenomeBuild.t2t.rawValue, grch38.build == GenomeBuild.grch38.rawValue else {
+            throw Failure.tool("A merged Y needs a T2T and a GRCh38 reading.")
+        }
+        guard let chain = ChainFile.load(data.appending(path: "grch38-chm13v2.chain.gz"), only: ["Y"]) else {
+            throw Failure.missingData("GRCh38 to T2T chain")
+        }
+        let merged = mergeY(main: t2t.calls, fill: grch38.calls, chain: chain).calls
+        return try callY(build: .t2t, data: data, yfull: yfull, chip: chip) { _ in merged }
+    }
+
+    /// T2T's calls with GRCh38's at the positions T2T has no read at; filled: how many came from GRCh38.
+    static func mergeY(main: [Int: PileupCall], fill: [Int: PileupCall], chain: ChainFile) -> (calls: [Int: PileupCall], filled: Int) {
+        var merged = main, filled = 0
+        for (position, call) in fill where call.counts.reduce(0, +) > 0 {
+            guard let lifted = chain.lift(chrom: "chrY", position: position), BuildDetector.canonical(lifted.chrom) == "Y" else { continue }
+            if let there = merged[lifted.position], there.counts.reduce(0, +) > 0 { continue }
+            var moved = call
+            // A, C, G, T read on the other strand are T, G, C, A.
+            if lifted.reverse, call.counts.count >= 4 { moved.counts = [call.counts[3], call.counts[2], call.counts[1], call.counts[0]] }
+            merged[lifted.position] = moved
+            filled += 1
+        }
+        return (merged, filled)
     }
 
     static func callY(build: GenomeBuild, data: URL, yfull: YFullData?, chip: ChipPanel?,
@@ -935,7 +1086,16 @@ public enum HaplogroupFinder {
         }
         if let tree {
             let version = yfull?.version ?? ""
-            let counts = YFullPredictor.states(yfullMarkers, pileup: pileup)
+            // The list's misleading markers set aside, and a site counted on 3 reads or more unless the whole Y is thin
+            // (`YMarkerQuality`, after Valery Metov's per-locus quality reference, 14 December 2026).
+            let screened = YMarkerQuality.load(YMarkerQuality.url(besideHaplogroups: data)).screen(yfullMarkers, build: build.rawValue)
+            let minReads = YMarkerQuality.minReads(for: pileup)
+            let review = screened.kept.reduce(0) { n, marker in
+                guard let read = pileup[marker.position], read.informative > 0, read.informative < minReads else { return n }
+                return n + 1
+            }
+            yfullMarkers = screened.kept
+            let counts = YFullPredictor.states(yfullMarkers, pileup: pileup, minReads: minReads)
             // yleaf's curated markers settle the major clade ("N" of N-M2014); YFull's tree goes deeper inside it. On GRCh37
             // and GRCh38, X reads on Y's X-transposed region read derived for sister clades (IJ for an N man) otherwise.
             let clade = result.yleaf.flatMap { y in y.short.split(separator: "-").first.map(String.init) }
@@ -949,14 +1109,11 @@ public enum HaplogroupFinder {
             result.yfullStates = Dictionary(counts.compactMap { i, c in tree.nodes.indices.contains(i) ? (tree.nodes[i].id, [c.d, c.a]) : nil },
                                             uniquingKeysWith: { first, _ in first })
             result.yfullAnchor = start.map { tree.nodes[$0].id }
-            var call = YFullPredictor.predict(tree: tree, counts: counts, version: version)
-            if let start, let found = call, !found.path.contains(tree.nodes[start].id) {
-                call = YFullPredictor.predict(tree: tree, counts: counts, version: version, from: start)
-                    ?? YFullHaplogroup(branch: tree.nodes[start].id, path: tree.path(to: start), derived: 0, ancestral: 0, pathAgreement: 0,
-                                       notIn: [], unread: 0, treeVersion: version)
-            }
+            var call = YFullPredictor.predict(tree: tree, counts: counts, version: version, anchor: start)
             // Part of a branch only (YFull has split it since this tree): the split part, by its derived SNP.
             if let found = call, let split = YFullPredictor.splitBelow(found, tree: tree, markers: yfullMarkers, pileup: pileup) { call = split }
+            call?.setAside = screened.setAside.isEmpty ? nil : Dictionary(uniqueKeysWithValues: screened.setAside.map { ($0.key.rawValue, $0.value) })
+            call?.review = review > 0 ? review : nil
             result.yfull = call
             // The chip's level read off the deepest path (every SNP name the chip probes, YFull's and yleaf's).
             if let chipPanel = chip, !chipPanel.y.isEmpty, let path = call?.path {
@@ -967,12 +1124,8 @@ public enum HaplogroupFinder {
             }
             if !yfullChipKeys.isEmpty {
                 let chipMarkers = yfullMarkers.filter { yfullChipKeys.contains($0.key) }
-                let chipCounts = YFullPredictor.states(chipMarkers, pileup: pileup)
-                var chipCall = YFullPredictor.predict(tree: tree, counts: chipCounts, version: version)
-                if let start, let found = chipCall, !found.path.contains(tree.nodes[start].id) {
-                    chipCall = YFullPredictor.predict(tree: tree, counts: chipCounts, version: version, from: start)
-                }
-                result.yfullChip = chipCall
+                let chipCounts = YFullPredictor.states(chipMarkers, pileup: pileup, minReads: minReads)
+                result.yfullChip = YFullPredictor.predict(tree: tree, counts: chipCounts, version: version, anchor: start)
             }
         }
         return result
@@ -992,11 +1145,45 @@ public enum HaplogroupFinder {
         try Set(positions).sorted().map { "\(y)\t\($0)" }.joined(separator: "\n").write(to: list, atomically: true, encoding: .utf8)
         let ref = reference.map { ["-f", $0.path] } ?? []
         var calls: [Int: PileupCall] = [:]
-        let status = ForensicsReader.forEachLine(samtools, ["mpileup", "-A", "-Q", "20", "-r", y, "-l", list.path] + ref + [indexed],
+        let status = ForensicsReader.forEachLine(samtools, ["mpileup", "-A", "-q", "1", "-Q", "20", "-r", y, "-l", list.path] + ref + [indexed],
                                                  environment: environment, bytes: 1 << 30) { Pileup.add($0, to: &calls) }
         // The tool's own words are in Activity (`ToolLog`).
         guard status == 0 else { throw Failure.tool("samtools mpileup stopped (status \(status)); its words are in Window › Activity.") }
         return calls
+    }
+
+    /// The Y contig read whole, once: the reads at the given positions (what `pileupY` gives) and the picture of the whole
+    /// contig (`YPicture`), so the SNPs of a tree not yet made are placed with no file.
+    static func pileupYWhole(_ file: URL, positions: [Int], build: GenomeBuild, reference: URL?, samtools: URL,
+                             environment: [String: String]) throws -> (calls: [Int: PileupCall], picture: YPicture) {
+        let indexed = try indexedPath(file, samtools: samtools, environment: environment)
+        if file.isCRAM, reference == nil { throw Failure.needsReference("Reading a CRAM") }
+        guard let y = contigs(file, samtools: samtools, environment: environment).first(where: { BuildDetector.canonical($0.name) == "Y" })?.name else {
+            throw Failure.noChromosome("Y")
+        }
+        let wanted = Set(positions)
+        let ref = reference.map { ["-f", $0.path] } ?? []
+        var calls: [Int: PileupCall] = [:]
+        var builder = YPicture.Builder()
+        let status = ForensicsReader.forEachLine(samtools, ["mpileup", "-A", "-q", "1", "-Q", "20", "-r", y] + ref + [indexed],
+                                                 environment: environment) { line in
+            guard let entry = YPicture.parse(line) else { return }
+            builder.add(position: entry.position, ref: entry.ref, depth: entry.call.depth, counts: entry.call.counts)
+            if wanted.contains(entry.position) { calls[entry.position] = entry.call }
+        }
+        guard status == 0 else { throw Failure.tool("samtools mpileup stopped (status \(status)); its words are in Window › Activity.") }
+        return (calls, builder.finish(build: build.rawValue))
+    }
+
+    /// rCRS's MD5 (NC_012920.1, 16,569 bases, upper case), as a header's @SQ M5 gives it.
+    public static let rCRSMD5 = "c68f52674c9fb33aef52dcf399755519"
+
+    /// Whether a file's mitochondrion is rCRS, so the bundled rCRS can stand for its genome: by its @SQ M5 when the header
+    /// has one, else by its length on GRCh37 or GRCh38 (hs37d5's MT and GRCh38's chrM are rCRS; hg19's chrM is Yoruba's,
+    /// 16,571, and T2T's is CHM13's own).
+    public static func mitochondrionIsRCRS(length: Int, md5: String?, build: GenomeBuild?, rcrsLength: Int = 16_569) -> Bool {
+        if let md5 { return md5.lowercased() == rCRSMD5 }
+        return length == rcrsLength && (build == .grch37 || build == .grch38)
     }
 
     /// The mitochondrion's variants: bcftools reads chrM against the file's reference, the majority allele at each site makes
@@ -1006,14 +1193,28 @@ public enum HaplogroupFinder {
     public static func findMT(_ file: URL, reference: URL?, samtools: URL, bcftools: URL, environment: [String: String],
                               data: URL) async throws -> MTHaplogroup {
         let indexed = try indexedPath(file, samtools: samtools, environment: environment)
-        guard let reference else { throw Failure.needsReference("Calling the mitochondrion") }
-        guard let mt = contigs(file, samtools: samtools, environment: environment).first(where: { BuildDetector.canonical($0.name) == "MT" }) else {
+        let header = SAMHeaderParser.forensics(header: ForensicsReader.output(samtools, ["view", "-H", file.path], environment: environment,
+                                                                              limit: 32 << 20).text)
+        guard let mt = header.contigs.first(where: { BuildDetector.canonical($0.name) == "MT" }) else {
             throw Failure.noChromosome("mitochondrial")
         }
         guard let rcrsText = try? String(contentsOf: data.appending(path: "rCRS.fa"), encoding: .utf8) else { throw Failure.missingData("rCRS.fa") }
         let work = FileManager.default.temporaryDirectory.appending(path: "genacgt-mt-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: work) }
+        // No genome here: a BAM whose mitochondrion is rCRS (GRCh37's MT, GRCh38's chrM) is read against the bundled rCRS
+        // under the file's own contig name, so its mtDNA needs no 3 GB download (9 December 2026). A CRAM decodes only with
+        // its genome, and T2T's and hg19's chrM are other sequences: they still wait for theirs.
+        let reference: URL? = try reference ?? {
+            let rcrs = MTAlignment.sequence(fasta: rcrsText)
+            guard !file.isCRAM, mitochondrionIsRCRS(length: mt.length, md5: header.contigMD5[mt.name], build: header.identity.build,
+                                                    rcrsLength: rcrs.count) else { return nil }
+            let fasta = work.appending(path: "rCRS-as-\(mt.name).fa")
+            try ">\(mt.name)\n\(rcrs)\n".write(to: fasta, atomically: true, encoding: .utf8)
+            guard ForensicsReader.output(samtools, ["faidx", fasta.path], environment: environment, limit: 1 << 20).status == 0 else { return nil }
+            return fasta
+        }()
+        guard let reference else { throw Failure.needsReference("Calling the mitochondrion") }
         let bcf = work.appending(path: "chrM.bcf"), vcf = work.appending(path: "chrM.vcf.gz")
         let consensus = work.appending(path: "chrM.fa")
         // WGS Extract's settings: -B no BAQ, -C 50 caps mismatching reads. Indels are kept for the consensus.
@@ -1034,14 +1235,22 @@ public enum HaplogroupFinder {
         let region = ForensicsReader.output(samtools, ["faidx", reference.path, mt.name], environment: environment, limit: 1 << 20)
         guard region.status == 0 else { throw Failure.tool("samtools faidx could not read \(mt.name) from \(reference.lastPathComponent).") }
         try region.text.write(to: work.appending(path: "ref.fa"), atomically: true, encoding: .utf8)
-        let made = ForensicsReader.output(bcftools, ["consensus", "-f", work.appending(path: "ref.fa").path, "-o", consensus.path, vcf.path],
+        // Positions read by fewer reads than a call needs are N in the sample, not the reference's base: on rCRS that base
+        // would read as the ancestral state against a branch, on hg19's or T2T's chrM as a false variant.
+        let mask = work.appending(path: "thin.bed")
+        let thin = MTAlignment.thinRegions(pileup: sites.text, contig: mt.name, length: mt.length)
+        try thin.write(to: mask, atomically: true, encoding: .utf8)
+        let masking = thin.isEmpty ? [] : ["-m", mask.path]
+        let made = ForensicsReader.output(bcftools, ["consensus", "-f", work.appending(path: "ref.fa").path] + masking + ["-o", consensus.path, vcf.path],
                                           environment: environment, limit: 1 << 20)
         guard made.status == 0, let sample = try? String(contentsOf: consensus, encoding: .utf8) else {
             throw Failure.tool("bcftools consensus stopped: \(made.text.suffix(200))")
         }
-        guard let variants = MTAlignment.variants(sample: MTAlignment.sequence(fasta: sample), rcrs: MTAlignment.sequence(fasta: rcrsText)) else {
+        guard let aligned = MTAlignment.aligned(sample: MTAlignment.sequence(fasta: sample), rcrs: MTAlignment.sequence(fasta: rcrsText)) else {
             throw Failure.tool("The mitochondrion of \(file.lastPathComponent) doesn’t line up with rCRS.")
         }
-        return MTHaplogroup(haplogroup: "", quality: 0, variants: variants.count, polymorphisms: variants)
+        var named = MTHaplogroup(haplogroup: "", quality: 0, variants: aligned.variants.count, polymorphisms: aligned.variants)
+        named.unread = aligned.unread
+        return named
     }
 }

@@ -33,6 +33,13 @@ public struct CPUTime: Sendable, Equatable {
         return "# CPU of the run's tools: \(Self.text(user)) user, \(Self.text(system)) system (system \(share)% of the processor time)"
     }
 
+    /// A step's own line: "CPU 3 h 1 min user, 5 min system (3% system)".
+    public var stepLine: String {
+        let total = user + system
+        let share = total > 0 ? Int((system / total * 100).rounded()) : 0
+        return "CPU \(Self.text(user)) user, \(Self.text(system)) system (\(share)% system)"
+    }
+
     static func text(_ seconds: Double) -> String {
         Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .narrow))
     }

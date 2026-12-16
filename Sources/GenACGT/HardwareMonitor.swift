@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import GenACGTKit
 
@@ -47,16 +48,48 @@ final class HardwareMonitor {
         refresh()
     }
 
+    @ObservationIgnored private var pressureSource: DispatchSourceMemoryPressure?
+    @ObservationIgnored private var lastRefresh = Date.distantPast
+
     func start() {
         guard timer == nil else { return }
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
+            MainActor.assumeIsolated { self?.tick() }
         }
+        // macOS says when memory turns short (yellow) or critical (red), and back: the bar and the run's memory guard
+        // learn it at once, not at the next sample.
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
+        source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.refresh() } }
+        source.resume()
+        pressureSource = source
+    }
+
+    /// Every 2 seconds while a run goes or the Dock flows (the Dock follows the CPU), every 5 at rest.
+    private func tick() {
+        let working = dockFlows || isWorking()
+        guard working || Date.now.timeIntervalSince(lastRefresh) >= 5 else { return }
+        refresh()
+    }
+
+    /// The Dock's reading follows the CPU while it flows, with no window in sight too.
+    @ObservationIgnored var dockFlows = false
+    /// A run goes: its memory guard reads `memory` whatever is on screen.
+    @ObservationIgnored var isWorking: () -> Bool = { false }
+
+    /// A GenACGT window on screen: only then the bar needs new numbers (15 December 2026: with every window hidden the
+    /// bar was still redrawn every 2 seconds, most of the app's 2% of a core at rest).
+    private var seen: Bool {
+        NSApp?.windows.contains { $0.isVisible && $0.occlusionState.contains(.visible) } ?? true
     }
 
     func refresh() {
+        guard seen || dockFlows || isWorking() || history.isEmpty else { return }
+        lastRefresh = .now
         let snapshot = MemorySnapshot.current(physical: profile.physicalMemory)
-        if snapshot != memory { memory = snapshot }
+        // Only a change the bar would show (a hundredth of the memory, or the pressure): each write redraws the bar.
+        if let snapshot, let memory, snapshot.pressure == memory.pressure,
+           abs(Double(snapshot.used) - Double(memory.used)) < Double(snapshot.physical) / 100 {
+        } else if snapshot != memory { memory = snapshot }
         let heat = ProcessInfo.processInfo.thermalState
         if heat != thermal { thermal = heat }
         if let load = cpuSampler.load() {

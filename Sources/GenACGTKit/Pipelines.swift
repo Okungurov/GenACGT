@@ -7,13 +7,16 @@ public struct ToolSet: Sendable {
     public var bwa: URL
     public var minibwa: URL?
     public var environment: [String: String]
+    /// genacgt-bins (`SortBins`): a build sorts by position in bins when it is here and the switch is on; nil, as before.
+    public var bins: URL?
 
-    public init(samtools: URL, bcftools: URL, bwa: URL, minibwa: URL? = nil, environment: [String: String]) {
+    public init(samtools: URL, bcftools: URL, bwa: URL, minibwa: URL? = nil, environment: [String: String], bins: URL? = nil) {
         self.samtools = samtools
         self.bcftools = bcftools
         self.bwa = bwa
         self.minibwa = minibwa
         self.environment = environment
+        self.bins = bins
     }
 
     /// The tools from a catalog scan, or the names that are missing.
@@ -26,7 +29,7 @@ public struct ToolSet: Sendable {
         }
         return .success(ToolSet(samtools: s, bcftools: b, bwa: w,
                                 minibwa: BinaryCatalog.tool(named: "minibwa", in: tools)?.url,
-                                environment: environment))
+                                environment: environment, bins: SortBins.locate()))
     }
 
     public func has(_ engine: AlignerEngine) -> Bool {
@@ -126,10 +129,21 @@ public enum Pipelines {
         }, weight: 0)
     }
 
-    static func cleanup(_ work: URL) -> PipelineStep {
+    /// `partial`: the run's half-written output (x_partial.bam beside the results), with its index. A run that succeeded
+    /// moved it into place; one that failed or was cancelled left it, where Source read it as the kit's file (15 December
+    /// 2026), so it goes here too.
+    static func cleanup(_ work: URL, partial: URL? = nil) -> PipelineStep {
         var step = PipelineStep("Remove temporary files", .task { context in
-            try? FileManager.default.removeItem(at: work)
+            let fm = FileManager.default
+            try? fm.removeItem(at: work)
             context.log("removed \(work.path)")
+            if let partial {
+                for url in [partial] + [".bai", ".crai", ".csi"].map({ URL(fileURLWithPath: partial.path + $0) })
+                where (try? url.checkResourceIsReachable()) == true || (try? fm.destinationOfSymbolicLink(atPath: url.path)) != nil {
+                    try? fm.removeItem(at: url)
+                    context.log("removed \(url.lastPathComponent), left unfinished")
+                }
+            }
         }, weight: 0)
         step.alwaysRuns = true
         return step
@@ -660,6 +674,28 @@ public enum Pipelines {
         steps += referenceSteps(request.reference, tools: tools, engine: request.engine)
         let alone = sortPlan ?? plan
         let aloneThreads = String(max(1, min(alone.threads, 12)))
+        // Sorted in bins (`SortBins`, 14 December 2026): the aligner's records go into bins by position, each sorted whole in
+        // memory after the aligning, the sorted bins in order into markdup. No unsorted BAM and sort's parts side by side.
+        // Lanes whose read groups share an ID are joined by samtools merge, which renames one and rewrites its reads' RG tags:
+        // the bins would keep them as they are, so such lanes sort as before.
+        let sharedLaneIDs: Bool = {
+            guard case .fastq(let lanes) = request.source, lanes.count > 1 else { return false }
+            let ids = lanes.enumerated().map { readGroup(lane: $0.element, index: $0.offset, sample: sample).id }
+            return Set(ids).count < ids.count
+        }()
+        // A BAM or CRAM realigned in parts sorts each part beside the next one's aligning and keeps less on disk (0.61 GB per
+        // gigabase against the bins' 0.81): it sorts as before until the bins are measured there.
+        let inParts: Bool = { if case .bam = request.source { return request.unpackParts > 1 } else { return false } }()
+        let binsTool = request.sortsInAlignerPipe || sharedLaneIDs || inParts ? nil : tools.bins
+        let binFiles = SortBins.Files(work: work)
+        let expectedUnsortedGB: Double = {
+            switch request.source {
+            case .fastq(let lanes): return lanes.reduce(0) { $0 + gigabytes($1.input.size) } * 1.2
+            case .bam(let url, let size): return gigabytes(size) * (url.isCRAM ? 4 : 1.8)
+            }
+        }()
+        let layout = SortBins.Layout.plan(alone, expectedGB: expectedUnsortedGB)
+        var binUnits = 0
 
         /// aligner | fixmate into an unsorted BAM: the aligning never sorts (5 December 2026, the person's rule: the aligner has
         /// the Mac to itself, the sort its whole memory after). `sortsAfter`: the lane is sorted on its own straight after (lanes
@@ -672,6 +708,12 @@ public enum Pipelines {
                     ToolCommand(tools.samtools, ["sort", "-@", sortThreads, "-m", plan.sortMemoryArgument, "-l", "1",
                                                  "-T", work.appending(path: "sort\(index)").path, "-o", laneBAM.path, "-"]),
                 ])], parallel: 1), weight: weight, expectedReads: reads)]
+            }
+            if let binsTool {
+                binUnits += 1
+                return [PipelineStep(title, .chains([CommandChain(head + [fixmate,
+                    SortBins.split(binsTool, files: binFiles, unit: index, layout: layout, threads: Int(sortThreads) ?? 4),
+                ])], parallel: 1), weight: weight - Cost.sortPerGB * gb, expectedReads: reads)]
             }
             let unsorted = work.appending(path: "unsorted\(index).bam")
             let align = PipelineStep(title + " (unsorted BAM)", .chains([CommandChain(head + [fixmate,
@@ -788,7 +830,11 @@ public enum Pipelines {
                 }
                 var title = "Align part \(i + 1) of \(parts) of the unpacked reads with \(request.engine.title)"
                 var chains = [CommandChain([aligner, fixmate, ToolCommand(tools.samtools, ["view", "-b", "-1", "-o", unsorted.path, "-"])])]
-                if i > 0, request.sortBesideAligner {
+                if let binsTool {
+                    binUnits += 1
+                    chains = [CommandChain([aligner, fixmate,
+                        SortBins.split(binsTool, files: binFiles, unit: i + 1, layout: layout, threads: Int(sortThreads) ?? 4)])]
+                } else if i > 0, request.sortBesideAligner {
                     chains.append(CommandChain([sortCommand(i - 1, threads: sortThreads, memory: ResourcePlanner.besideAlignerSortArgument(plan))]))
                     title += ", sorting part \(i) beside it"
                 }
@@ -801,9 +847,9 @@ public enum Pipelines {
                     if let previous { try? FileManager.default.removeItem(at: work.appending(path: "unsorted\(previous + 1).bam")) }
                 }, weight: 0))
                 // With efficiency cores, each part is sorted alone once it is aligned (the last part always is).
-                if !request.sortBesideAligner, i < parts - 1 { steps.append(aloneSort(i, title: "Sort part \(i + 1) by position")) }
+                if binsTool == nil, !request.sortBesideAligner, i < parts - 1 { steps.append(aloneSort(i, title: "Sort part \(i + 1) by position")) }
             }
-            steps.append(aloneSort(parts - 1, title: "Sort by position"))
+            if binsTool == nil { steps.append(aloneSort(parts - 1, title: "Sort by position")) }
         case .bam(let bam, let size):
             let laneBAM = work.appending(path: "realigned.bam")
             laneBAMs.append(laneBAM)
@@ -831,6 +877,15 @@ public enum Pipelines {
         // The index is written by the tool that writes the BAM (--write-index, the .bai named as `finalizeBAM` moves it): no
         // Index step reading the whole file again.
         let indexedTemp = temp.path + "##idx##" + temp.path + ".bai"
+        if let binsTool, binUnits > 0 {
+            let last = request.markDuplicates
+                ? ToolCommand(tools.samtools, ["markdup", "-@", threads, "--write-index", "-f", markdupStats.path,
+                                               "-T", work.appending(path: "markdup").path, "-", indexedTemp])
+                : ToolCommand(tools.samtools, ["view", "-b", "-@", threads, "--write-index", "-o", indexedTemp, "-"])
+            steps.append(SortBins.finish(title: request.markDuplicates ? "Sort and mark duplicates" : "Sort by position", tool: binsTool,
+                                         files: binFiles, units: binUnits, layout: layout, combine: combine, last: last, output: temp,
+                                         tools: tools, weight: Cost.sortPerGB * inputGB + (request.markDuplicates ? dupWeight : 0)))
+        } else {
         switch (request.markDuplicates, onlyUnsorted) {
         case (true, let unsorted?):
             // One unsorted BAM: sorted straight into markdup, no sorted BAM written and read again (5 December 2026, HG002
@@ -883,9 +938,10 @@ public enum Pipelines {
                                                          + ["-o", indexedTemp] + laneBAMs.map(\.path)),
                               weight: Cost.sortPerGB * inputGB))
         }
+        }
         steps.append(finalizeBAM(temp, stage: request.stage, assembly: request.assembly, kit: request.kit,
                                  folders: folders, work: work, tools: tools, log: log))
-        steps.append(cleanup(work))
+        steps.append(cleanup(work, partial: temp))
 
         var result = PipelinePlan(kind: request.stage == .bamT2T ? .alignT2T : .align,
                                   title: AssemblyPart.isCandidates(request.assembly)
@@ -958,7 +1014,7 @@ public enum Pipelines {
         let stage: ArtifactStage = forensics.identity.build == .grch37 ? .bam37 : forensics.identity.build == .t2t ? .bamT2T : .bamLab
         steps.append(finalizeBAM(temp, isCRAM: isCRAM, stage: stage, assembly: assembly, kit: kit,
                                  folders: folders, work: work, tools: tools, log: log))
-        steps.append(cleanup(work))
+        steps.append(cleanup(work, partial: temp))
         return PipelinePlan(kind: .prepare, title: "Prepare \(source.lastPathComponent)", steps: steps, outputs: [],
                             environment: tools.environment, workingDirectory: folders.results, logURL: log)
     }

@@ -435,7 +435,7 @@ struct SourceFileList: View {
             // A pair reads the same on both lines: "FASTQ R1 of the pair", "FASTQ R2 of the pair".
             let pair = [.fastq, .fastqHG].contains(made.record.stage) && made.record.companions.contains { $0.lowercased().contains("r2.") }
             let kind = made.record.stage == .fastqHG ? "FASTQ-hg (candidates)" : made.record.stage.title
-            // One man's Y, split from a mixed sample: Dante_GFX0000002_Y_N-FT269439.bam.
+            // One man's Y, split from a mixed sample: Dante_GFX0000002_man1_Y_N-FT269439.bam.
             let stem = made.record.url.deletingPathExtension().lastPathComponent
             if made.record.stage == .yfull, made.main, stem.contains("_man"), let range = stem.range(of: "_Y_") {
                 let rest = stem[range.upperBound...].replacingOccurrences(of: "_mt_", with: " · mt ")

@@ -9,7 +9,16 @@ final class ChecksumStore {
     private(set) var progress: [String: Double] = [:]
 
     static func expectedKey(_ file: URL) -> String { "md5.expected|" + file.lastPathComponent }
-    static func actualKey(_ file: URL) -> String { "md5.actual|\(file.lastPathComponent)|\(InputScanner.size(file))" }
+    /// The file's own sum, by name, size, and the second it was last written: a file replaced by another of the same size
+    /// (a download finished in place, a broken copy written over) is read again (Valery Metov's review, 14 December 2026).
+    /// A move or a rename on the disk keeps the date. Not its path: the lab's files are tucked into a folder later.
+    static func actualKey(_ file: URL) -> String { legacyActualKey(file) + "|\(modified(file))" }
+    /// Before 14 December 2026: name and size only; a check kept so is still shown until the file is checked again.
+    static func legacyActualKey(_ file: URL) -> String { "md5.actual|\(file.lastPathComponent)|\(InputScanner.size(file))" }
+    static func modified(_ file: URL) -> Int {
+        var info = stat()
+        return stat(file.path, &info) == 0 ? Int(info.st_mtimespec.tv_sec) : 0
+    }
 
     func expected(_ file: URL, in session: WGSSession) -> String? {
         session.overrides[Self.expectedKey(file)] ?? Checksum.published(for: file)
@@ -17,7 +26,7 @@ final class ChecksumStore {
 
     /// nil: not checked; else whether the file's MD5 is the lab's (or, with no published sum, just what it is).
     func result(_ file: URL, in session: WGSSession) -> (actual: String, matches: Bool?)? {
-        guard let actual = session.overrides[Self.actualKey(file)] else { return nil }
+        guard let actual = session.overrides[Self.actualKey(file)] ?? session.overrides[Self.legacyActualKey(file)] else { return nil }
         return (actual, expected(file, in: session).map { $0 == actual })
     }
 

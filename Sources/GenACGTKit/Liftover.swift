@@ -194,13 +194,7 @@ public struct SNPPanel: Sendable, Equatable {
             let rsid = fields[0]
             guard rsid.hasPrefix("rs") || rsid.hasPrefix("i"), seen.insert(rsid).inserted else { continue }
             // AncestryDNA numbers X, Y, PAR, and MT as 23, 24, 25, 26.
-            let chrom: String = switch fields[1].uppercased() {
-            case "23": "X"
-            case "24": "Y"
-            case "25", "XY": "X"
-            case "26", "M": "MT"
-            default: BuildDetector.canonical(fields[1].uppercased())
-            }
+            let chrom = BuildDetector.chipChromosome(fields[1])
             guard BuildDetector.primary.contains(chrom) else { continue }
             snps.append(SNP(rsid: rsid, chrom: chrom, position: position))
         }

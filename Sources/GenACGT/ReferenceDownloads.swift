@@ -118,6 +118,13 @@ final class ReferenceDownloader {
 
     typealias Place = (url: URL, packing: String, from: String)
 
+    /// Where a download from `url` lands while it comes: .<fasta>.download for the mirror (as before), .<fasta>.source.download
+    /// for the genome's own source, so the two packings' pieces never overwrite each other (13 December 2026, #11).
+    static func part(_ entry: ReferenceDownload, url: URL, in folder: URL) -> URL {
+        let own = entry.mirror != nil && url == entry.url
+        return folder.appending(path: "." + entry.fileName + (own ? ".source" : "") + ".download")
+    }
+
     /// The places it can come from: GenACGT's mirror (gzip) and the source as it packs it. `fastestFirst` orders them.
     static func places(_ entry: ReferenceDownload) -> [Place] {
         (entry.mirror.map { [($0, entry.mirrorPacking, "GenACGT’s mirror (Zenodo)")] } ?? []) + [(entry.url, entry.sourcePacking, entry.source)]
@@ -211,8 +218,17 @@ final class ReferenceDownloader {
         let fasta = job.folder.appending(path: entry.fileName)
         var failure: Error?
         states[entry.id] = .choosing
-        let (places, measured) = await Self.fastestFirst(Self.places(entry))
+        var (places, measured) = await Self.fastestFirst(Self.places(entry))
         speeds[entry.id] = measured
+        // Pieces already in place from one of them (a download that failed or was quit): that one first, so a try again goes
+        // on from them rather than from nothing at another (13 December 2026, #11: the mirror and the source pack the genome
+        // differently, so their pieces can't be shared).
+        // Each place keeps its own part file (`part(_:url:in:)`), so a mirror that stops answering and hands over to the source
+        // leaves its pieces for the next try. The one with the most pieces in place goes first.
+        let kept = places.map { place in ChunkedDownload.savedSource(Self.part(entry, url: place.url, in: job.folder)).flatMap { $0.url == place.url.absoluteString ? $0.pieces : nil } ?? 0 }
+        if let most = kept.max(), most > 0, let index = kept.firstIndex(of: most), index > 0 {
+            places.insert(places.remove(at: index), at: 0)
+        }
         for place in places where !cancelled {
             do {
                 from[entry.id] = place.from
@@ -234,10 +250,12 @@ final class ReferenceDownloader {
             }
         }
         progress[entry.id] = nil
+        let parts = Self.places(entry).map { Self.part(entry, url: $0.url, in: job.folder) }
         if cancelled {
-            let part = job.folder.appending(path: "." + entry.fileName + ".download")
-            try? FileManager.default.removeItem(at: part)
-            try? FileManager.default.removeItem(at: ChunkedDownload.piecesFile(part))
+            for part in parts {
+                try? FileManager.default.removeItem(at: part)
+                try? FileManager.default.removeItem(at: ChunkedDownload.piecesFile(part))
+            }
             states[entry.id] = nil
             return
         }
@@ -247,7 +265,11 @@ final class ReferenceDownloader {
         }
         // In its place and checked: the record of the pieces it came in goes too (it stays until here, so a quit while it
         // unpacked goes on from the whole download).
-        try? FileManager.default.removeItem(at: ChunkedDownload.piecesFile(job.folder.appending(path: "." + entry.fileName + ".download")))
+        // The other place's pieces are of no more use either.
+        for part in parts {
+            try? FileManager.default.removeItem(at: ChunkedDownload.piecesFile(part))
+            if FileManager.default.fileExists(atPath: part.path) { try? FileManager.default.removeItem(at: part) }
+        }
         Housekeeping.recordDownload(fasta)
         // Every step reads the FASTA through its .fai: made here, in seconds, so it is never a step of its own.
         if let samtools = job.samtools {
@@ -261,7 +283,7 @@ final class ReferenceDownloader {
     private func download(_ entry: ReferenceDownload, url source: URL, from: String, into folder: URL) async throws -> URL {
         states[entry.id] = .downloading(0)
         let began = ContinuousClock.now
-        let target = folder.appending(path: "." + entry.fileName + ".download")
+        let target = Self.part(entry, url: source, in: folder)
         // In pieces side by side when the server serves ranges (several times faster); else whole, below.
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let id = entry.id

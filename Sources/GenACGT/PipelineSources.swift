@@ -38,6 +38,8 @@ extension AppModel {
         case _ where Pipelines.isLabCopy(input.files[0]): return false
         // The lab's FASTQ pair packed as an unaligned CRAM and checked to unpack to the same text.
         case _ where Pipelines.packedFASTQ(input.files[0]) != nil: return false
+        // A Y and MT cut of a genome is someone's own (WGS Extract's _chrYM.bam, GenACGT's YFull cut): labs send the genome.
+        case _ where input.isAlignment && HaploRank.isYMTCut(input.files[0]): return true
         // A FASTQ written back out of a BAM (no sequencer comment in its read names) is someone's own, not the lab's.
         default: return input.isAlignment ? workspace.bamForensics(input)?.isPersonalBuild == true
                                           : workspace.fastqForensics(input)?.unpackedFromAlignment == true
@@ -77,6 +79,9 @@ extension AppModel {
         var result: [AlignedSource] = []
         for stage in [ArtifactStage.bamT2T, .bam37, .bamLab, .cram] {
             for artifact in workspace.liveArtifacts(stage) {
+                // One row per file that is there: a record whose file went (to the Trash, or replaced by its CRAM) or a second record
+                // of the same path is no source (10 December 2026: Make FASTQ listed each BAM twice with only the CRAM in Source).
+                guard !result.contains(where: { $0.url == artifact.url }), FileManager.default.fileExists(atPath: artifact.path) else { continue }
                 // The reference its header names first (a record's assembly may be a label no FASTA carries: "GRCh37-hg19"), then its assembly's.
                 let forensics = workspace.outputForensics[artifact.path]
                 let reference = forensics.flatMap { workspace.reference(matching: $0) }?.fasta
@@ -265,7 +270,7 @@ extension AppModel {
         case "t2t": .t2t
         default: name.hasPrefix("own:") ? .own(String(name.dropFirst(4))) : nil
         }
-        guard let target, let input = buildInputs(workspace, session: session).first(where: { $0.id == saved["input"] }) else {
+        guard let target, let id = saved["input"], let input = Self.sameInput(id, in: buildInputs(workspace, session: session)) else {
             IndexDownloader.trace("waiting build \(name): its source \(saved["input"] ?? "?") is not in Source, dropped")
             clearWaitingBuild()
             return
@@ -273,6 +278,23 @@ extension AppModel {
         AppModel.log.notice("Starting again the build that waited: \(name, privacy: .public)")
         IndexDownloader.trace("waiting build \(name): started again")
         startBuild(target, from: input, engine: saved["engine"].flatMap { AlignerEngine(rawValue: $0) })
+    }
+
+    /// A build input found again by its id, or, for a BAM or CRAM (whose id is its path), by its file name when the file
+    /// moved meanwhile: the lab's CRAM put in the kit's folder while GRCh38 downloaded dropped the build waiting for it
+    /// (13 December 2026, #10).
+    static func sameInput(_ id: String, in inputs: [BuildInput]) -> BuildInput? {
+        if let same = inputs.first(where: { $0.id == id }) { return same }
+        guard id.hasPrefix("/") else { return nil }
+        let name = (id as NSString).lastPathComponent
+        let named = inputs.filter { if case .bam(let url, _) = $0.source { url.lastPathComponent == name } else { false } }
+        return named.count == 1 ? named[0] : nil
+    }
+
+    /// The input a build chosen earlier names, as the kit's files are now (a download's callback starts it minutes later).
+    func currentInput(_ input: BuildInput) -> BuildInput {
+        guard let workspace, let session = selectedSession, workspace.sessionID == session.id else { return input }
+        return Self.sameInput(input.id, in: buildInputs(workspace, session: session)) ?? input
     }
 
     enum BuildTarget: Hashable {
@@ -358,14 +380,14 @@ extension AppModel {
             let build: GenomeBuild = target == .grch37 ? .grch37 : .grch38
             guard let chosen = mainReference(for: build, engine: chosen ?? engine(for: build)) else {
                 noteWaitingBuild(target, from: input, engine: chosen, session: session.id)
-                offerReferenceDownload(build, why: "Building \(build.short)", startNow: true) { [weak self] in self?.startBuild(target, from: input, engine: chosen) }
+                offerReferenceDownload(build, why: "Building \(build.short)", startNow: true) { [weak self] in guard let self else { return }; self.startBuild(target, from: self.currentInput(input), engine: chosen) }
                 return
             }
             reference = chosen
         case .t2t:
             guard let t2t = mainReference(for: .t2t, engine: chosen ?? engine(for: .t2t)) else {
                 noteWaitingBuild(target, from: input, engine: chosen, session: session.id)
-                offerReferenceDownload(.t2t, why: "Building T2T", startNow: true) { [weak self] in self?.startBuild(target, from: input, engine: chosen) }
+                offerReferenceDownload(.t2t, why: "Building T2T", startNow: true) { [weak self] in guard let self else { return }; self.startBuild(target, from: self.currentInput(input), engine: chosen) }
                 return
             }
             reference = t2t
@@ -378,8 +400,13 @@ extension AppModel {
         }
         if case .bam(let url, _) = input.source, url.isCRAM, input.reference == nil {
             // The CRAM's own reference: its header's build, from the sources the page lists.
-            guard let source = alignedSources(workspace, session: session).first(where: { $0.url == url }) else { return }
-            offerReference(for: source) { [weak self] _ in self?.startBuild(target, from: input, engine: chosen) }
+            guard let source = alignedSources(workspace, session: session).first(where: { $0.url == url }) else {
+                IndexDownloader.trace("build \(target.runName): its source \(url.path) is not in Source")
+                errorMessage = "\(url.lastPathComponent) is no longer where the build was asked for. Choose Build BAM… again."
+                clearWaitingBuild()
+                return
+            }
+            offerReference(for: source) { [weak self] _ in guard let self else { return }; self.startBuild(target, from: self.currentInput(input), engine: chosen) }
             return
         }
         let build: GenomeBuild? = target == .t2t ? .t2t : reference.assembly
@@ -515,10 +542,16 @@ extension AppModel {
             // The page reads the kit's files first.
             guard await kitPageRead(session), let workspace, let current = selectedSession else { return }
             let inputs = buildInputs(workspace, session: current).filter { !$0.isCandidates }
-            guard let input = from.flatMap({ part in inputs.first { input in
-                      if case .bam(let url, _) = input.source { return url.lastPathComponent.contains(part) }
-                      return input.title.contains(part) || input.id.contains(part)
-                  } }) else {
+            // No from: the first source, the one Build BAM recommends. A FASTQ source is named by its files too.
+            let input = from.map { part in inputs.first { input in
+                switch input.source {
+                case .bam(let url, _): return url.lastPathComponent.contains(part) || input.title.contains(part) || input.id.contains(part)
+                case .fastq(let lanes):
+                    if lanes.contains(where: { $0.input.files.contains { $0.lastPathComponent.contains(part) } }) { return true }
+                    return input.title.contains(part) || input.id.contains(part)
+                }
+            } } ?? inputs.first
+            guard let input else {
                 errorMessage = "No source named “\(from ?? "")” in \(session.name) to build from."
                 return
             }

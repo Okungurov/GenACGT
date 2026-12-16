@@ -95,6 +95,17 @@ public enum BuildDetector {
         return core
     }
 
+    /// A chip's raw-data chromosome: AncestryDNA numbers X, Y, the pseudo-autosomal X/Y, and MT as 23, 24, 25, 26
+    /// (25 and XY are read as X, where the probes sit); else as `canonical`.
+    public static func chipChromosome(_ name: String) -> String {
+        switch name.uppercased() {
+        case "23", "25", "XY": "X"
+        case "24": "Y"
+        case "26", "M": "MT"
+        default: canonical(name)
+        }
+    }
+
     public static let primary: Set<String> = Set((1...22).map(String.init) + ["X", "Y", "MT"])
     /// 1–22, X, Y, MT in karyotype order.
     public static let primaryOrder: [String] = (1...22).map(String.init) + ["X", "Y", "MT"]

@@ -26,7 +26,7 @@ condition names as ClinVar writes them.
 | Medicines | How the person's genes change how medicines work for them (pharmacogenomics, CPIC guidelines) | drugs, PGx (on screen) |
 | Carrier Status | One copy of a variant for a recessive condition: no condition for the person, a chance for their children | carrier risk |
 | Other Known Variants | Findings with lower impact: risk factors, low penetrance, conflicting interpretations | minor, unimportant |
-| AI Predictions | AlphaMissense's predictions for changes ClinVar has not classified: a model's, not a clinical classification | AI diagnosis, AI findings |
+| AI Predictions | AlphaMissense's predictions for changes ClinVar does not class as pathogenic, likely pathogenic, benign, or likely benign (one star or more), nor as common: a model's, not a clinical classification | AI diagnosis, AI findings |
 | Traits and Risks | APOE, polygenic scores: off until turned on for the kit | predictions, fun facts |
 | Evidence | Where a finding comes from: the ClinVar record (Variation ID, review stars, release), the reads at the site, the guideline | proof, source data |
 | Review Stars | ClinVar's review status, 0 to 4 (4 a practice guideline, 3 an expert panel, 2 several submitters agreeing, 1 one submitter with criteria) | rating, score |

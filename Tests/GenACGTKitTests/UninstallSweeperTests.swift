@@ -50,25 +50,26 @@ import Testing
         let bundle = apps.appending(path: "GenACGT.app")
         let quitting = Process()
         quitting.executableURL = URL(fileURLWithPath: "/bin/sleep")
-        quitting.arguments = ["1"]
+        // Long enough that it is still "quitting" when looked at 300 ms on, under the other tests' load.
+        quitting.arguments = ["3"]
         try quitting.run()
         let sweeper = UninstallSweeper.process(appPID: quitting.processIdentifier, domains: [], paths: [], footprint: footprint, bundle: bundle)
         try sweeper.run()
         try await Task.sleep(for: .milliseconds(300))
         #expect(FileManager.default.fileExists(atPath: bundle.path), "the sweeper must wait for the app to quit")
-        sweeper.waitUntilExit()
+        await exited(sweeper)
         #expect(sweeper.terminationStatus == 0 && !FileManager.default.fileExists(atPath: bundle.path), "the app is gone")
         #expect(FileManager.default.fileExists(atPath: other.path), "another app stays")
         // A path that is no GenACGT app bundle is never removed this way, whatever it is handed.
         let notOurs = apps.appending(path: "Other.app")
         let refused = UninstallSweeper.process(appPID: 999_999, domains: [], paths: [], footprint: footprint, bundle: notOurs)
-        try refused.run(); refused.waitUntilExit()
+        try refused.run(); await exited(refused)
         #expect(FileManager.default.fileExists(atPath: other.path), "an app not named for GenACGT is refused")
     }
 
     /// Homebrew's formula: the app lies in the Cellar and opens through a link in Applications. The app itself goes,
     /// then the link that points at nothing; another link stays.
-    @Test func theFormulasAppGoesWithItsLink() throws {
+    @Test func theFormulasAppGoesWithItsLink() async throws {
         let (root, footprint) = try fakeMac()
         defer { try? FileManager.default.removeItem(at: root) }
         let keg = root.appending(path: "Cellar/genacgt/26/GenACGT.app")
@@ -79,7 +80,7 @@ import Testing
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: keg)
         try FileManager.default.createSymbolicLink(at: other, withDestinationURL: root.appending(path: "nowhere"))
         let sweeper = UninstallSweeper.process(appPID: 999_999, domains: [], paths: [], footprint: footprint, bundle: link)
-        try sweeper.run(); sweeper.waitUntilExit()
+        try sweeper.run(); await exited(sweeper)
         #expect(sweeper.terminationStatus == 0 && !FileManager.default.fileExists(atPath: keg.path), "the app in the Cellar is gone")
         #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) == nil, "and the link to it")
         #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: other.path)) != nil, "another link stays")
@@ -87,7 +88,7 @@ import Testing
 
     /// A kits database in a folder the person chose goes with the kits; a work folder GenACGT left in the temporary folder
     /// is swept after the quit; nothing else in the temporary folder is GenACGT's.
-    @Test func aDatabaseInAChosenFolderAndTheTempWorkFolderGoToo() throws {
+    @Test func aDatabaseInAChosenFolderAndTheTempWorkFolderGoToo() async throws {
         let (root, base) = try fakeMac()
         defer { try? FileManager.default.removeItem(at: root) }
         let chosen = root.appending(path: "Chosen/BaseGenACGT")
@@ -128,7 +129,7 @@ import Testing
         try write(settings)
         try write(state)
         #expect(FileManager.default.fileExists(atPath: settings.path), "the sweeper must wait for the app")
-        sweeper.waitUntilExit()
+        await exited(sweeper)
         #expect(!app.isRunning && sweeper.terminationStatus == 0)
         #expect(!FileManager.default.fileExists(atPath: settings.path) && !FileManager.default.fileExists(atPath: state.deletingLastPathComponent().path))
         #expect(FileManager.default.fileExists(atPath: others.path) && FileManager.default.fileExists(atPath: kit.path)
@@ -158,4 +159,10 @@ import Testing
         try fm.createDirectory(at: elsewhere, withIntermediateDirectories: true)
         #expect(EmptyFolders.prune(from: elsewhere, upTo: source).isEmpty && fm.fileExists(atPath: elsewhere.path))
     }
+}
+
+/// A process's end, waited for without blocking the test's thread: `waitUntilExit` in an async test once hung for good
+/// after the process had ended (13 December 2026, under the whole suite's load).
+private func exited(_ process: Process) async {
+    while process.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
 }

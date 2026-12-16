@@ -11,6 +11,8 @@ struct HardwareBar: View {
     /// the window froze on the M1 while samtools wrote to that disk, 25 November 2026).
     @State private var tempDisk: DiskSpace?
     @State private var disk: DiskSpace?
+    /// The disk a run's work goes to, while one goes (`AppModel.workReservation`).
+    @State private var workDisk: DiskSpace?
     @State private var processorTemperature: Double?
     @State private var ssds: [SSDTemperature] = []
     /// Whether any of GenACGT's windows can be seen (not hidden, minimized, or covered) and the screens are on (not asleep: the
@@ -55,24 +57,33 @@ struct HardwareBar: View {
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidSleepNotification)) { _ in screensAsleep = true }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidWakeNotification)) { _ in screensAsleep = false }
-        // One statfs every 15 seconds while a window shows, and at once when the Results folder changes or a window shows again.
-        .task(id: [resultsFolder?.path, model.selectedSession?.tempFolder.path, shown ? "shown" : nil]) {
+        // The disks' free room, the bar's least urgent number: at once when the Results folder changes, a window shows again,
+        // or a run starts or ends; then every 15 seconds while a run writes, every 2 minutes at rest (15 December 2026).
+        .task(id: [resultsFolder?.path, model.selectedSession?.tempFolder.path, shown ? "shown" : nil, model.runs.isBusy ? "busy" : nil]) {
             guard shown else { return }
             while !Task.isCancelled {
                 let results = resultsFolder, temp = model.selectedSession?.tempFolder
-                let read = await Task.detached { (results.flatMap(DiskSpace.of), temp.flatMap(DiskSpace.of)) }.value
+                let work = model.runs.isBusy ? model.workReservation?.folder : nil
+                let read = await Task.detached(priority: .background) {
+                    (results.flatMap(DiskSpace.of), temp.flatMap(DiskSpace.of), work.flatMap(DiskSpace.of))
+                }.value
                 disk = read.0
                 tempDisk = read.1
-                try? await Task.sleep(for: .seconds(15))
+                workDisk = read.2
+                try? await Task.sleep(for: .seconds(model.runs.isBusy ? 15 : 120))
             }
         }
-        // Temperatures every 5 seconds while a window shows, read off the main thread (IOKit's sensors and each SSD's SMART log).
+        // Temperatures while a window shows, read off the main thread: the processor's every 5 seconds (its sensors found
+        // once), each SSD's SMART log every 30 (a disk's temperature moves slowly, and each read opens its SMART client).
         .task(id: shown) {
             guard shown else { return }
+            var round = 0
             while !Task.isCancelled {
-                let reading = await Task.detached { (Thermals.hottestProcessor(Thermals.sensors()), Thermals.ssds()) }.value
+                let withDisks = round % 6 == 0
+                let reading = await Task.detached { (Thermals.processorTemperature(), withDisks ? Thermals.ssds() : nil) }.value
                 processorTemperature = reading.0
-                ssds = reading.1
+                if let disks = reading.1 { ssds = disks }
+                round += 1
                 try? await Task.sleep(for: .seconds(5))
             }
         }
@@ -121,7 +132,15 @@ struct HardwareBar: View {
                 Text(hardware.memory.map { "\(bytes($0.used)) of \(bytes($0.physical))" } ?? "—")
             }
             .help("Memory in use of what is installed; the gauge turns yellow, then red, as macOS runs short")
-            if let disk {
+            if model.runs.isBusy, let reservation = model.workReservation, let workDisk {
+                let written = reservation.written(freeNow: workDisk.free)
+                BarItem(title: "Disk", gauge: workDisk.usedShare,
+                        gaugeView: AnyView(ReservedDiskGauge(disk: workDisk, reservation: reservation))) {
+                    Text("\(workDisk.free.formatted(.byteCount(style: .file))) free of \(workDisk.total.formatted(.byteCount(style: .file)))")
+                }
+                .help("\(workDisk.volume): the run will take about \(reservation.bytes.formatted(.byteCount(style: .file))) here (the frame), "
+                      + "\(written.formatted(.byteCount(style: .file))) of it written so far (A C G T inside).\n" + diskHelp)
+            } else if let disk {
                 BarItem(title: "Disk", gauge: disk.usedShare,
                         tint: disk.free < 50_000_000_000 ? .red : disk.free < 150_000_000_000 ? Palette.warning : .accentColor) {
                     Text("\(disk.free.formatted(.byteCount(style: .file))) free of \(disk.total.formatted(.byteCount(style: .file)))")
@@ -215,6 +234,8 @@ struct BarItem<Value: View>: View {
     /// The symbol stands after the title, in a word's place ("Y" and a tree: YTree).
     var imageFollows = false
     var gauge: Double? = nil
+    /// A gauge of its own in place of the system one (the disk with a run's room framed).
+    var gaugeView: AnyView? = nil
     var tint: Color = .accentColor
     /// Shows the gauge even before its first reading.
     var hasGauge: Bool { gauge != nil || title == "CPU" || title == "Memory" || title == "Disk" }
@@ -240,7 +261,9 @@ struct BarItem<Value: View>: View {
                 .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                if hasGauge {
+                if let gaugeView {
+                    gaugeView
+                } else if hasGauge {
                     let level = min(max(gauge ?? 0, 0), 1)
                     if Store.isOverridden {
                         // A snapshot window is never key (the run has no focus), and a window not key draws a system gauge grey:
@@ -264,3 +287,39 @@ struct BarItem<Value: View>: View {
         .accessibilityElement(children: .combine)
     }
 }
+
+/// The disk while a run writes to it: what was used before it in the accent colour, the room the run will take framed
+/// after it, and inside the frame what is written so far as a stretch of DNA in the bases' colours, as the genome strip
+/// fills chromosomes (15 December 2026, the person's idea).
+struct ReservedDiskGauge: View {
+    /// rCRS's first 16 bases, GATCACAGGTCTATCA.
+    static let strand: [Nucleotide] = "GATCACAGGTCTATCA".compactMap { Nucleotide(rawValue: String($0)) }
+    let disk: DiskSpace
+    let reservation: WorkReservation
+    private let width: CGFloat = 56, height: CGFloat = 6  // grid: ok the bar's gauge size
+
+    var body: some View {
+        let total = Double(max(1, disk.total))
+        let before = min(1, max(0, 1 - Double(reservation.freeAtStart) / total))
+        let room = min(1 - before, Double(reservation.bytes) / total)
+        let written = min(room, Double(reservation.written(freeNow: disk.free)) / total)
+        ZStack(alignment: .leading) {
+            Capsule().fill(.quaternary)
+            Rectangle().fill(Color.accentColor).frame(width: width * before)
+            // A stretch of DNA, each base in its colour blending into the next: the first bases of rCRS (the mitochondrion's
+            // reference, which the Dock's reading starts from too), filled in as the run writes (the person's wish).
+            LinearGradient(colors: Self.strand.map(Palette.nucleotide), startPoint: .leading, endPoint: .trailing)
+                .frame(width: width * room)
+            .mask(alignment: .leading) { Rectangle().frame(width: width * written) }
+            .frame(width: width * room, alignment: .leading)
+            .offset(x: width * before)  // grid: ok a position along the gauge, not spacing
+            Rectangle().strokeBorder(.secondary, lineWidth: 1)
+                .frame(width: max(2, width * room), height: height)
+                .offset(x: width * before)  // grid: ok a position along the gauge, not spacing
+        }
+        .frame(width: width, height: height)
+        .clipShape(Capsule())
+        .accessibilityLabel("Disk: \(Int((before + written) * 100))% used, the run's room \(Int(room * 100))%")
+    }
+}
+

@@ -537,7 +537,9 @@ struct PipelineEngineTests {
         // In order: 4 s, then the short ones one after another (6.4 s). Any order: the eight (2.4 s) beside the slow one (4 s).
         // The order below says it exactly (in order, the slow piece would end first); the time only has to be under the
         // in-order time, since starting nine processes while the other tests load every core took 1.5 s more (6 December 2026).
-        #expect(Date.now.timeIntervalSince(started) < 6.4)
+        // 13 December 2026: under the new engine tests' load nine processes took longer still; the order is the check, the
+        // time only catches a runner that waits for good.
+        #expect(Date.now.timeIntervalSince(started) < 10)
         let ended = order.withLock { $0 }
         #expect(ended.count == 9 && ended.last == 0)
     }
@@ -550,8 +552,14 @@ struct PipelineEngineTests {
         ], outputs: [], environment: [:], workingDirectory: folder, logURL: folder.appending(path: "log.txt"))
         let runner = PipelineRunner(plan: plan)
         async let outcome = runner.run()
-        try await Task.sleep(for: .milliseconds(400))
-        for pid in await runner.runningPIDs { kill(pid, SIGTERM) }
+        // Both tools started (under the other tests' load that can take more than 400 ms), then signalled.
+        var pids: [Int32] = []
+        let start = ContinuousClock.now
+        repeat {
+            try await Task.sleep(for: .milliseconds(100))
+            pids = await runner.runningPIDs
+        } while pids.count < 2 && ContinuousClock.now - start < .seconds(10)
+        for pid in pids { kill(pid, SIGTERM) }
         if case .stopped(let message) = await outcome {
             #expect(message.contains("signal 15") && message.contains("Nothing failed"))
         } else {
@@ -673,13 +681,30 @@ struct EndToEndTests {
         let align = Pipelines.align(.init(source: .fastq([lane]), reference: reference, engine: .minibwa, markDuplicates: true,
                                           stage: .bam37, assembly: "GRCh37", kit: kit, headerLines: headerLines),
                                     folders: folders, plan: plan, sortPlan: plan, tools: tools)
-        #expect(align.steps.contains { $0.title.hasSuffix("(unsorted BAM)") })
+        #expect(tools.bins != nil, "genacgt-bins is built beside the tests (swift test builds every target)")
+        // Sorted in bins (`SortBins`) when genacgt-bins is built beside the tests; else the unsorted BAM.
+        #expect(align.steps.contains { $0.title.hasSuffix("(unsorted BAM)") } == (tools.bins == nil))
         #expect(align.steps.contains { $0.title == "Sort and mark duplicates" })
         #expect(!align.steps.contains { $0.title == "Sort by position" || $0.title == "Mark duplicates" || $0.title == "Index" })
         #expect(align.steps.contains { $0.title.hasPrefix("Build the minibwa index") && $0.allowsSwap })
         #expect(await PipelineRunner(plan: align).run() == .succeeded, "log: \(align.logURL.path)")
         let made = ProducedArtifact.read(log: align.logURL)
         let bam37 = try #require(made.first)
+        // The sort in bins and the sort before give the same records, flags and duplicates byte for byte.
+        var unbinned = tools
+        unbinned.bins = nil
+        if tools.bins != nil {
+            let before = Pipelines.align(.init(source: .fastq([lane]), reference: reference, engine: .minibwa, markDuplicates: true,
+                                               stage: .bam37, assembly: "GRCh37", kit: kit, headerLines: headerLines),
+                                         folders: RunFolders(results: folder.appending(path: "unbinned", directoryHint: .isDirectory), scratch: folders.scratch),
+                                         plan: plan, sortPlan: plan, tools: unbinned)
+            #expect(before.steps.contains { $0.title.hasSuffix("(unsorted BAM)") })
+            #expect(await PipelineRunner(plan: before).run() == .succeeded, "log: \(before.logURL.path)")
+            let beforeBAM = try #require(ProducedArtifact.read(log: before.logURL).first)
+            let records = { (path: String) throws -> String in try runTool(tools.samtools, ["view", path], environment: tools.environment) }
+            let binned = try records(bam37.path), plain = try records(beforeBAM.path)
+            #expect(!binned.isEmpty && binned == plain, "the binned BAM's records are the unbinned one's")
+        }
         #expect(bam37.stage == .bam37)
         let name = URL(fileURLWithPath: bam37.path).lastPathComponent
         #expect(name.hasPrefix("Dante-Labs_DN000001-\(sex.rawValue)_GRCh37_") && name.hasSuffix("x.bam"), "\(name)")
@@ -717,6 +742,28 @@ struct EndToEndTests {
         }
         #expect(found.findings.count == planted.filter { $0.altCopies > 0 }.count)
         try? FileManager.default.removeItem(at: health.work)
+
+        // The whole-genome VCF's pieces (`genomeRegions`, mpileup -r each): cut right before and right after every planted
+        // variant, their calls concatenated are the calls of the contig read whole, none lost or doubled at a cut.
+        let contig = try #require(planted.first?.contig)
+        let length = try #require(forensics.contigs.first { $0.name == contig }?.length)
+        func calls(_ regions: [String]) throws -> [String] {
+            try regions.flatMap { region -> [String] in
+                let vcf = folder.appending(path: "piece-\(UUID().uuidString.prefix(6)).bcf")
+                defer { try? FileManager.default.removeItem(at: vcf) }
+                _ = try runTool(tools.bcftools, ["mpileup", "-f", genome.reference.path, "-r", region, "-q", "20", "-Q", "20", "-d", "500",
+                                                 "-a", "FORMAT/AD,FORMAT/DP", "-Ob", "-o", vcf.path, bam.path], environment: tools.environment)
+                return try runTool(tools.bcftools, ["call", "-mv", vcf.path], environment: tools.environment)
+                    .split(separator: "\n").filter { !$0.hasPrefix("#") }.map { $0.split(separator: "\t").prefix(5).joined(separator: "\t") + "\t" + ($0.split(separator: "\t").last.map(String.init) ?? "") }
+            }
+        }
+        var cuts = Set<Int>()
+        for site in planted where site.contig == contig { cuts.insert(site.position - 1); cuts.insert(site.position) }
+        var pieces: [String] = [], start = 1
+        for cut in cuts.sorted() where cut >= start && cut < length { pieces.append("\(contig):\(start)-\(cut)"); start = cut + 1 }
+        pieces.append("\(contig):\(start)-\(length)")
+        let whole = try calls(["\(contig):1-\(length)"]), pieced = try calls(pieces)
+        #expect(!whole.isEmpty && whole == pieced, "\(pieces.count) pieces")
 
         // bwa mem without duplicate marking: the one unsorted BAM sorted straight into the result, its index written by the sort.
         let plain = RunFolders(results: folder.appending(path: "nodup", directoryHint: .isDirectory), scratch: folders.scratch)
@@ -782,7 +829,7 @@ struct EndToEndTests {
         // With efficiency cores each part is sorted alone after its alignment: the same reads come out.
         partsRequest.sortBesideAligner = false
         let aloneFolders = RunFolders(results: folder.appending(path: "realign-parts-alone", directoryHint: .isDirectory), scratch: folders.scratch)
-        let sortedAlone = Pipelines.align(partsRequest, folders: aloneFolders, plan: plan, tools: tools)
+        let sortedAlone = Pipelines.align(partsRequest, folders: aloneFolders, plan: plan, tools: unbinned)
         #expect(sortedAlone.steps.contains { $0.title == "Sort part 1 by position" } && !sortedAlone.steps.contains { $0.title.contains("beside it") })
         #expect(await PipelineRunner(plan: sortedAlone).run() == .succeeded, "log: \(sortedAlone.logURL.path)")
         let aloneBAM = try #require(ProducedArtifact.read(log: sortedAlone.logURL).first)
@@ -1409,6 +1456,9 @@ struct BuildTimeTests {
     #expect(KitCard.person(around: "GFX0000001", in: ["GFX0000001_fastqs", "PersonA-GFX0000001"]) == "PersonA")
     #expect(KitCard.person(around: "NG00000001", in: ["PersonI-NG00000001"]) == "PersonI")
     #expect(KitCard.person(around: "NG00000001", in: ["OK_NG00000001-T2T.cram"]) == "OK")
+    // A build's half-written file is no person's name, and a card that took one from it drops it.
+    #expect(KitCard.person(around: "GFX0000001", in: ["PersonA_GFX0000001_GRCh38_partial.bam"]) == "PersonA")
+    #expect(KitCard.isPlaceholder(KitCard.Fact(key: .person, value: "PersonA Dante partial", source: "folder or file name around the kit ID")))
     #expect(KitCard.person(around: "DN000001", in: ["DN000001_L001_R1_001.fastq.gz", "reads"]) == nil)
     #expect(KitCard.lab(forKitID: "NG00000001") == "Nebula")
     for kit in ["GFXC000001", "GFX0000003", "GFX0000004", "TSAD0001", "TSAC0001", "GFXC000002", "GFX0000001", "TSAC0002", "TSBC0001"] {
@@ -1565,6 +1615,26 @@ struct BuildTimeTests {
         #expect(!report.uses.contains { $0.title == "YFull" })
         #expect(report.checks.first { $0.id == "md5" }?.verdict == .unknown)
     }
+
+    @Test func aYCaptureIsJudgedByTheShareOfTheYItRead() {
+        // A forum table of YFull reports (docs/BIGY.md): a Strelka capture on T2T at 13.7x read 26% of the Y and gave about
+        // a third of a full Y's positive SNPs; a failed one read 3%. Depth said Good for both.
+        let t2tY = 62_460_029
+        func capture(read: Double) -> AlignmentStats {
+            AlignmentStats(contigs: [.init(name: "chrY", length: t2tY, mapped: 5_700_000, unmapped: 0,
+                                           coveredBases: Int(Double(t2tY) * read), meanDepth: 13.7)], isFull: true)
+        }
+        #expect(KitQuality.yRead(capture(read: 0.26), build: .t2t).map { abs($0 - 0.26) < 0.001 } == true)
+        #expect(KitQuality.yOnlySummary(13.7, read: 0.26).hasPrefix("Part of the Y read"))
+        #expect(KitQuality.yOnlySummary(7.8, read: 0.03).hasPrefix("Little of the Y read"))
+        // A Big Y-700 on T2T (43–46%) and any genome read the Y in full: depth decides, as before.
+        #expect(KitQuality.yOnlySummary(32, read: 0.45).hasPrefix("Good for YFull"))
+        #expect(KitQuality.yOnlySummary(8).hasPrefix("Good for YFull"))
+        // GRCh38's Y is counted over its sequence (23.6 Mb), not its 57 Mb with the gaps: a Big Y's 18 Mb is 76%.
+        let grch38 = AlignmentStats(contigs: [.init(name: "chrY", length: 57_227_415, mapped: 5_200_000, unmapped: 0,
+                                                    coveredBases: 17_986_670, meanDepth: 34.7)], isFull: true)
+        #expect(KitQuality.yRead(grch38, build: .grch38).map { abs($0 - 0.761) < 0.001 } == true)
+    }
 }
 
 @Suite struct CleanupTests {
@@ -1584,6 +1654,27 @@ struct BuildTimeTests {
     }
 }
 
+@Test func deletionsCountAgainstAYBase() {
+    // 9 reads with a deletion over the site and one A: A at 10%, not a call.
+    let calls = Pileup.parse("chrY\t100\tC\t10\t*********A\tIIIIIIIIII\n")
+    #expect(calls[100]?.informative == 1 && calls[100]?.called?.share == 0.1)
+}
+
+@Suite struct YFullRecurrentTests {
+    /// A recurrent SNP on two branches is a marker of each, joined from YBrowse and lifted; two markers at a site both stay.
+    @Test func aRecurrentSNPMarksEveryBranchItIsOn() throws {
+        let tree = YFullTree(nodes: [YFullTree.Node(id: "A", groups: [["M1"]], children: [1, 2], parent: nil, formed: nil, tmrca: nil),
+                                     YFullTree.Node(id: "B", groups: [["Z9"]], children: [], parent: 0, formed: nil, tmrca: nil),
+                                     YFullTree.Node(id: "C", groups: [["Z9"]], children: [], parent: 0, formed: nil, tmrca: nil)])
+        let vcf = ["chrY\t100\tM1\tA\tG\t.\t.\tAA=A", "chrY\t200\tZ9\tC\tT\t.\t.\tAA=C"]
+        let markers = YFullMarkers.join(tree: tree) { each in vcf.forEach { each(Substring($0)) } }
+        #expect(markers.filter { $0.name == "Z9" }.map(\.node).sorted() == [1, 2])
+        let chainText = "chain 1000 chrY 1000 + 0 1000 chrY 1000 + 0 1000 1\n1000\n"
+        let chain = ChainFile(text: chainText)
+        #expect(markers.lifted(with: chain).filter { $0.position == 200 }.count == 2)
+    }
+}
+
 @Suite struct YFullAnchorTests {
     /// root > IJK > (IJ, K > N > N-L708): X reads on Y's X-transposed region read derived for IJ in an N man.
     @Test func theWalkStaysInYleafsClade() {
@@ -1598,6 +1689,44 @@ struct BuildTimeTests {
         let anchored = YFullPredictor.predict(tree: tree, counts: counts, version: "t", from: 4)
         #expect(anchored?.branch == "N-L708")
         #expect(anchored?.path == ["IJK", "K", "N", "N-L708"])
+        #expect(YFullPredictor.predict(tree: tree, counts: counts, version: "t", anchor: 5)?.branch == "N-L708")
+    }
+
+    /// root > R > (R-YP420, R-Y2902 > R-Y286226): yleaf's deepest SNP is one damaged read on YP420 (X000001, ancient DNA);
+    /// the free walk stays inside R on the branch the reads carry, so yleaf's branch does not move it.
+    @Test func aWalkInsideYleafsCladeStands() {
+        func node(_ id: String, _ children: [Int], _ parent: Int?) -> YFullTree.Node {
+            YFullTree.Node(id: id, groups: [[id]], children: children, parent: parent, formed: nil, tmrca: nil)
+        }
+        let tree = YFullTree(nodes: [node("A0-T", [1], nil), node("R", [2, 3], 0), node("R-YP420", [], 1), node("R-Y2902", [4], 1),
+                                     node("R-Y286226", [], 3)])
+        let counts: [Int: (d: Int, a: Int)] = [1: (30, 0), 2: (1, 0), 3: (12, 0), 4: (2, 0)]
+        #expect(YFullPredictor.predict(tree: tree, counts: counts, version: "t", anchor: 2)?.branch == "R-Y286226")
+        #expect(YFullPredictor.replay(tree: tree, states: ["R": [30, 0], "R-YP420": [1, 0], "R-Y2902": [12, 0], "R-Y286226": [2, 0]],
+                                      anchor: "R-YP420", version: "t")?.branch == "R-Y286226")
+        // A walk that stops above yleaf's branch on its line goes on to it (Strelka's O-F2137 under O-A9459).
+        let short: [Int: (d: Int, a: Int)] = [1: (30, 0), 3: (2, 2)]
+        #expect(YFullPredictor.predict(tree: tree, counts: short, version: "t")?.branch == "R")
+        #expect(YFullPredictor.predict(tree: tree, counts: short, version: "t", anchor: 4)?.branch == "R-Y286226")
+    }
+
+    /// The help says where GRCh38's reading alone parts from the merged T2T call: higher, deeper, or another line.
+    @Test func theHelpSaysWhereTheBuildsPart() {
+        func call(_ path: [String]) -> YFullHaplogroup {
+            YFullHaplogroup(branch: path.last!, path: path, derived: 1, ancestral: 0, pathAgreement: 1, notIn: [], unread: 0, treeVersion: "t")
+        }
+        var r = HaplogroupResults()
+        r.yfull = call(["R", "R-Y2902", "R-Y286226"])
+        #expect(r.buildsNote == nil)
+        r.yFillFile = "x_GRCh38.bam"
+        r.yFillCall = call(["R", "R-Y2902", "R-Y286226"])
+        #expect(r.buildsNote == nil)
+        r.yFillCall = call(["R", "R-Y2902"])
+        #expect(r.buildsNote?.contains("stops higher, at R-Y2902") == true)
+        r.yFillCall = call(["R", "R-YP420"])
+        #expect(r.buildsNote?.contains("another line below R") == true)
+        let json = try? JSONDecoder().decode(HaplogroupResults.self, from: JSONEncoder().encode(r))
+        #expect(json?.yFillCall?.branch == "R-YP420")
     }
 }
 
@@ -1614,6 +1743,27 @@ struct BuildTimeTests {
         #expect(AlignmentStats.Mixture.read(pileup: pileup(share: 0.5)).isMixed == false)
         let mixed = AlignmentStats.Mixture.read(pileup: pileup(share: 0.3))
         #expect(mixed.isMixed && mixed.variableSites == 300)
+    }
+
+    /// The odd shares follow the depth: at 30 reads 10 or fewer (or 20 or more), as the 35%/65% calibrated on 30x kits; at
+    /// 15 reads a clean heterozygote's 5 of 15 is not odd (it was, and a clean 15x kit read about 30% odd).
+    @Test func oddSitesFollowTheDepth() {
+        typealias C = AlignmentStats.Mixture.Counter
+        #expect(C.lowTail(30) == 10 && C.isOdd(alt: 10, of: 30) && !C.isOdd(alt: 11, of: 30) && C.isOdd(alt: 20, of: 30) && !C.isOdd(alt: 19, of: 30))
+        #expect(!C.isOdd(alt: 5, of: 15) && C.isOdd(alt: 3, of: 15))
+        #expect(C.lowTail(5000) > 2400)
+    }
+
+    /// A file whose duplicates were never marked (WGS Extract's CRAM of TSAB0001) is not judged: copied errors look mixed.
+    @Test func unmarkedDuplicatesAreNotJudged() {
+        var mixed = AlignmentStats.Mixture.read(pileup: pileup(share: 0.3))
+        mixed.duplicatesUnmarked = true
+        #expect(!mixed.isMixed && !mixed.isDoubtful && !mixed.isJudged)
+        let sample = AlignmentStats.Sample(reads: 200_000, meanReadLength: 150, medianInsertSize: 400, pairedShare: 1,
+                                           duplicateShare: 0, highMappingQualityShare: 0.9)
+        var stats = AlignmentStats(contigs: [], sample: sample)
+        stats.mixture = mixed
+        #expect(KitQuality.report(stats).checks.first { $0.id == "mixture" }?.verdict == .unknown)
     }
 
     @Test func r2IsUsuallyALittleBigger() {
@@ -1650,6 +1800,13 @@ struct BuildTimeTests {
             + "r2\t0\tY\t7999990\t60\t20M\t*\t0\t0\tAAAAAAAAAATAAAAAAAAA\tIIIIIIIIIIIIIIIIIIII\n"
         let votes = PersonSplit.votes(sam: sam, sites: sites)
         #expect(votes["r1"]! == (1, 0) && votes["r2"]! == (0, 1))
+    }
+
+    @Test func theXTransposedRegionIsLeftOutOnEveryBuild() {
+        let query = "8000000\tC\tT\t7,3\n4000000\tG\tA\t6,4\n"
+        for build in [GenomeBuild.grch37, .grch38, .t2t] {
+            #expect(PersonSplit.ySites(query: query, build: build).keys.sorted() == [8000000])
+        }
     }
 
     @Test func mitochondriaSplitByShare() {
@@ -1732,6 +1889,8 @@ struct BuildTimeTests {
         + "20\t300\tAT\tA\t0/1\t12\n" + "20\t300\tA\tG\t0/1\t12\n" + "20\t400\tCA\tC\t./.\t0\n"
     let calls = MicroarrayExport.parseCalls(MicroarrayExport.anchorIndels(text))
     #expect(calls["20:100"] == "GG" && calls["X:200"] == "G" && calls["20:300"] == "AG" && calls["20:400"] == "--")
+    // An MNP changes the first base itself: no call, never the reference's.
+    #expect(MicroarrayExport.parseCalls(MicroarrayExport.anchorIndels("20\t500\tAT\tCG\t1/1\t20\n"))["20:500"] == "--")
     // Only a gVCF whose blocks part at the chip's 4 reads serves the chip's files.
     #expect(MicroarrayExport.gvcfServesChip(header: "##fileformat=VCFv4.2\n##bcftools_callCommand=call -m --gvcf 1,4,10 --ploidy-file p.txt\n"))
     #expect(!MicroarrayExport.gvcfServesChip(header: "##bcftools_callCommand=call -m --gvcf 1,10 --ploidy-file p.txt\n"))
@@ -1836,6 +1995,9 @@ struct BuildTimeTests {
     #expect(KitCard.yseqKit(fileName: "GFX0000001_bwa-mem.bam", commandLines: pipeline) == nil)
     #expect(KitCard.lab(forKitID: "WGS00000") == "YSEQ")
     #expect(KitCard.lab(forKitID: "WGSE") == nil)
+    // A folder or file named WGS2026 is no YSEQ kit: YSEQ never writes WGS + its number in a name.
+    #expect(KitCard.lab(forKitID: "WGS2026", inName: true) == nil)
+    #expect(KitCard.folderKit(of: URL(fileURLWithPath: "/kits/WGS2026/sample_R1.fq.gz")) == nil)
     #expect(KitCard.person(around: "00000", in: ["00000_bwa-mem_hg38_sorted.bam"]) == nil)
 }
 
@@ -1844,12 +2006,12 @@ struct BuildTimeTests {
     #expect(KitCard.sequencingComKit(fileName: name) == "SQWN0001")
     #expect(KitCard.sequencingComKit(fileName: "GFX0000001_R1.fastq.gz") == nil)
     #expect(KitCard.lab(forKitID: "SQWN0001") == "Sequencing")
-    for kit in ["SQNY3837", "SQ3373LV", "SQX286B7", "SQ662N6H", "SQCL7672"] { #expect(KitCard.lab(forKitID: kit) == "Sequencing") }
+    for kit in ["SQNA0001", "SQ0002LV", "SQX000B7", "SQ000N6H", "SQCL0002"] { #expect(KitCard.lab(forKitID: kit) == "Sequencing") }
     #expect(KitCard.lab(forKitID: "SQUIRREL") == nil)
     // MyHeritage's kit alone in SM (its tag only in LB): the kit ID names the lab.
     for kit in ["GRC999000001", "GRC999000002", "GRC999000003"] { #expect(KitCard.lab(forKitID: kit) == "MyHeritage") }
     #expect(KitCard.lab(forKitID: "GRCh37") == nil && KitCard.lab(forKitID: "GRC2603") == nil)
-    #expect(KitCard.sequencingComKit(fileName: "sq3373lvsq3373lv-SQ3373LV-30x-WGS-Sequencing_com-01-02-25.1.fq.gz") == "SQ3373LV")
+    #expect(KitCard.sequencingComKit(fileName: "sq0002lvsq0002lv-SQ0002LV-30x-WGS-Sequencing_com-01-02-25.1.fq.gz") == "SQ0002LV")
     #expect(KitCard.sequencingComDate(fileName: name) == "2026-11-07")
     #expect(KitCard.person(around: "SQWN0001", in: [name, "PersonC-sqwn0001"]) == "PersonC")
     let read = InstrumentDetector.detect(readName: "ML150000001L1C001R01000000257/1")
@@ -2024,7 +2186,7 @@ struct UnpackPartsTests {
 @Test func aDNKNasledieKitIsRecognizedByItsOrderNumberInTheFolder() throws {
     // Two kits of 21 November 2026: the order X000001 and its second sample X000001-2; the files say only brg3 / brg2.
     #expect(KitCard.lab(forKitID: "X000001") == "DNK-Nasledie" && KitCard.lab(forKitID: "X000001-2") == "DNK-Nasledie")
-    #expect(KitCard.lab(forKitID: "X22064") == nil && KitCard.lab(forKitID: "X0000011") == nil && KitCard.lab(forKitID: "SQX286B7") == "Sequencing")
+    #expect(KitCard.lab(forKitID: "X00000") == nil && KitCard.lab(forKitID: "X0000011") == nil && KitCard.lab(forKitID: "SQX000B7") == "Sequencing")
     #expect(KitCard.knownLabs.contains("DNK-Nasledie"))
     func lane(_ path: String) -> SequencingInput {
         let r1 = URL(fileURLWithPath: "/tmp/\(path)/brg3_L00_R1.fq.gz"), r2 = URL(fileURLWithPath: "/tmp/\(path)/brg3_L00_R2.fq.gz")

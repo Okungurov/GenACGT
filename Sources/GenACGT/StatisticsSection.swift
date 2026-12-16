@@ -72,6 +72,25 @@ extension StatsSource {
         return here.max { HaploRank(of: $0) < HaploRank(of: $1) }
     }
 
+    /// The file the mtDNA is read from (9 December 2026, the person's rule, as the Y's): the Y's own file (`forHaplogroups`,
+    /// T2T first), so both haplogroups name one build; GRCh38, then GRCh37 (their chrM is rCRS), only when that file holds
+    /// no mitochondrion (its counts say so, or the lab cut MT out). On a 35x kit T2T and GRCh38 read the same 36 variants.
+    static func forMT(_ workspace: SessionWorkspace) -> StatsSource? {
+        let main = forHaplogroups(workspace)
+        if let main, HaploRank.holdsMitochondrion(main.url) != false {
+            return main
+        }
+        let here = StatsSource.all(workspace).filter {
+            FileManager.default.fileExists(atPath: $0.url.path) && ($0.artifact?.assembly ?? $0.assembly).map(AssemblyPart.isCandidates) != true
+        }
+        let onRCRS = here.filter { $0.build == .grch38 || $0.build == .grch37 }
+        guard !onRCRS.isEmpty else { return main }
+        return onRCRS.max { a, b in
+            let ra = HaploRank(of: a), rb = HaploRank(of: b)
+            return (a.build == .grch38 ? 1 : 0, ra.part == true ? 0 : 1, ra.coverage) < (b.build == .grch38 ? 1 : 0, rb.part == true ? 0 : 1, rb.coverage)
+        }
+    }
+
 }
 
 /// A haplogroup source's standing: T2T first (a Y and MT cut of a T2T build too), then a whole file before a cut of it,
@@ -101,6 +120,31 @@ struct HaploRank: Codable, Comparable {
         if let known = coverages[key] { return known }
         let value = AlignmentStats.cached(for: file)?.meanDepth
         coverages[key] = value
+        return value
+    }
+
+    /// Whether a file's kept statistics read reads on its mitochondrion (nil before they are measured), once per file and size.
+    @MainActor private static var mitochondria: [String: Bool?] = [:]
+    @MainActor static func holdsMitochondrion(_ file: URL) -> Bool? {
+        let key = file.path + "|\(InputScanner.size(file))"
+        if let known = mitochondria[key] { return known }
+        let value = AlignmentStats.cached(for: file)?.hasMitochondrion
+        if value != nil { mitochondria[key] = value }
+        return value
+    }
+
+    /// A Y and MT cut of a genome (its kept counts: nearly every read on Y or MT, and the mitochondrion read deep), or one
+    /// named as WGS Extract names them (x_chrYM.bam), when no counts are kept: never a lab's file (a lab sends the genome;
+    /// FTDNA's Big Y is a Y capture, with no mitochondrion). Once per file and size.
+    @MainActor private static var cuts: [String: Bool] = [:]
+    @MainActor static func isYMTCut(_ file: URL) -> Bool {
+        let key = file.path + "|\(InputScanner.size(file))"
+        if let known = cuts[key] { return known }
+        let name = file.deletingPathExtension().lastPathComponent.lowercased()
+        let named = name.hasSuffix("_chrym") || name.hasSuffix("-chrym") || name.hasSuffix("_ymt") || name.hasSuffix("-ymt")
+        let stats = AlignmentStats.cached(for: file)
+        let value = stats.map { $0.isYMTCut && $0.hasMitochondrion } ?? named
+        cuts[key] = value
         return value
     }
 
@@ -178,6 +222,13 @@ final class StatsStore {
         measure(source, full: true, model: model)
     }
 
+    /// Counts kept in the database for these files, nothing measured: read without the reference, since no base is decoded.
+    func loadKept(_ sources: [StatsSource]) {
+        for source in sources where stats[source.id] == nil && measuring[source.id] == nil {
+            if let cached = AlignmentStats.cached(for: source.url) { stats[source.id] = cached }
+        }
+    }
+
     func measure(_ source: StatsSource, full: Bool, model: AppModel) {
         guard measuring[source.id] == nil else { return }
         // A CRAM without its genome is not read (htslib then goes to the path in its header, or the network); the kit
@@ -249,10 +300,12 @@ struct StatsLoader: ViewModifier {
         let store = model.statsStore
         let source = store.current(workspace)
         let haplo = StatsSource.forHaplogroups(workspace)
+        // Several people's kits loose in Source: nothing is measured or searched until they are split (`KitSplit`).
+        let several = !workspace.looseKits.isEmpty
         content
             // Again when its reference turns up (the references are read after the files).
             .task(id: (source?.id ?? "") + (source?.reference?.path ?? "")) {
-                if let source { store.load(source, model: model) }
+                if let source, !several { store.load(source, model: model) }
                 // The first analysis waits for the reference too (a CRAM's): it starts once the page has it.
                 model.startFirstAnalysis(workspace.sessionID)
             }
@@ -260,16 +313,16 @@ struct StatsLoader: ViewModifier {
             // A file without results is searched by the first analysis (above).
             .task(id: haplo?.id) {
                 await model.haploStore.loadKept(workspace.sessionID, vault: model.vault)
-                guard let haplo else { return }
+                guard let haplo, !several else { return }
                 model.haploStore.load(haplo)
                 if model.haploStore.isStale(haplo, treeVersion: model.yfull.data.version) { model.findHaplogroup(.y) }
             }
             // A run that ended (an index built, say) may have made the file readable: measure again if nothing is known yet.
             .onChange(of: model.runs.historyVersion) {
-                if let source { store.retry(source, model: model) }
+                if let source, !several { store.retry(source, model: model) }
             }
             .onChange(of: model.yfull.revision) {
-                if let haplo, model.haploStore.isStale(haplo, treeVersion: model.yfull.data.version) { model.findHaplogroup(.y) }
+                if let haplo, !several, model.haploStore.isStale(haplo, treeVersion: model.yfull.data.version) { model.findHaplogroup(.y) }
             }
             .onChange(of: haplo.flatMap { model.haploStore.results[$0.id] }) {
                 if let session = model.selectedSession { model.storeKitCard(for: session) }

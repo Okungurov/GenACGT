@@ -40,7 +40,7 @@ private struct EarlierSessionRow: View {
     var body: some View {
         let card = model.kitCard(for: session)
         HStack(spacing: Space.md) {
-            status.frame(width: 20)
+            status(card).frame(width: 20)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: Space.sm) {
                     Text(session.name).font(.body.weight(.semibold)).lineLimit(1)
@@ -69,12 +69,13 @@ private struct EarlierSessionRow: View {
         .accessibilityAction { model.selection = .session(session.id) }
     }
 
+    /// The test, from the card the row read already (a second read was a second kit card for every row drawn).
     @ViewBuilder
-    private var status: some View {
+    private func status(_ card: KitCard) -> some View {
         if model.runs.isRunning(session: session.id) {
             ProgressView().controlSize(.small)
         } else {
-            TestKindBadge(card: model.kitCard(for: session))
+            TestKindBadge(card: card)
         }
     }
 
@@ -99,7 +100,13 @@ struct EarlierSessionsDrawer: View {
         nonmutating set { storedOpen = newValue }
     }
 
-    private var earlier: [WGSSession] { model.sessions.filter { $0.id != model.selectedSessionID } }
+    /// The kit a run is going for comes first, so it is never scrolled out of sight.
+    private var earlier: [WGSSession] {
+        let rest = model.sessions.filter { $0.id != model.selectedSessionID }
+        return rest.filter(isActive) + rest.filter { !isActive($0) }
+    }
+    /// A run is going for this kit (it is not the open one).
+    private func isActive(_ session: WGSSession) -> Bool { model.runs.isRunning(session: session.id) }
     /// How tall the list may grow (dragged by the strip above it): one kit's row at least, and as tall as the person
     /// pulls it; with fewer rows than that it is as tall as its rows.
     @AppStorage("earlierSessions.height") fileprivate var listHeight = 280.0
@@ -123,7 +130,7 @@ struct EarlierSessionsDrawer: View {
                         Text("\(earlier.count)").font(.callout).foregroundStyle(.secondary)
                         Spacer()
                         if !isOpen {
-                            Text(earlier.prefix(3).map(\.name).joined(separator: " · "))
+                            Text(earlier.filter { !isActive($0) }.prefix(3).map(\.name).joined(separator: " · "))
                                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
@@ -136,11 +143,21 @@ struct EarlierSessionsDrawer: View {
                 .accessibilityLabel("Previous Kits, \(earlier.count)")
                 .accessibilityValue(isOpen ? "open" : "closed")
 
+                // Closed, the kit a run is going for still shows its row: work in a kit out of sight reads as nothing happening.
+                if !isOpen, earlier.contains(where: isActive) {
+                    Divider()
+                    DrawerHeader(columns: columns)
+                    ForEach(earlier.filter(isActive)) { session in
+                        DrawerRow(session: session, columns: columns)
+                    }
+                }
                 if isOpen {
                     Divider()
                     DrawerHeader(columns: columns)
+                    // A plain VStack: a LazyVStack whose row unfolds (its files) placed the rows wrongly, drawn under
+                    // the column titles. Clipped, so nothing scrolled shows over the titles.
                     ScrollView {
-                        LazyVStack(spacing: 0) {
+                        VStack(spacing: 0) {
                             ForEach(earlier) { session in
                                 DrawerRow(session: session, columns: columns)
                             }
@@ -148,6 +165,7 @@ struct EarlierSessionsDrawer: View {
                     }
                     .frame(maxHeight: min(max(listHeight, Self.rowHeight), Self.tallest))
                     .fixedSize(horizontal: false, vertical: true)
+                    .clipped()
                 }
             }
             .frame(maxWidth: .infinity)
@@ -359,7 +377,18 @@ private struct DrawerRow: View {
         }
     }
 
-    private var made: [ArtifactRecord] { (try? model.vault.artifacts(for: session.id)) ?? [] }
+    /// One line per file: a path recorded by several runs (a cut made again, a pick redone) shows its newest record,
+    /// a live one before a deleted one.
+    private var made: [ArtifactRecord] {
+        let all = (try? model.vault.artifacts(for: session.id)) ?? []
+        let live = Set(all.filter { !$0.isDeleted }.map(\.url.path))
+        var seen = Set<String>()
+        return all.filter { artifact in
+            let path = artifact.url.path
+            if artifact.isDeleted, live.contains(path) { return false }
+            return seen.insert(path).inserted
+        }
+    }
     let columns: DrawerColumns
 
     /// One row of the table: the same columns in the same place on every row (DrawerColumns), no lines between them.
@@ -420,7 +449,7 @@ private struct DrawerRow: View {
     @ViewBuilder
     private func cell(_ column: DrawerColumn, _ card: KitCard) -> some View {
         switch column {
-        case .test: status
+        case .test: status(card)
         case .name: RowName(session: session)
         case .person:
             RowField(session: session, key: .person, shown: card[.person],
@@ -465,7 +494,7 @@ private struct DrawerRow: View {
     /// The reference the haplogroups were read on, once (both on one file); two circles when Y and mtDNA were read on
     /// different builds. The Y and mtDNA columns then hold the haplogroups alone.
     private func readOn(_ card: KitCard) -> some View {
-        let builds = [card[.haploBuild]].compactMap { $0 }.compactMap(ReferenceBuild.init(text:))
+        let builds = [card[.haploBuild], card[.mtBuild]].compactMap { $0 }.compactMap(ReferenceBuild.init(text:))
         let file = card.facts.first { $0.key == .haploFrom }?.source
         return HStack(spacing: Space.xs) {
             ForEach(Array(Set(builds.map(\.short)).sorted()), id: \.self) { short in
@@ -552,12 +581,13 @@ private struct DrawerRow: View {
         }
     }
 
+    /// The test, from the card the row read already (a second read was a second kit card for every row drawn).
     @ViewBuilder
-    private var status: some View {
+    private func status(_ card: KitCard) -> some View {
         if model.runs.isRunning(session: session.id) {
             ProgressView().controlSize(.small)
         } else {
-            TestKindBadge(card: model.kitCard(for: session))
+            TestKindBadge(card: card)
         }
     }
 }

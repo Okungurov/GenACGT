@@ -26,12 +26,59 @@ nonisolated enum MoveError: Error {
 /// and the original goes only once the copy is whole and its size is the original's.
 nonisolated func moveFile(_ source: URL, to target: URL, canceller: MoveCanceller) throws {
     let fm = FileManager.default
-    let sourceDevice = try fm.attributesOfItem(atPath: source.path)[.systemNumber] as? NSNumber
-    let targetDevice = try fm.attributesOfItem(atPath: target.deletingLastPathComponent().path)[.systemNumber] as? NSNumber
-    if sourceDevice == nil || sourceDevice == targetDevice {
+    if try sameDisk(source, target.deletingLastPathComponent()) {
         try fm.moveItem(at: source, to: target)
         return
     }
+    try copyFile(source, to: target, canceller: canceller)
+    try fm.removeItem(at: source)
+}
+
+nonisolated private func sameDisk(_ a: URL, _ b: URL) throws -> Bool {
+    let fm = FileManager.default
+    let one = try fm.attributesOfItem(atPath: a.path)[.systemNumber] as? NSNumber
+    let two = try fm.attributesOfItem(atPath: b.path)[.systemNumber] as? NSNumber
+    return one == nil || one == two
+}
+
+/// Moves a whole folder (a kit: the lab's files and GenACGT's folders as they lie). On the same disk a rename; across
+/// disks every file is copied first and the original folder goes only once the whole copy is there, so a cancel or a
+/// failure removes the copy and leaves the kit where it was.
+nonisolated func moveFolder(_ source: URL, to target: URL, canceller: MoveCanceller) throws {
+    let fm = FileManager.default
+    if fm.fileExists(atPath: target.path) { throw CocoaError(.fileWriteFileExists) }
+    if try sameDisk(source, target.deletingLastPathComponent()) {
+        try fm.moveItem(at: source, to: target)
+        return
+    }
+    do {
+        try fm.createDirectory(at: target, withIntermediateDirectories: false)
+        let base = source.standardizedFileURL.path
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+        guard let walk = fm.enumerator(at: source, includingPropertiesForKeys: keys) else { throw CocoaError(.fileReadUnknown) }
+        for case let item as URL in walk {
+            if canceller.isCancelled { throw MoveError.cancelled }
+            let relative = String(item.standardizedFileURL.path.dropFirst(base.count + 1))
+            let to = target.appending(path: relative)
+            let values = try item.resourceValues(forKeys: Set(keys))
+            if values.isSymbolicLink == true {
+                try fm.copyItem(at: item, to: to)
+            } else if values.isDirectory == true {
+                try fm.createDirectory(at: to, withIntermediateDirectories: true)
+            } else {
+                try copyFile(item, to: to, canceller: canceller)
+            }
+        }
+    } catch {
+        try? fm.removeItem(at: target)
+        throw error
+    }
+    try fm.removeItem(at: source)
+}
+
+/// Copies one file in pieces (a cancel waits at most one piece) and checks the copy's size; a partial copy is removed.
+nonisolated func copyFile(_ source: URL, to target: URL, canceller: MoveCanceller) throws {
+    let fm = FileManager.default
     if fm.fileExists(atPath: target.path) { throw CocoaError(.fileWriteFileExists) }
     guard fm.createFile(atPath: target.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
     do {
@@ -55,5 +102,4 @@ nonisolated func moveFile(_ source: URL, to target: URL, canceller: MoveCancelle
         try? fm.removeItem(at: target)
         throw MoveError.copyIncomplete
     }
-    try fm.removeItem(at: source)
 }

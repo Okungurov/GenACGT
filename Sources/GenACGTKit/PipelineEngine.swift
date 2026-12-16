@@ -152,6 +152,11 @@ public struct StepContext: Sendable {
     public func run(_ chains: [CommandChain], parallel: Int, onPieces: @escaping @Sendable (PieceProgress) -> Void) async throws {
         try await runner.runChains(chains, parallel: parallel, onEach: onPieces)
     }
+    /// `room` is asked before each chain starts, with how many are running, and says how many may run then (at most
+    /// `parallel`, one at least): the sorted bins take turns by the memory free at that moment, not at the step's start.
+    public func runByRoom(_ chains: [CommandChain], parallel: Int, room: @escaping @Sendable (Int) -> Int) async throws {
+        try await runner.runChains(chains, parallel: parallel, room: room)
+    }
 }
 
 /// Where a step of chains run side by side stands: which have ended and which are running, by their index.
@@ -371,10 +376,12 @@ public actor PipelineRunner {
         // GenACGT's own footprint every 3 s for the whole run, so growth between steps is kept too.
         // One sampler for the whole run: every tool running at that moment, parallel pieces included, and GenACGT's footprint.
         let peak = memoryPeak
+        let gauge = StepGauge()
         let me = getpid()
         let watcher = Task {
             while !Task.isCancelled {
                 peak.record(self.toolSamples())
+                gauge.record(Array(self.running.keys))
                 if let bytes = MemoryPeak.footprintBytes(of: me) { peak.recordApp(bytes) }
                 try? await Task.sleep(for: .seconds(3))
             }
@@ -388,8 +395,11 @@ public actor PipelineRunner {
                 if isCancelled { throw PipelineError.cancelled }
                 sink.startStep(expectedReads: step.expectedReads)
                 sink.continuation.yield(.step(index: index, total: plan.steps.count, title: step.title))
-                sink.write("## \(index + 1)/\(plan.steps.count) \(step.title)")
                 let started = Date.now
+                let cpuAtStep = CPUTime.children()
+                gauge.start()
+                // The clock time each step starts: a log read days later tells when each phase began.
+                sink.write("## \(index + 1)/\(plan.steps.count) \(step.title) · \(started.formatted(date: .omitted, time: .standard))")
                 switch step.work {
                 case .chains(let chains, let parallel):
                     let watcher = step.probe.map { probe in
@@ -407,6 +417,10 @@ public actor PipelineRunner {
                     try await body(StepContext(runner: self))
                 }
                 sink.write("   done in \(Duration.seconds(Date.now.timeIntervalSince(started)).formatted(.units(allowed: [.hours, .minutes, .seconds])))")
+                // Each step's own processor time (15 December 2026: a whole build on the M1 spent 14% in the system and its
+                // aligning alone 3%; which step held the rest could not be told from the run's one line).
+                sink.write("   " + CPUTime.children().since(cpuAtStep).stepLine)
+                sink.write("   " + gauge.line)
                 // What a step freed goes back to macOS: malloc otherwise keeps it (after the panel step of a 30x export,
                 // about 270 MB with almost nothing in it, 6 December 2026).
                 malloc_zone_pressure_relief(nil, 0)
@@ -501,10 +515,15 @@ public actor PipelineRunner {
 
     public var paused: Bool { isPaused }
 
+    /// A line of GenACGT's own in the run's log (the time left it shows, `EstimateLogLine`).
+    public func note(_ line: String) { sink.write(line) }
+
     /// Runs `chains` at most `parallel` at a time, in their order, the next one starting as soon as any one ends. It once
     /// waited for them in order, so a slow first piece held every core that had finished behind it idle.
-    func runChains(_ chains: [CommandChain], parallel: Int, onEach: (@Sendable (PieceProgress) -> Void)? = nil) async throws {
+    func runChains(_ chains: [CommandChain], parallel: Int, onEach: (@Sendable (PieceProgress) -> Void)? = nil,
+                   room: (@Sendable (Int) -> Int)? = nil) async throws {
         let limit = max(1, parallel)
+        func allowed(_ running: Int) -> Int { min(limit, max(1, room?(running) ?? limit)) }
         var progress = PieceProgress(total: chains.count)
         var started: [Int: Date] = [:]
         var times = PieceTimes()
@@ -519,7 +538,7 @@ public actor PipelineRunner {
                 progress.running.insert(index)
                 next += 1
             }
-            while next < chains.count && progress.running.count < limit { startNext() }
+            while next < chains.count && progress.running.count < allowed(progress.running.count) { startNext() }
             do {
                 while let index = try await group.next() {
                     progress.running.remove(index)
@@ -527,7 +546,7 @@ public actor PipelineRunner {
                     if let start = started[index] {
                         times.add(PieceTimes.label(chains[index], index: index), seconds: Date.now.timeIntervalSince(start))
                     }
-                    startNext()
+                    while next < chains.count && progress.running.count < allowed(progress.running.count) { startNext() }
                     onEach?(progress)
                 }
                 if let line = times.summary(start: state, end: .now) { sink.write(line) }
@@ -537,6 +556,10 @@ public actor PipelineRunner {
                 throw error
             }
         }
+    }
+
+    private func processEnded(_ pid: Int32) {
+        running[pid] = nil
     }
 
     private func cancelRunningAfterFailure() {
@@ -604,6 +627,9 @@ public actor PipelineRunner {
                 }
                 return (index, stream)
             }
+            // A piece that runChains queued just before another piece failed gets here after the group was cancelled:
+            // started now, its tools would never be stopped or waited for.
+            if Task.isCancelled { throw PipelineError.cancelled }
             for (index, process) in processes.enumerated() {
                 do {
                     try process.run()
@@ -618,8 +644,13 @@ public actor PipelineRunner {
                 if isPaused { kill(process.processIdentifier, SIGSTOP) }
             }
             for (index, stream) in exits {
+                let pid = processes[index].processIdentifier
                 group.addTask {
-                    for await (status, reason) in stream { return (index, status, reason) }
+                    for await (status, reason) in stream {
+                        // The process is reaped: its PID may be reused, so pause and cancel must not signal it any more.
+                        await self.processEnded(pid)
+                        return (index, status, reason)
+                    }
                     return (index, -1, .uncaughtSignal)
                 }
             }

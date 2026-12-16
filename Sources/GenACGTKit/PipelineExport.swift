@@ -197,8 +197,11 @@ extension Pipelines {
 
         // The sex the calls use (X and Y ploidy), once for every output.
         steps.append(PipelineStep("Decide the chromosomal sex", .task { context in
-            let estimate = (try? String(contentsOf: idxstats, encoding: .utf8)).flatMap(SexEstimate.estimate)
-            let sex = request.sex ?? estimate?.sex ?? .female
+            let counts = try? String(contentsOf: idxstats, encoding: .utf8)
+            let estimate = counts.flatMap(SexEstimate.estimate)
+            // No estimate (a Y-only file has no autosomes to compare with): reads on Y are a man's, never zeroed as a woman's.
+            let sex = request.sex ?? estimate?.sex ?? ((counts.map { SexEstimate.readsOnY(idxstats: $0) } ?? 0) > 0 ? .male : .female)
+            if request.sex == nil, estimate == nil { context.log("sex not estimated from the depths: \(sex == .male ? "reads on Y, so male" : "no read on Y, so female")") }
             if let estimate {
                 context.log("chrY depth \(estimate.yRatio.formatted(.number.precision(.fractionLength(3)))) × autosomes, chrX \(estimate.xRatio.formatted(.number.precision(.fractionLength(2)))) × -> \(estimate.sex.title)")
             }

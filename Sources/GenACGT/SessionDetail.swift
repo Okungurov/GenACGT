@@ -136,13 +136,15 @@ struct ReadsTile: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .dropDestination(for: URL.self) { urls, _ in
-            guard let url = urls.first, url.hasDirectoryPath || isDirectory(url) else { return false }
-            model.loadReads(url, from: sessionID)
+            guard let url = urls.first else { return false }
+            if url.hasDirectoryPath || isDirectory(url) { model.loadReads(url, from: sessionID) } else { model.openKit(file: url, from: sessionID) }
             return true
         } isTargeted: { isTargeted = $0 }
         // By the whole reference: the same path chosen again (a new bookmark) reads the folder again.
         .task(id: ref) {
-            status = ref.map { FolderInspector.inspect($0.url, role: .input) }
+            // Off the main thread: it walks the folder two levels down (a slow or sleeping disk held the window).
+            let url = ref?.url
+            status = await Task.detached { url.map { FolderInspector.inspect($0, role: .input) } }.value
             guard let folder = ref?.url else { entries = []; return }
             let root = model.sessions.first { $0.id == sessionID }?.folders[.output]?.url
             while !Task.isCancelled {
@@ -169,6 +171,17 @@ struct ReadsTile: View {
                     filesAbove = await Task.detached { [root] in Self.sequencingFiles(above: folder, resultsRoot: root) }.value
                     if model.workspace?.sessionID == sessionID { model.refreshWorkspace() }
                 }
+            }
+        }
+        // The Reference Genome folder: a genome or an index put there by hand (downloaded with a tool that resumes,
+        // docs/INDEXES.md) is read at once, not only when the kit is read again (13 December 2026, #20). The watcher waits
+        // for a copy to finish; GenACGT's own downloads, hidden until they are done, don't wake it.
+        .task(id: session?.folders[.reference]?.url.path ?? "") {
+            guard let folder = session?.folders[.reference]?.url else { return }
+            // Made by the first download: watched once it is there.
+            while !Task.isCancelled, !FileManager.default.fileExists(atPath: folder.path) { try? await Task.sleep(for: .seconds(5)) }
+            for await _ in FolderWatcher.changes(of: folder) {
+                if model.workspace?.sessionID == sessionID { model.refreshWorkspace() }
             }
         }
         // What GenACGT made: the kit's GenACGT-… folders beside the lab's files, or its results folder elsewhere as one row.
@@ -225,7 +238,40 @@ struct ReadsTile: View {
     }
 
     /// Source, its path, and its buttons; click it (or drop a folder on the window) to choose another folder.
+    /// The title row, then what Source says about its folder on a line of its own, under it: on the title row the second
+    /// line ran under Source Quality in the row's middle (PersonP's "No FASTQ, BAM, or CRAM files here", 13 December 2026).
     private var header: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            titleRow
+            notes
+        }
+        .padding(Space.sm)
+        .contentShape(Rectangle())
+        .onTapGesture { choose() }
+    }
+
+    /// What Source says about its folder: a Big Y VCF, a chip, a problem, the lab's files in the folder above.
+    @ViewBuilder private var notes: some View {
+        if workspace?.isBigYVCFSession == true {
+            Text("FTDNA’s Big Y VCF: calls on Y, no reads").font(.caption).foregroundStyle(.secondary).lineLimit(2)
+        } else if workspace?.isChipSession == true {
+            // Not a problem: a chip test's raw data, no reads.
+            Text("A chip test’s raw data: no reads").font(.caption).foregroundStyle(.secondary).lineLimit(2)
+        } else if let problem = status?.problem {
+            Text(problemText(problem)).font(.caption).foregroundStyle(Palette.warning).lineLimit(2)
+        }
+        if let parent = ref?.url.deletingLastPathComponent(), !filesAbove.isEmpty {
+            HStack(spacing: Space.sm) {
+                Text("\(filesAbove.formatted(.list(type: .and))) \(filesAbove.count == 1 ? "is" : "are") in \(parent.lastPathComponent), the folder above Source.")
+                    .font(.caption).foregroundStyle(Palette.warning).lineLimit(2)
+                Button("Use \(parent.lastPathComponent)") { model.loadReads(parent, from: sessionID) }
+                    .controlSize(.small)
+                    .help("Make \(parent.lastPathComponent) the Source: GenACGT reads the lab's files in it and in its folders (\(ref?.url.lastPathComponent ?? "") too). Results stay in its GenACGT folder.")
+            }
+        }
+    }
+
+    private var titleRow: some View {
         HStack(spacing: Space.sm) {
             // Finder's icon leads, the folder's path its help (9 December 2026, the person's rule).
             if let url = ref?.url {
@@ -239,23 +285,6 @@ struct ReadsTile: View {
                         .help(ref.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? FolderRole.input.detail)
                     if ref == nil {
                         Text("Choose or drop a folder").font(.caption).foregroundStyle(.tertiary).lineLimit(1)
-                    }
-                }
-                if workspace?.isBigYVCFSession == true {
-                    Text("FTDNA’s Big Y VCF: calls on Y, no reads").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                } else if workspace?.isChipSession == true {
-                    // Not a problem: a chip test's raw data, no reads.
-                    Text("A chip test’s raw data: no reads").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                } else if let problem = status?.problem {
-                    Text(problemText(problem)).font(.caption2).foregroundStyle(Palette.warning).lineLimit(1)
-                }
-                if let parent = ref?.url.deletingLastPathComponent(), !filesAbove.isEmpty {
-                    HStack(spacing: Space.sm) {
-                        Text("\(filesAbove.formatted(.list(type: .and))) \(filesAbove.count == 1 ? "is" : "are") in \(parent.lastPathComponent), the folder above Source.")
-                            .font(.caption).foregroundStyle(Palette.warning).lineLimit(1)
-                        Button("Use \(parent.lastPathComponent)") { model.loadReads(parent, from: sessionID) }
-                            .controlSize(.small)
-                            .help("Make \(parent.lastPathComponent) the Source: GenACGT reads the lab's files in it and in its folders (\(ref?.url.lastPathComponent ?? "") too). Results stay in its GenACGT folder.")
                     }
                 }
             }
@@ -316,7 +345,6 @@ struct ReadsTile: View {
             .fixedSize()
             .help("More for Source")
         }
-        .padding(Space.sm)
         // Source Quality sits in the middle of Source's title (9 December 2026, the person's wish): its checks open in a
         // window of their own. A Big Y VCF has no reads to judge.
         .overlay {
@@ -324,8 +352,6 @@ struct ReadsTile: View {
                 HealthSection(workspace: workspace, session: session, inline: true)
             }
         }
-        .contentShape(Rectangle())
-        .onTapGesture { choose() }
     }
 
     private var workspace: SessionWorkspace? {
@@ -380,13 +406,21 @@ struct ReadsTile: View {
 
 /// The open panel for folders.
 enum FolderPicker {
-    static func choose(role: FolderRole, current: URL?, message: String? = nil) async -> URL? {
+    /// One panel at a time. Every click on the Source tile, File › Open Kit…, or a folder's Choose… starts a Task of
+    /// its own; clicked several times in a row they made one NSOpenPanel after another, and the app stopped responding
+    /// inside NSOpenPanel's initializer (#26). A request while a panel is up gets nil, as a cancelled one does.
+    @MainActor private static var isShowing = false
+
+    @MainActor static func choose(role: FolderRole, current: URL?, message: String? = nil, files: Bool = false) async -> URL? {
+        guard !isShowing else { return nil }
+        isShowing = true
+        defer { isShowing = false }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
-        panel.canChooseFiles = false
+        panel.canChooseFiles = files
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = true
-        panel.title = "Choose \(role.title) Folder"
+        panel.title = files ? "Open Kit" : "Choose \(role.title) Folder"
         panel.message = message ?? role.detail
         panel.prompt = "Choose"
         panel.directoryURL = current
@@ -422,7 +456,7 @@ private struct ReferenceNotice: View {
         } else if let workspace = model.workspace, workspace.sessionID == session.id {
             let summary = ReferenceSummary(workspace: workspace)
             // Names that differ are said once, in Problems, with their fix.
-            let named = model.problems(workspace, session: session).contains { $0.id.hasPrefix("naming|") }
+            let named = !model.namingProblems(workspace).files.isEmpty
             if summary.level >= .fixable, !named { notice(summary.line, details: true) }
         }
     }

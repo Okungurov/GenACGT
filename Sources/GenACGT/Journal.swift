@@ -46,6 +46,15 @@ extension AppModel {
                 try? fm.trashItem(at: item, resultingItemURL: nil)
             }
         }
+        // A build's half-written output (x_partial.bam and its index) that a quit or crash left in a kit's results root:
+        // nothing in it is whole, and Source would read it as the kit's file.
+        for folder in Set(sessions.compactMap(\.kitResultsFolder).map(\.standardizedFileURL)) {
+            for item in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+            where InputScanner.isPartialFileName(item.lastPathComponent) {
+                if Store.isOverridden, !Store.isTemporary(item) { continue }
+                try? fm.trashItem(at: item, resultingItemURL: nil)
+            }
+        }
         // An index download's work folder, or a genome's unpacking folder, that a quit or crash left beside the references
         // (hidden, up to 7 GB): nothing in it is whole, and the archive it came from can be fetched again, so it goes
         // outright. The launch sweep runs before downloads resume, so no unpacking is going on.
@@ -76,8 +85,10 @@ extension AppModel {
         for folder in folders {
             let names = (try? fm.contentsOfDirectory(atPath: folder.path)) ?? []
             for name in names where name.hasSuffix(".download.pieces") && name.hasPrefix(".") {
-                let fasta = String(name.dropFirst().dropLast(".download.pieces".count))
-                guard names.contains("." + fasta + ".download"), let entry = ReferenceCatalog.downloadable.first(where: { $0.fileName == fasta }),
+                var fasta = String(name.dropFirst().dropLast(".download.pieces".count))
+                let part = "." + fasta + ".download"
+                if fasta.hasSuffix(".source") { fasta = String(fasta.dropLast(".source".count)) }
+                guard names.contains(part), let entry = ReferenceCatalog.downloadable.first(where: { $0.fileName == fasta }),
                       !fm.fileExists(atPath: folder.appending(path: fasta).path) else { continue }
                 AppModel.log.notice("Going on with the download of \(fasta, privacy: .public)")
                 startReferenceDownload(entry)

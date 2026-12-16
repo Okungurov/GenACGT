@@ -71,11 +71,19 @@ extension AppModel {
         isFreeingSpace = true
         defer { isFreeingSpace = false }
         await keepSmallFiles(session.id)
-        let folder = archive?.appending(path: session.kitResultsFolder?.deletingLastPathComponent().lastPathComponent ?? session.name, directoryHint: .isDirectory)
+        // The archive holds the kit as it lies: a folder named as the kit's own (Source's), each file at its place in it
+        // (GenACGT-CRAM/x.cram stays in GenACGT-CRAM). Until 12 December 2026 every file went flat into a folder named
+        // after the one above the kit ("KIT").
+        let source = session.folders[.input]?.url
+        let folder = archive?.appending(path: source?.lastPathComponent ?? session.name, directoryHint: .isDirectory)
+        let roots = [source, session.kitResultsFolder].compactMap { $0 }
         // A BAM or CRAM takes every index of its own along (x.bam.bai, x.bai, x.bam.csi, x.cram.crai, x.crai).
         let plans = items.map { item in
             (item, item.files + item.files.flatMap(AlignmentFileStatus.indexes(beside:)).filter { !item.files.contains($0) })
         }
+        let targets: [String: URL] = folder.map { folder in
+            Dictionary(plans.flatMap(\.1).map { ($0.path, Self.archivePlace(of: $0, under: roots, in: folder)) }) { first, _ in first }
+        } ?? [:]
         // An archive move is watched from its target: a copy onto another disk takes minutes, and the sizes the target
         // files reach are how far it is. Active and the Activity window show it; the kit's journal says where and how fast.
         let started = Date.now
@@ -91,7 +99,7 @@ extension AppModel {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(1))
                     let done = allFiles.reduce(Int64(0)) { sum, file in
-                        sum + InputScanner.size(folder.appending(path: file.lastPathComponent))
+                        sum + InputScanner.size(targets[file.path] ?? folder.appending(path: file.lastPathComponent))
                     }
                     self.moving?.done = done
                 }
@@ -106,8 +114,8 @@ extension AppModel {
                     if canceller.isCancelled { break }
                     do {
                         if let folder {
-                            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                            let target = folder.appending(path: file.lastPathComponent)
+                            let target = targets[file.path] ?? folder.appending(path: file.lastPathComponent)
+                            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
                             try moveFile(file, to: target, canceller: canceller)
                             moved[file.path] = target.path
                         } else {
@@ -132,18 +140,11 @@ extension AppModel {
             failed += result.failed
             // Said and recorded only for what went: an item whose own file stayed (a refused move) keeps its record.
             guard let main = item.files.first, result.moved[main.path] != nil else { continue }
-            let moved = archive == nil ? [] : [result.moved[main.path]!]
             went.append(item)
             wentFiles += result.moved.keys.map { URL(fileURLWithPath: $0) }
             if let artifact = item.artifact {
-                perform {
-                    if archive != nil, let first = moved.first {
-                        // The record follows each file to where it went; a companion that stayed keeps its path.
-                        try vault.updateArtifactPaths(artifact.id, path: first, companions: artifact.companions.map { result.moved[$0] ?? $0 })
-                    } else if archive == nil {
-                        try vault.markArtifactDeleted(artifact.id)
-                    }
-                }
+                // An archived record follows its file below, with every other record of the kit.
+                if archive == nil { perform { try vault.markArtifactDeleted(artifact.id) } }
             }
         }
         // The folders the files sat in (a lane's folder, GenACGT-BAM…) go when nothing is left in them; Source stays.
@@ -151,6 +152,20 @@ extension AppModel {
             for item in items {
                 for file in item.files {
                     EmptyFolders.prune(from: file.deletingLastPathComponent(), upTo: source)
+                }
+            }
+        }
+        // A file archived from a row with no record of its own (a CRAM listed with the lab's files) may still have one: every
+        // record of the kit follows its file (10 December 2026: a CRAM went into the archive and its record stayed behind).
+        if archive != nil {
+            let moves = results.flatMap(\.moved).reduce(into: [String: String]()) { $0[$1.key] = $1.value }
+            perform {
+                for record in try vault.artifacts(for: session.id) where record.deletedAt == nil {
+                    let path = moves[record.path] ?? record.path
+                    let companions = record.companions.map { moves[$0] ?? $0 }
+                    if path != record.path || companions != record.companions {
+                        try vault.updateArtifactPaths(record.id, path: path, companions: companions)
+                    }
                 }
             }
         }
@@ -167,11 +182,11 @@ extension AppModel {
             }
             if went.count == 1, let item = went.first {
                 note(.storage, archive == nil ? "Moved \(item.title) to the Trash" : "Archived \(item.title)",
-                     [item.bytes.formatted(.byteCount(style: .file)), archive.map { "into \($0.path)" }, pace, item.remake.map { "Make again: \($0)" }]
+                     [item.bytes.formatted(.byteCount(style: .file)), folder.map { "into \($0.path)" }, pace, item.remake.map { "Make again: \($0)" }]
                         .compactMap { $0 }.joined(separator: " · "), session: session.id)
             } else {
                 // The archive's folder on a line of its own: the kit's files are never looked for there (`findMovedSource`).
-                let head = archive.map { "into \($0.path) · \(total) in all" + (pace.map { " · \($0)" } ?? "") } ?? "\(total) in all, freed once the Trash is emptied"
+                let head = folder.map { "into \($0.path) · \(total) in all" + (pace.map { " · \($0)" } ?? "") } ?? "\(total) in all, freed once the Trash is emptied"
                 note(.storage, archive == nil ? "\(went.count) files moved to the Trash" : "\(went.count) files archived",
                      ([head] + went.map(line)).joined(separator: "\n"), session: session.id)
             }
@@ -183,6 +198,136 @@ extension AppModel {
         if !failed.isEmpty { errorMessage = "GenACGT couldn’t move \(failed.formatted(.list(type: .and)))." }
         workspace?.reloadRecords(vault: vault)
         refreshWorkspace()
+    }
+
+    /// Where a file goes in an archive folder: at its place under the first root that holds it (the kit's Source, then
+    /// its results folder), else at the folder's top.
+    nonisolated static func archivePlace(of file: URL, under roots: [URL], in folder: URL) -> URL {
+        let path = file.standardizedFileURL.path
+        for root in roots {
+            let base = root.standardizedFileURL.path
+            let prefix = base.hasSuffix("/") ? base : base + "/"
+            if path.hasPrefix(prefix) { return folder.appending(path: String(path.dropFirst(prefix.count))) }
+        }
+        return folder.appending(path: file.lastPathComponent)
+    }
+
+    /// A kit's records, its kept health file, and a chosen results folder under `old` follow it to `new` (Move Whole Kit,
+    /// and a kit found moved by hand: `loadReads`).
+    func followRecords(of session: WGSSession, from old: String, to new: String) {
+        perform {
+            for record in try vault.artifacts(for: session.id) {
+                let path = Self.rebased(record.path, from: old, to: new)
+                let companions = record.companions.map { Self.rebased($0, from: old, to: new) }
+                if path != record.path || companions != record.companions {
+                    try vault.updateArtifactPaths(record.id, path: path, companions: companions)
+                }
+            }
+        }
+        if let kept = session.overrides[Self.healthFileKey], let bar = kept.firstIndex(of: "|") {
+            let value = String(kept[..<bar]) + "|" + Self.rebased(String(kept[kept.index(after: bar)...]), from: old, to: new)
+            if value != kept {
+                perform { try vault.setOverride(session.id, key: Self.healthFileKey, value: value) }
+                cacheOverride(session.id, key: Self.healthFileKey, value: value)
+            }
+        }
+        if let chosen = session.chosenResultsFolder?.standardizedFileURL.path, Self.rebased(chosen, from: old, to: new) != chosen {
+            let value = Self.rebased(chosen, from: old, to: new)
+            perform { try vault.setOverride(session.id, key: WGSSession.resultsPlaceKey, value: value) }
+            cacheOverride(session.id, key: WGSSession.resultsPlaceKey, value: value)
+        }
+    }
+
+    /// A path under `old` written under `new` (a moved kit's records and kept paths); others as they are.
+    nonisolated static func rebased(_ path: String, from old: String, to new: String) -> String {
+        path == old ? new : path.hasPrefix(old + "/") ? new + path.dropFirst(old.count) : path
+    }
+
+    /// Storage › Move Whole Kit…: the kit's Source folder, as it lies (the lab's files, GenACGT's folders beside them),
+    /// into `archive` (another disk, a cloud drive kept as cold storage). Source then points there, every record and kept
+    /// path follows, and the kit's results stay in the database, so it opens as before; a file kept only in the cloud
+    /// is never opened. Across disks it is a whole copy first: a cancel or a failure leaves the kit where it was.
+    func moveWholeKit(to archive: URL) async {
+        guard let session = selectedSession, let source = session.folders[.input]?.url.standardizedFileURL else { return }
+        guard !runs.isBusy, !isFreeingSpace, ToolLog.shared.snapshot().running.isEmpty else {
+            errorMessage = "Wait until GenACGT has finished its work: a run or a tool may be reading the kit’s files."
+            return
+        }
+        let target = archive.standardizedFileURL.appending(path: source.lastPathComponent, directoryHint: .isDirectory)
+        guard !(target.path + "/").hasPrefix(source.path + "/") else {
+            errorMessage = "Choose a folder outside the kit’s own folder."
+            return
+        }
+        guard !FileManager.default.fileExists(atPath: target.path) else {
+            errorMessage = "\(archive.path) already holds a folder named \(source.lastPathComponent). Choose another place or rename that folder."
+            return
+        }
+        isFreeingSpace = true
+        defer { isFreeingSpace = false }
+        await keepSmallFiles(session.id)
+        let started = Date.now
+        let canceller = MoveCanceller()
+        let total = await Task.detached { Self.folderSize(source) }.value
+        moving = MovingFiles(names: [source.lastPathComponent], destination: target.path, total: total, started: started, canceller: canceller)
+        let poll = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                let done = await Task.detached { Self.folderSize(target) }.value
+                self.moving?.done = done
+            }
+        }
+        let error = await Task.detached { () -> Error? in
+            do { try moveFolder(source, to: target, canceller: canceller); return nil } catch { return error }
+        }.value
+        poll.cancel()
+        moving = nil
+        if let error {
+            if case MoveError.cancelled = error {
+                note(.moved, "Kit move cancelled", "Into \(archive.path); the copy was removed and the kit stayed in \(source.path)", session: session.id)
+            } else if FileManager.default.fileExists(atPath: target.path) {
+                // The copy is whole but the original folder could not be removed (all or part of it): the kit reads from
+                // the copy, and what is left behind is for the person to remove.
+                errorMessage = "The kit is copied into \(target.path), but its old folder \(source.path) could not be removed: \(error.localizedDescription)"
+            } else {
+                errorMessage = "The kit could not be moved: \(error.localizedDescription). It stays in \(source.path)."
+            }
+            if !FileManager.default.fileExists(atPath: target.path) {
+                refreshWorkspace()
+                return
+            }
+        }
+        // Every record under the old folder follows, the paths kept with the kit too.
+        let old = source.path, new = target.path
+        followRecords(of: session, from: old, to: new)
+        let elapsed = Date.now.timeIntervalSince(started)
+        let pace = "in \(Duration.seconds(elapsed.rounded()).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 2))) · \(Int64(Double(total) / max(elapsed, 1)).formatted(.byteCount(style: .file)))/s on average"
+        note(.moved, "Kit moved", "From \(old) to \(new) · \(total.formatted(.byteCount(style: .file))) · \(pace)", session: session.id)
+        relocations[session.id] = nil
+        setFolder(target, role: .input, for: session.id)
+        workspace?.reloadRecords(vault: vault)
+    }
+
+    nonisolated static func folderSize(_ folder: URL) -> Int64 {
+        guard let walk = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) else { return 0 }
+        var total: Int64 = 0
+        for case let file as URL in walk {
+            let values = try? file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+            if values?.isRegularFile == true { total += Int64(values?.fileSize ?? 0) }
+        }
+        return total
+    }
+
+    /// Opens a folder panel for Move Whole Kit…, then moves the open kit there.
+    func chooseWholeKitArchive() {
+        guard let session = selectedSession, let source = session.folders[.input]?.url else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Move Kit Here"
+        panel.message = "Choose where the whole kit goes: its folder \(source.lastPathComponent) as it is, the lab’s files and GenACGT’s folders. Its results stay in GenACGT."
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        Task { await moveWholeKit(to: folder) }
     }
 }
 
@@ -375,6 +520,12 @@ struct OptimizeSheet: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                Button("Move Whole Kit…") {
+                    dismiss()
+                    model.chooseWholeKitArchive()
+                }
+                .disabled(model.runs.isBusy || session.folders[.input] == nil)
+                .help("Move the kit’s whole folder, as it lies, to another disk or a cloud drive; Source follows it (Control-Option-Command-K)")
                 Button("Move to Trash") { confirm = true }
                     .disabled(chosen.isEmpty || model.runs.isBusy)
                 Button("Move to Archive…") { archive() }

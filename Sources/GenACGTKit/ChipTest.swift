@@ -36,7 +36,8 @@ public enum ChipTest {
 
         // Source Health of a chip (ChipQuality), from version 2 on; older summaries are read again.
         public var version: Int? = nil
-        public static let currentVersion = 3
+        // 4 (14 December 2026): AncestryDNA's 23–26 read as X, Y, X, MT (they were counted as autosomes).
+        public static let currentVersion = 4
         /// SNPs and called ones per chromosome ("1"…"22", "X", "Y", "MT").
         public var chromosomes: [Chromosome]? = nil
         public var autosomalCalled: Int? = nil
@@ -116,7 +117,7 @@ public enum ChipTest {
                     .compactMap { $0.count == 1 ? $0.first : nil }
             } else {
                 guard f.count >= 4, let p = Int(f[2]) else { continue }
-                chrom = BuildDetector.canonical(f[1]); position = p
+                chrom = BuildDetector.chipChromosome(f[1]); position = p
                 let raw = f.count >= 5 && f[3].count == 1 ? f[3] + f[4] : f[3]
                 alleles = Array(raw).filter { "ACGT".contains($0) }
                 // Neither bases, I/D, nor a no-call ("--", "00"): a broken line.

@@ -224,6 +224,20 @@ enum Snapshot {
                         }
                     }
                 }
+                // health-export: Export PDF…'s preview with its options and Save….
+                for mode in ["light", "dark"] {
+                    NSApp.appearance = NSAppearance(named: mode == "light" ? .aqua : .darkAqua)
+                    let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 880, height: 760), styleMask: [.titled], backing: .buffered, defer: false)
+                    sheet.title = "Export Health Report"
+                    sheet.contentView = NSHostingView(rootView: NavigationStack {
+                        ExportHealthReportSheet(document: document, sessionID: session.id, folder: HealthReportWindow.defaultFolder(session)) { _ in }
+                    }.environment(model))
+                    sheet.center()
+                    sheet.makeKeyAndOrderFront(nil)
+                    try? await Task.sleep(for: .seconds(1.2))
+                    capture(to: "\(dir)/health-export-\(mode).png", window: sheet)
+                    sheet.orderOut(nil)
+                }
             }
             window?.close()
             model.withdrawHealthConsent(session)
@@ -309,6 +323,59 @@ enum Snapshot {
                         CGImageDestinationAddImage(gif, frame, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.1]] as CFDictionary)
                     }
                     if CGImageDestinationFinalize(gif) { print("SNAPSHOT \(dir)/genome-fill.gif") }
+                }
+            }
+            // disk-gauge: the bottom bar's Disk while a run writes: 40% used before it, its room of 20% framed, filled 0, 50%
+            // and 100% with A C G T; each at its size and four times larger, light and dark.
+            if only?.contains("disk-gauge") ?? false {
+                let tb: Int64 = 1 << 40
+                let reservation = WorkReservation(folder: URL(fileURLWithPath: "/"), bytes: tb / 5, freeAtStart: tb * 6 / 10)
+                for mode in [ColorScheme.light, .dark] {
+                    let view = VStack(alignment: .leading, spacing: Space.md) {
+                        ForEach([0.0, 0.3, 0.6, 1.0], id: \.self) { done in
+                            let disk = DiskSpace(free: reservation.freeAtStart - Int64(Double(reservation.bytes) * done), total: tb, volume: "Macintosh HD")
+                            HStack(spacing: Space.lg) {
+                                ReservedDiskGauge(disk: disk, reservation: reservation)
+                                ReservedDiskGauge(disk: disk, reservation: reservation).scaleEffect(4).frame(width: 224, height: 24)
+                                Text("\(Int(done * 100))% written").font(.caption).fixedSize()
+                            }
+                        }
+                    }
+                    .padding(Space.margin).environment(\.colorScheme, mode)
+                    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 160), styleMask: [.titled], backing: .buffered, defer: false)
+                    window.title = "Disk"
+                    window.appearance = NSAppearance(named: mode == .dark ? .darkAqua : .aqua)
+                    window.contentView = NSHostingView(rootView: view)
+                    window.setContentSize(window.contentView?.fittingSize ?? NSSize(width: 420, height: 160))
+                    window.center()
+                    window.makeKeyAndOrderFront(nil)
+                    try? await Task.sleep(for: .seconds(0.8))
+                    capture(to: "\(dir)/disk-gauge-\(mode == .dark ? "dark" : "light").png", window: window)
+                    window.orderOut(nil)
+                }
+            }
+            // active-badge: Active while a run goes, as the title bar shows it (only then), at its widest, a middle and its
+            // narrowest, in a row as tall as the title bar's items, light and dark.
+            if only?.contains("active-badge") ?? false {
+                let run = Activity(kind: "Run", line: "about 24 min left · 44% · Build GRCh38 with minibwa", fraction: 0.44,
+                                   help: "Build GRCh38 with minibwa", tool: "minibwa map", kit: "GFX0000001", reference: .grch38, short: "24 min")
+                for mode in [ColorScheme.light, .dark] {
+                    let view = VStack(alignment: .leading, spacing: Space.sm) {
+                        ForEach([ActiveBadge.widest, 260, ActiveBadge.narrowestWithKit], id: \.self) { width in
+                            BusyBadge(activity: run, width: width).frame(height: 28).border(.quaternary)
+                        }
+                    }
+                    .padding(Space.margin).environment(\.colorScheme, mode)
+                    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 160), styleMask: [.titled], backing: .buffered, defer: false)
+                    window.title = "Active"
+                    window.appearance = NSAppearance(named: mode == .dark ? .darkAqua : .aqua)
+                    window.contentView = NSHostingView(rootView: view)
+                    window.setContentSize(window.contentView?.fittingSize ?? NSSize(width: 500, height: 160))
+                    window.center()
+                    window.makeKeyAndOrderFront(nil)
+                    try? await Task.sleep(for: .seconds(0.8))
+                    capture(to: "\(dir)/active-badge-\(mode == .dark ? "dark" : "light").png", window: window)
+                    window.orderOut(nil)
                 }
             }
             // genome-strip: the genome filling in each build's colour (ACGT), as a run's card shows it, in a window of its own.

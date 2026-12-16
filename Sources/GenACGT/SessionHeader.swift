@@ -127,17 +127,21 @@ struct SessionTitle: View {
                 .onSubmit(save)
                 .help("Click to rename. Named after the kit until you change it")
                 .fixedSize()
-            // A woman has no Y: no Y badge.
-            let hasY = !model.foundCard(for: session).isFemale
-            let builds = Set(([hasY ? .yHaplogroup : nil, .mtHaplogroup] as [KitCard.Key?]).compactMap { $0 }.compactMap { HaploField.build(of: $0, session: session, model: model)?.caption })
+            // A woman has no Y: no Y badge. The card read above serves every line here (each read is a pass over the files'
+            // results: eight of them per drawing were a fifth of the main thread's work at launch, 16 December 2026).
+            let hasY = !card.isFemale
+            let builds = Set(([hasY ? .yHaplogroup : nil, .mtHaplogroup] as [KitCard.Key?]).compactMap { $0 }
+                .compactMap { HaploField.build(of: $0, session: session, model: model, card: card)?.caption })
             // One build for both: it is shown above the name (the reference), so the haplogroups leave it out.
-            let shared = builds.count == 1 ? HaploField.build(of: .mtHaplogroup, session: session, model: model) ?? HaploField.build(of: .yHaplogroup, session: session, model: model) : nil
-            let found = model.foundCard(for: session)
+            let shared = builds.count == 1
+                ? HaploField.build(of: .mtHaplogroup, session: session, model: model, card: card)
+                    ?? HaploField.build(of: .yHaplogroup, session: session, model: model, card: card)
+                : nil
             if !hasY { FemaleBadge() }
-            else if found.yIsCutOut { CutOutBadge(key: .yHaplogroup) }
-            else if found.isChipWithoutY { NoYBadge() }
-            else { HaploField(session: session, key: .yHaplogroup, showsBuild: shared == nil) }
-            if found.mtIsCutOut { CutOutBadge(key: .mtHaplogroup) } else { HaploField(session: session, key: .mtHaplogroup, showsBuild: shared == nil) }
+            else if card.yIsCutOut { CutOutBadge(key: .yHaplogroup) }
+            else if card.isChipWithoutY { NoYBadge() }
+            else { HaploField(session: session, key: .yHaplogroup, showsBuild: shared == nil, card: card) }
+            if card.mtIsCutOut { CutOutBadge(key: .mtHaplogroup) } else { HaploField(session: session, key: .mtHaplogroup, showsBuild: shared == nil, card: card) }
         }
         .padding(.horizontal, Space.sm)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { model.titleBarTitleWidth = $0 }
@@ -168,61 +172,29 @@ struct ActiveBadge: View {
 
     /// The widest the busy badge gets, the narrowest (the idle badge's room: ring and percentage), and the width from
     /// which it says what goes on, not only how far.
-    static let widest: CGFloat = 300, narrowest: CGFloat = 76, fullFrom: CGFloat = 152
+    static let widest: CGFloat = 440, narrowest: CGFloat = 76, fullFrom: CGFloat = 152
     /// The title bar's room left of the session title, the window buttons, and + (with the toolbar's spacing).
     static let reserved: CGFloat = 208
+    /// The narrowest with a run's kit ID: ring, kit ID and build on one line, and the time left.
+    static let narrowestWithKit: CGFloat = 190
 
     /// A width that fits: a busy badge wider than the room sends Active and + into the overflow menu (»), and
     /// they stay there after the work ends (a 993-pt window with a long name and two haplogroups lost all three).
-    private var busyWidth: CGFloat {
-        guard model.windowWidth > 0 else { return Self.narrowest }
+    /// kit: a run's kit ID needs room beside the ring however narrow the title bar.
+    private func busyWidth(kit: Bool) -> CGFloat {
+        let narrowest = kit ? Self.narrowestWithKit : Self.narrowest
+        guard model.windowWidth > 0 else { return narrowest }
         let room = model.windowWidth - model.titleBarTitleWidth - Self.reserved
-        return min(Self.widest, max(Self.narrowest, room.rounded(.down)))
+        return min(Self.widest, max(narrowest, room.rounded(.down)))
     }
 
+    /// Ticks once a second only while something works (the time left moves); at rest it is drawn once (15 December
+    /// 2026: the idle badge redrawn every second was most of the app's processor time at rest).
     private var badge: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
+        TimelineView(model.activity(at: .now) == nil ? AnyTimelineSchedule.never : AnyTimelineSchedule.everySecond) { context in
             if let activity = model.activity(at: context.date) {
-                let width = busyWidth
-                let compact = width < Self.fullFrom
-                // A build or export goes in its build's colour (its letter of ACGT: T2T T, GRCh38 G, GRCh37 C); other work red.
-                let busy = (activity.reference ?? activity.genome?.assembly.flatMap(ReferenceBuild.init(text:)))?.color ?? Color.red
-                HStack(spacing: Space.xs) {
-                    Group {
-                        if let fraction = activity.fraction {
-                            ProgressView(value: min(max(fraction, 0), 1)).progressViewStyle(.circular)
-                        } else {
-                            ProgressView().progressViewStyle(.circular)
-                        }
-                    }
-                    .controlSize(.mini)
-                    .tint(busy)
-                    // The run's test over its reference, one above the other (also when the badge is narrow).
-                    if activity.test != nil || activity.reference != nil {
-                        VStack(alignment: .leading, spacing: 0) {
-                            if let test = activity.test { Text(test).fontWeight(.semibold).lineLimit(1) }
-                            if let reference = activity.reference { BuildTag(build: reference) }
-                        }
-                    }
-                    if compact {
-                        // Little room: how far, else what kind of work; the rest in the help and Window › Activity.
-                        // Little room: the time left, else how far, else what kind of work.
-                        Text(activity.short ?? activity.fraction.map { "\(Int((min(max($0, 0), 1) * 100).rounded()))%" } ?? activity.kind)
-                            .fontWeight(.semibold).monospacedDigit().lineLimit(1)
-                    } else {
-                        Text(activity.kind).fontWeight(.semibold)
-                        Text(activity.line).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
-                    }
-                }
-                // A size up from the caption it was: the time left is read across the room.
-                .font(.callout)
-                .foregroundStyle(busy)
-                .padding(.horizontal, Space.sm)
-                .padding(.vertical, Space.xs)
-                .frame(width: width, alignment: .leading)
-                .background(Capsule().fill(busy.opacity(0.12)))
-                .help(activity.help)
-                .accessibilityLabel("\(activity.kind): \(activity.line)")
+                let width = busyWidth(kit: activity.kit != nil)
+                BusyBadge(activity: activity, width: width)
             } else {
                 Label("Active", systemImage: "circle.fill")
                     // In the title bar a Label would show its icon only.
@@ -236,6 +208,68 @@ struct ActiveBadge: View {
                     .fixedSize()
                     .help("The open session. Kits loaded before are in Previous Kits at the bottom.\nClick to see the tools that ran (Option-Command-A)")
             }
+        }
+    }
+}
+
+/// Active while work goes on: the ring, the run's build and kit, and what goes on, in the work's colour. Its own view so
+/// snapshots draw it with a made-up run (active-badge.png): the title bar shows it only while a run goes.
+struct BusyBadge: View {
+    let activity: Activity
+    let width: CGFloat
+
+    var body: some View {
+        let compact = width < ActiveBadge.fullFrom + (activity.kit != nil ? 130 : 0)
+        // A build or export goes in its build's colour (its letter of ACGT: T2T T, GRCh38 G, GRCh37 C); other work red.
+        let busy = (activity.reference ?? activity.genome?.assembly.flatMap(ReferenceBuild.init(text:)))?.color ?? Color.red
+        HStack(spacing: Space.xs) {
+            Group {
+                if let fraction = activity.fraction {
+                    ProgressView(value: min(max(fraction, 0), 1)).progressViewStyle(.circular)
+                } else {
+                    ProgressView().progressViewStyle(.circular)
+                }
+            }
+            .controlSize(.mini)
+            .tint(busy)
+            // The run's kit and its reference (also when the badge is narrow).
+            if activity.kit != nil || activity.reference != nil {
+                // One line: two, kit over build, did not fit the title bar's height and touched the capsule's
+                // edges; a smaller font on them was not taken in the toolbar (15 December 2026).
+                HStack(spacing: Space.xs) {
+                    // The build first, as Source and Previous Kits lead a file with its build.
+                    if let reference = activity.reference { BuildTag(build: reference).fixedSize() }
+                    if let kit = activity.kit { Text(kit).fontWeight(.semibold).lineLimit(1).fixedSize() }
+                }
+            }
+            if compact {
+                // Little room: the time left, else how far, else what kind of work.
+                Text(activity.short ?? activity.fraction.map { "\(Int((min(max($0, 0), 1) * 100).rounded()))%" } ?? activity.kind)
+                    .fontWeight(.semibold).monospacedDigit().lineLimit(1)
+            } else {
+                Text(activity.kind).fontWeight(.semibold)
+                Text(activity.line).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+            }
+        }
+        // A size up from the caption it was: the time left is read across the room.
+        .font(.callout)
+        .foregroundStyle(busy)
+        .padding(.horizontal, Space.sm)
+        .padding(.vertical, Space.xs)
+        .frame(width: width, alignment: .leading)
+        .background(Capsule().fill(busy.opacity(0.12)))
+        .help(activity.help)
+        .accessibilityLabel([activity.kit, "\(activity.kind): \(activity.line)"].compactMap { $0 }.joined(separator: ", "))
+    }
+}
+
+/// A badge's clock: once a second while work goes on, else none.
+enum AnyTimelineSchedule: TimelineSchedule {
+    case never, everySecond
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> AnyIterator<Date> {
+        switch self {
+        case .never: var first = true; return AnyIterator { defer { first = false }; return first ? startDate : nil }
+        case .everySecond: var next = startDate; return AnyIterator { defer { next += 1 }; return next }
         }
     }
 }

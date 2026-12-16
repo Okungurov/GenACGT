@@ -145,15 +145,18 @@ public enum BGZF {
         data.withUnsafeBytes { blockLength($0.bindMemory(to: UInt8.self), 0) != nil }
     }
 
-    /// What the block at `at` (of `length` bytes) holds, through libdeflate; nil when it does not inflate.
+    /// What the block at `at` (of `length` bytes) holds, through libdeflate; nil when it does not inflate, is larger than
+    /// BGZF allows (64 kB), or its bytes are not the ones its trailer's CRC32 and ISIZE describe (a damaged block).
     public static func inflateBlock(_ bytes: UnsafeBufferPointer<UInt8>, _ at: Int, _ length: Int) -> [UInt8]? {
-        guard length >= 26, let base = bytes.baseAddress else { return nil }
+        guard length >= 26, at + length <= bytes.count, let base = bytes.baseAddress else { return nil }
         let extra = Int(bytes[at + 10]) | Int(bytes[at + 11]) << 8
         let start = at + 12 + extra, end = at + length - 8
         guard end >= start else { return nil }
-        let size = Int(UInt32(bytes[at + length - 4]) | UInt32(bytes[at + length - 3]) << 8
-                       | UInt32(bytes[at + length - 2]) << 16 | UInt32(bytes[at + length - 1]) << 24)
-        return Deflate.inflate(UnsafeRawPointer(base + start), count: end - start, size: size)
+        func word(_ i: Int) -> UInt32 { UInt32(bytes[i]) | UInt32(bytes[i + 1]) << 8 | UInt32(bytes[i + 2]) << 16 | UInt32(bytes[i + 3]) << 24 }
+        let crc = word(at + length - 8), size = Int(word(at + length - 4))
+        guard size <= 65_536, let out = Deflate.inflate(UnsafeRawPointer(base + start), count: end - start, size: size), out.count == size,
+              out.withUnsafeBytes({ libdeflate_crc32(0, $0.baseAddress, $0.count) }) == crc else { return nil }
+        return out
     }
 
     /// The whole blocks from the start of `data` inflated, up to `limit` bytes, and the byte where the first block that is
@@ -169,18 +172,6 @@ public enum BGZF {
             }
             return (out.count > limit ? out.prefix(limit) : out, at)
         }
-    }
-
-    /// Every block of a BGZF file, inflated in order and handed to `body`; false when a block is not whole or does not
-    /// inflate (the caller then reads the file another way).
-    public static func forEachBlock(of bytes: UnsafeBufferPointer<UInt8>, _ body: (UnsafeBufferPointer<UInt8>) -> Void) -> Bool {
-        var at = 0
-        while at < bytes.count {
-            guard let length = blockLength(bytes, at), let block = inflateBlock(bytes, at, length) else { return false }
-            block.withUnsafeBufferPointer(body)
-            at += length
-        }
-        return true
     }
 
     public enum Failure: Error, LocalizedError {

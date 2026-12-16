@@ -25,7 +25,7 @@ final class HaploStore {
     /// The mtDNA call on YFull's MTree, from its variants (no new read of the file); nil without the tree.
     static func onMTree(_ mt: MTHaplogroup?, model: AppModel) -> YFullMTHaplogroup? {
         guard let mt, !mt.polymorphisms.isEmpty, let mtree = model.yfull.mtree, let rCRS = model.rCRS else { return nil }
-        return mtree.tree.classify(mt.polymorphisms, rCRS: rCRS, version: mtree.version)
+        return mtree.tree.classify(mt.polymorphisms, rCRS: rCRS, version: mtree.version, covered: mt.covered)
     }
 
     /// A kept mtDNA call not yet on the downloaded MTree (found before it, or on an older version): placed now, kept,
@@ -94,10 +94,11 @@ final class HaploStore {
         return panel
     }
 
-    /// A Y call made on an older YFull tree than the one downloaded (branches move between versions), or whose chip view
-    /// read an older choice of probes: it is found again.
+    /// A Y call made on an older YFull tree than the one downloaded (branches move between versions): it is found again.
+    /// Nothing else finds a call again by itself (9 December 2026, the person's rule): GenACGT's own rules wait for a new
+    /// tree or Find Again.
     func isStale(_ source: StatsSource, treeVersion: String?) -> Bool {
-        results[source.id]?.yIsStale(treeVersion: treeVersion) == true
+        results[source.id]?.yIsOnOlderTree(treeVersion) == true
     }
 
     /// What a file that is gone found (deleted in Finder, or freed by Optimize): its results were kept in the sessions
@@ -146,10 +147,21 @@ final class HaploStore {
         return kept[workspace.sessionID].map { ($0.results, $0.file, $0.results.genomeBuild?.short, true) }
     }
 
+    /// The mtDNA the session shows: from its own file (`StatsSource.forMT`: the Y's, else GRCh38) once that one has a call, else
+    /// what `shown` holds (the Y's file, or a gone file's).
+    func shownMT(_ workspace: SessionWorkspace) -> (results: HaplogroupResults, file: String, build: String?, isKept: Bool)? {
+        if let source = StatsSource.forMT(workspace), let found = results[source.id], found.mt != nil {
+            return (found, source.url.lastPathComponent, (found.genomeBuild ?? source.build)?.short, false)
+        }
+        return shown(workspace)
+    }
+
     /// Drops what is loaded, so the next load reads the file's results again.
     func forget(_ source: StatsSource) { results[source.id] = nil }
 
-    func find(_ kind: Kind, source: StatsSource, model: AppModel) {
+    /// how: the Y read from the kept reads, else as Find Again. A T2T Y search reads the kit's GRCh38 file's Y first when it
+    /// is not read yet (kept with that file, never the card's Y or a line in the kit's history), so the call is filled in.
+    func find(_ kind: Kind, source: StatsSource, model: AppModel, how forced: AppModel.YReading? = nil) {
         let id = key(kind, source)
         guard !running.contains(id) else { return }
         // The kit this search is for, fixed now: its journal, New badge, and card get the result even when another
@@ -170,8 +182,24 @@ final class HaploStore {
                 switch kind {
                 case .y:
                     // From the kept reads when only the rules changed, else from the file (Find Again reads the file).
-                    let how = model.yReading(read, fileReadable: true, force: !read.chipIsStale) ?? .file
-                    if let problem = try await model.readY(source, into: &read, how: how, chip: chip, purpose: purpose) {
+                    let how = forced ?? model.yReading(read, fileReadable: true, force: !read.chipIsStale) ?? .file
+                    if source.build == .t2t, model.workspace?.sessionID == session, let workspace = model.workspace,
+                       let grch38 = model.grch38ToReadForY(workspace),
+                       HaplogroupFinder.hasIndex(grch38.url) || InputScanner.size(grch38.url) < 2_000_000_000 {
+                        var reading = HaplogroupResults.cached(for: grch38.url) ?? HaplogroupResults()
+                        do {
+                            try await model.readY(grch38, into: &reading, how: .file, chip: chip,
+                                                  purpose: "Y haplogroup of \(grch38.url.lastPathComponent) to fill the T2T call")
+                            var kept = results[grch38.id] ?? reading
+                            kept.takeY(from: reading)
+                            results[grch38.id] = kept
+                            kept.save(for: grch38.url)
+                        } catch {
+                            AppModel.log.error("Y of \(grch38.url.lastPathComponent, privacy: .public) not read to fill the T2T call: \(error.localizedDescription, privacy: .public)")
+                        }
+                    }
+                    let fill = model.workspace?.sessionID == session ? model.yFill(for: source, results: read, in: model.workspace) : nil
+                    if let problem = try await model.readY(source, into: &read, how: how, chip: chip, purpose: purpose, fill: fill) {
                         errors[id] = "YFull tree: " + problem
                     }
                 case .mt:
@@ -182,6 +210,7 @@ final class HaploStore {
                 if kind == .y { found.takeY(from: read) } else { found.takeMT(from: read) }
                 results[source.id] = found
                 found.save(for: source.url)
+                running.remove(id)
                 model.haplogroupsFound(found, kind: kind, source: source, session: session, was: was)
             } catch {
                 errors[id] = error.localizedDescription
@@ -197,16 +226,21 @@ struct HaploField: View {
     let key: KitCard.Key
     /// False when the title bar shows the build once for both haplogroups.
     var showsBuild = true
+    /// The files' card, read once by the title bar for all its fields.
+    var card: KitCard?
 
     /// The build a haplogroup shown in the title bar was read on, and where from; nil when it shows none (typed, not found).
     @MainActor
-    static func build(of key: KitCard.Key, session: WGSSession, model: AppModel) -> (caption: String, help: String)? {
-        guard session.overrides[key.rawValue] == nil, model.foundCard(for: session)[key] != nil else { return nil }
-        if let workspace = model.workspace, workspace.sessionID == session.id, let shown = model.haploStore.shown(workspace) {
+    /// `card`: the files' card when the caller has it already (the title bar reads it once).
+    static func build(of key: KitCard.Key, session: WGSSession, model: AppModel, card found: KitCard? = nil) -> (caption: String, help: String)? {
+        let card = found ?? model.foundCard(for: session)
+        guard session.overrides[key.rawValue] == nil, card[key] != nil else { return nil }
+        if let workspace = model.workspace, workspace.sessionID == session.id,
+           let shown = key == .mtHaplogroup ? model.haploStore.shownMT(workspace) : model.haploStore.shown(workspace) {
             guard let caption = shown.build ?? (shown.isKept ? shown.file : nil) else { return nil }
             return (caption, shown.isKept ? "read from \(shown.file), which is no longer here (kept in the sessions database)" : "read from \(shown.file)")
         }
-        return model.foundCard(for: session)[.haploBuild].map { ($0, "kept in the sessions database") }
+        return (key == .mtHaplogroup ? card[.mtBuild] ?? card[.haploBuild] : card[.haploBuild]).map { ($0, "kept in the sessions database") }
     }
 
     /// The build as its colored circle, or its text when it is no build (a gone file's name).
@@ -225,19 +259,19 @@ struct HaploField: View {
     private var kind: HaploStore.Kind { key == .yHaplogroup ? .y : .mt }
     private var source: StatsSource? {
         guard let workspace = model.workspace, workspace.sessionID == session.id else { return nil }
-        return StatsSource.forHaplogroups(workspace)
+        return kind == .mt ? StatsSource.forMT(workspace) : StatsSource.forHaplogroups(workspace)
     }
 
     /// What the header shows: the file's results, else a gone file's kept in the database.
     private var shown: (results: HaplogroupResults, file: String, build: String?, isKept: Bool)? {
         guard let workspace = model.workspace, workspace.sessionID == session.id else { return nil }
-        return model.haploStore.shown(workspace)
+        return kind == .mt ? model.haploStore.shownMT(workspace) : model.haploStore.shown(workspace)
     }
 
     var body: some View {
         let store = model.haploStore
         let typed = session.overrides[key.rawValue]
-        let card = model.foundCard(for: session)
+        let card = self.card ?? model.foundCard(for: session)
         let found = card.facts.first { $0.key == key }
         // The title stacked: "Y" (or "mtDNA") on top, the haplogroup beneath: "R-CTS3402>R-Y533439  T2T".
         VStack(alignment: .center, spacing: 0) {
@@ -293,6 +327,12 @@ struct HaploField: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .help("A Big Y reads the Y chromosome only: it holds no mtDNA. FTDNA’s mtFull Sequence is a separate test.")
+            } else if kind == .mt, let source, HaploRank.holdsMitochondrion(source.url) == false {
+                // A Y capture without the mitochondrion (some Strelka kits): its few stray reads tell no haplogroup.
+                Text("None")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .help("\(source.url.lastPathComponent) holds too few reads on the mitochondrion to read an mtDNA haplogroup: the test did not capture it.")
             } else {
                 let error = source.flatMap { store.error(kind, $0) }
                 Button(action: find) {
@@ -328,7 +368,7 @@ struct HaploField: View {
     /// The build the call was read from: T2T, GRCh37, GRCh38; the file's name when a gone file's build isn't known.
     private func buildCaption(_ card: KitCard) -> String? {
         if let shown { return shown.build ?? (shown.isKept ? shown.file : nil) }
-        return card[.haploBuild]
+        return kind == .mt ? card[.mtBuild] ?? card[.haploBuild] : card[.haploBuild]
     }
 
     private var buildHelp: String {
@@ -409,6 +449,8 @@ struct HaploField: View {
                 if let tmrca = f.tmrca { lines.append("TMRCA about \(tmrca) years ago (YFull)") }
                 if !f.notIn.isEmpty { lines.append("Not in: \(f.notIn.prefix(6).joined(separator: ", "))") }
                 if f.unread > 0 { lines.append("\(f.unread) sub-branches without a marker read: it may go deeper") }
+                if let quality = f.qualityNote { lines.append(quality) }
+                if let note = result.buildsNote { lines += ["", note] }
             } else {
                 lines.append("")
                 lines.append("For YFull’s branch names, download the YFull tree in Settings › References.")

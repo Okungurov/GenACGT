@@ -41,6 +41,14 @@ public enum StepSpeedBook {
     /// minutes left for a build of 5.6 (9 December 2026). Entries from before carry no source and are not used for builds.
     public static func buildTitle(_ title: String, source: String) -> String { "\(title) · from \(source)" }
 
+    /// A build's step whose work went onto an external disk (Temp short of room): sorting and marking duplicates are
+    /// write-bound, and on the 4 TB QLC disk a 70x kit's took 0.37 s a unit against 0.09–0.11 on the internal SSD
+    /// (11 December 2026). Kept apart; a step never timed there takes the internal one's measure.
+    public static func buildTitle(_ title: String, source: String, externalWork: Bool) -> String {
+        buildTitle(title, source: source) + (externalWork ? externalSuffix : "")
+    }
+    public static let externalSuffix = " · work on an external disk"
+
     public static func read(_ url: URL) -> [Entry] {
         guard let data = try? Data(contentsOf: url) else { return [] }
         let decoder = JSONDecoder()
@@ -94,4 +102,10 @@ public enum StepSpeedBook {
             return carried(title).map { $0 * macFactor }
         }
     }
+}
+
+extension PipelinePlan {
+    /// The run's work folder is on an external disk (Temp short of room, its work beside Results): its write-bound steps
+    /// are timed apart (`StepSpeedBook.externalSuffix`). Asked of the folder's disk, or the nearest folder above that exists.
+    public var worksOnExternalDisk: Bool { SpeedRun.Facts.isInternal(workingDirectory) == false }
 }

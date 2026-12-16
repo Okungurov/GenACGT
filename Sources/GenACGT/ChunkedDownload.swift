@@ -1,5 +1,6 @@
 import Foundation
 import GenACGTKit
+import Synchronization
 
 /// Downloads one big file in pieces side by side: Zenodo gives one connection about 2.75 MB/s, four together about
 /// 6.5 MB/s, eight 7.4 MB/s (measured from England on 24 November 2026), and another person's line may be slower or faster.
@@ -48,7 +49,14 @@ enum ChunkedDownload {
     static func size(_ url: URL) async -> Int64? {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
-        guard let (_, response) = try? await URLSession.shared.data(for: request), let http = response as? HTTPURLResponse,
+        var answer: (Data, URLResponse)?
+        while answer == nil {
+            do { answer = try await URLSession.shared.data(for: request) } catch {
+                // Not reached from here (no internet on a connected link): wait for it rather than give up the pieces.
+                guard NetworkPath.cannotReach(error), (try? await NetworkPath.waitUntilReachable(url)) != nil else { return nil }
+            }
+        }
+        guard let (_, response) = answer, let http = response as? HTTPURLResponse,
               http.statusCode == 206, let range = http.value(forHTTPHeaderField: "Content-Range"),
               let total = range.split(separator: "/").last.flatMap({ Int64($0) }), total > 0 else { return nil }
         return total
@@ -58,6 +66,7 @@ enum ChunkedDownload {
     /// caller then downloads it whole. `progress` hears the bytes in place and the total after each piece.
     static func fetch(_ url: URL, to target: URL, progress: @escaping @Sendable (Int64, Int64) -> Void) async throws -> Bool {
         guard let total = await size(url), total > 2 * pieceBytes else { return false }
+        try await NetworkPath.mayFetch(bytes: total, what: url.lastPathComponent)
         // Pieces of the same file already in place (a download cut off by a quit) are kept; anything else starts afresh.
         let record = piecesFile(target)
         var done: Set<Int64> = []
@@ -116,19 +125,38 @@ enum ChunkedDownload {
                 while running < workers, next < pieces.count { add() }
             }
         }
-        remember(workers, for: host)
+        // A count found on a phone's hotspot says nothing of the next network.
+        if !NetworkPath.isMetered { remember(workers, for: host) }
         // The record stays, every piece in it, until the caller has checked and unpacked the file and removes both: a quit
         // while it unpacks (a 4 GB index on the M1, 25 November 2026) then goes on from the whole file, not from nothing.
         return true
     }
 
+    /// The address the pieces in place beside `target` came from, and how many there are (nil: none kept).
+    static func savedSource(_ target: URL) -> (url: String, pieces: Int)? {
+        guard let data = try? Data(contentsOf: piecesFile(target)), let saved = try? JSONDecoder().decode(Saved.self, from: data),
+              !saved.done.isEmpty else { return nil }
+        return (saved.url, saved.done.count)
+    }
+
     /// One range written into its place as it comes (tried again when it fails or comes short: the next try writes over it).
+    /// A try that failed while this Mac had no network is not counted: the piece waits for the network and goes on (13 December
+    /// 2026, #11: on a laptop a minute without Wi-Fi used up the five tries and failed a genome's download).
     private static func piece(_ url: URL, _ first: Int64, _ last: Int64, into descriptor: Int32) async throws -> Int64 {
         var status = 0
-        for attempt in 1...attempts {
+        var attempt = 0
+        // The bytes of this piece already in place: a try cut off midway (a dropped connection) leaves them, and the next asks
+        // only for the rest (13 December 2026, #11: a 64 MB piece is a minute on a phone's hotspot, and each drop cost every
+        // piece under way from its start).
+        let got = Mutex<Int64>(0)
+        while attempt < attempts {
             try Task.checkCancellation()
+            let start = got.withLock { $0 }
             do {
-                return try await RangeDownload.fetch(url, first, last, into: descriptor)
+                _ = try await RangeDownload.fetch(url, first + start, last, into: descriptor, written: { bytes in
+                    got.withLock { $0 = max($0, start + bytes) }
+                })
+                return last - first + 1
             } catch is CancellationError {
                 throw CancellationError()
             } catch let error as URLError where error.code == .cancelled {
@@ -139,7 +167,18 @@ enum ChunkedDownload {
                 status = code
             } catch {
                 status = 0
+                if NetworkPath.cannotReach(error) {
+                    try await NetworkPath.waitUntilReachable(url)
+                    continue
+                }
             }
+            if !NetworkPath.isOnline {
+                try await NetworkPath.waitUntilOnline()
+                continue
+            }
+            // Bytes came this try: the connection held for a while, so the try is not counted against the piece.
+            if got.withLock({ $0 }) > start { continue }
+            attempt += 1
             try await Task.sleep(for: .seconds(Double(attempt) * 3))
         }
         throw Failure.piece(first, status)

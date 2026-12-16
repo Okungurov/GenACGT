@@ -150,7 +150,11 @@ public struct AlphaMissenseIndex: Sendable, Codable, Equatable {
                 var block = first, start = 0, done = false
                 while !done, block < offsets.count {
                     let end = block + 1 < offsets.count ? Int(offsets[block + 1]) : bytes.count
-                    text += BGZF.inflateBlock(bytes, Int(offsets[block]), end - Int(offsets[block])) ?? []
+                    // A block that does not inflate is a damaged table: the lookup fails, never skips its variants.
+                    guard let inflated = BGZF.inflateBlock(bytes, Int(offsets[block]), end - Int(offsets[block])) else {
+                        found.damaged(); return
+                    }
+                    text += inflated
                     block += 1
                     // Whole lines only; the rest waits for the next block.
                     while let newline = text[start...].firstIndex(of: 0x0A) {
@@ -167,14 +171,18 @@ public struct AlphaMissenseIndex: Sendable, Codable, Equatable {
             }
             found.set(n, result)
         }
+        if found.isDamaged { throw CocoaError(.fileReadCorruptFile, userInfo: [NSFilePathErrorKey: table.path]) }
         return found.joined()
     }
 
     /// The groups' lines, each written by its own thread.
     private final class Results: @unchecked Sendable {
         private var parts: [String]
+        private var broken = false
         private let lock = NSLock()
         init(count: Int) { parts = Array(repeating: "", count: count) }
+        func damaged() { lock.lock(); broken = true; lock.unlock() }
+        var isDamaged: Bool { lock.lock(); defer { lock.unlock() }; return broken }
         func set(_ n: Int, _ text: String) { lock.lock(); parts[n] = text; lock.unlock() }
         func joined() -> String { lock.lock(); defer { lock.unlock() }; return parts.joined() }
     }

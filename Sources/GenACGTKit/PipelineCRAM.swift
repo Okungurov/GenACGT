@@ -141,15 +141,20 @@ extension Pipelines {
 
     /// The check's reads, piece by piece: the genome in 20 Mb windows (and the unplaced reads), each read from the BAM
     /// and from the CRAM through their indexes and hashed, every piece at once on every core. samtools drops the tags
-    /// itself (--keep-tag with a tag the files do not use: the eleven fields stay; a CRAM orders its tags its own way and
-    /// derives MD from the reference). Measured on a 30x BAM: 0.7 s per 5 Mb against 8.6 s with cut, so minutes in all.
+    /// itself but the read group (--keep-tag RG: one tag has no order to differ in; a CRAM orders its tags its own way and
+    /// derives MD from the reference, so the others are not comparable line by line; RG since 14 December 2026, Valery
+    /// Metov's review: the lab's original is marked by this check). Measured on a 30x BAM: 0.7 s per 5 Mb against 8.6 s with cut, so minutes in all.
     static func regionHashes(bam: URL, output: URL, reference: ReferenceStatus, threads: String, gb: Double,
                              work: URL, tools: ToolSet) -> PipelineStep {
-        let bamHash = work.appending(path: "bam.records.sha256"), cramHash = work.appending(path: "cram.records.sha256")
+        let bamHash = work.appending(path: "bam.records.md5"), cramHash = work.appending(path: "cram.records.md5")
         let pieces = work.appending(path: "pieces", directoryHint: .isDirectory)
         return PipelineStep(CRAMSpeed.compareTitle, .task { context in
             try FileManager.default.createDirectory(at: pieces, withIntermediateDirectories: true)
-            let index = ForensicsReader.output(tools.samtools, ["idxstats", bam.path], environment: tools.environment, limit: 16 << 20).text
+            let counted = ForensicsReader.output(tools.samtools, ["idxstats", bam.path], environment: tools.environment, limit: 16 << 20)
+            guard counted.status == 0, !counted.text.isEmpty else {
+                throw NSError(domain: "GenACGT", code: 1, userInfo: [NSLocalizedDescriptionKey: "samtools idxstats could not read the BAM’s index: \(counted.text.suffix(200))"])
+            }
+            let index = counted.text
             var regions: [String] = []
             // Reads in each piece, to weigh progress by them: a 20 Mb piece of chr1 holds a million times what a decoy contig does.
             var regionReads: [Double] = []
@@ -173,13 +178,13 @@ extension Pipelines {
             let md5 = ToolCommand(URL(fileURLWithPath: "/sbin/md5"), ["-q"])
             var chains: [CommandChain] = []
             for (i, region) in regions.enumerated() {
-                chains.append(CommandChain([ToolCommand(tools.samtools, ["view", "--keep-tag", "ZZ", bam.path, region]), md5],
+                chains.append(CommandChain([ToolCommand(tools.samtools, ["view", "--keep-tag", "RG", bam.path, region]), md5],
                                            stdout: pieces.appending(path: "bam.\(i).md5")))
                 // A CRAM's index gives only a few of the unplaced reads for "*" (5,014 of 52 million in a 30x CRAM, while
                 // idxstats counts them all): they are read with a filter over the whole CRAM instead, which starts first.
                 let cramArgs = region == "*"
-                    ? ["view", "-@", "4", "--keep-tag", "ZZ", "-T", reference.fasta.path, "-e", #"rname=="*""#, output.path]
-                    : ["view", "--keep-tag", "ZZ", "-T", reference.fasta.path, output.path, region]
+                    ? ["view", "-@", "4", "--keep-tag", "RG", "-T", reference.fasta.path, "-e", #"rname=="*""#, output.path]
+                    : ["view", "--keep-tag", "RG", "-T", reference.fasta.path, output.path, region]
                 chains.append(CommandChain([ToolCommand(tools.samtools, cramArgs), md5], stdout: pieces.appending(path: "cram.\(i).md5")))
             }
             // Each piece's share of the work: its reads, and a start-up cost (a process and an index) in the same units, so
@@ -198,7 +203,8 @@ extension Pipelines {
             for i in regions.indices {
                 let a = ((try? String(contentsOf: pieces.appending(path: "bam.\(i).md5"), encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let b = ((try? String(contentsOf: pieces.appending(path: "cram.\(i).md5"), encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !a.isEmpty, a == b else {
+                // The MD5 of nothing: a piece that should hold reads gave none on both sides (a tool that read nothing).
+                guard !a.isEmpty, a == b, a != "d41d8cd98f00b204e9800998ecf8427e" else {
                     throw NSError(domain: "GenACGT", code: 1, userInfo: [NSLocalizedDescriptionKey: "The CRAM does not hold the same reads as the BAM in \(regions[i]) (piece \(i + 1) of \(regions.count))"])
                 }
                 bamList.append(a); cramList.append(b)
@@ -209,16 +215,20 @@ extension Pipelines {
         }, weight: Cost.cramPerGB * gb * 2)
     }
 
-    /// The check of a CRAM against its BAM: the same reads (each record's eleven fields hashed on both sides, and
-    /// every tag left out) and the same counts (flagstat). On success the check is kept with the BAM (CRAMCheck), so
+    /// The check of a CRAM against its BAM: the same reads (each record's eleven fields and read group hashed on both
+    /// sides, the other tags left out; the headers' @RG IDs the same) and the same counts (flagstat). On success the check is kept with the BAM (CRAMCheck), so
     /// Optimize can free the BAM.
     static func cramCheckSteps(bam: URL, output: URL, reference: ReferenceStatus, threads: String, gb: Double,
                                work: URL, tools: ToolSet, labOriginal: Bool = false) -> [PipelineStep] {
         // The check: the same reads (every record's text hashed on both sides), and the same counts (flagstat).
         let bamCount = work.appending(path: "bam.flagstat"), cramCount = work.appending(path: "cram.flagstat")
-        let bamHash = work.appending(path: "bam.records.sha256"), cramHash = work.appending(path: "cram.records.sha256")
+        let bamHash = work.appending(path: "bam.records.md5"), cramHash = work.appending(path: "cram.records.md5")
         return [
-            .run("Count the BAM's reads", ToolCommand(tools.samtools, ["flagstat", "-@", threads, bam.path]), stdout: bamCount, weight: Cost.indexPerGB * gb),
+            // A BAM cut inside its first BGZF block makes `flagstat -@ N` (htslib 1.25) wait for ever; quickcheck ends at once
+            // on it (exit 56, no EOF block), so the run fails with a reason instead of hanging (#2, htslib#2234).
+            .run("Check the BAM is complete (quickcheck)", ToolCommand(tools.samtools, ["quickcheck", "-v", bam.path]), weight: 1),
+            .run("Check the CRAM is complete (quickcheck)", ToolCommand(tools.samtools, ["quickcheck", "-v", output.path]), weight: 1),
+            .run("Count the BAM's reads",ToolCommand(tools.samtools, ["flagstat", "-@", threads, bam.path]), stdout: bamCount, weight: Cost.indexPerGB * gb),
             .run("Count the CRAM's reads", ToolCommand(tools.samtools, ["flagstat", "-@", threads, "--input-fmt-option", "reference=\(reference.fasta.path)", output.path]),
                  stdout: cramCount, weight: Cost.indexPerGB * gb),
             // Every record as text, streamed through a hash: the same bytes mean the same reads and tags.
@@ -229,14 +239,23 @@ extension Pipelines {
                 guard !a.isEmpty, a == b, !ha.isEmpty, ha == hb else {
                     throw NSError(domain: "GenACGT", code: 1, userInfo: [NSLocalizedDescriptionKey: "The CRAM does not hold the same reads as the BAM"])
                 }
+                // Each record's read group is in its hash (--keep-tag RG); the groups it names must be the same in both headers.
+                func groups(_ file: URL, _ extra: [String]) -> [String] {
+                    ForensicsReader.output(tools.samtools, ["view", "-H"] + extra + [file.path], environment: tools.environment, limit: 32 << 20).text
+                        .split(separator: "\n").filter { $0.hasPrefix("@RG") }
+                        .compactMap { $0.split(separator: "\t").first { $0.hasPrefix("ID:") }.map(String.init) }.sorted()
+                }
+                guard groups(bam, []) == groups(output, ["-T", reference.fasta.path]) else {
+                    throw NSError(domain: "GenACGT", code: 1, userInfo: [NSLocalizedDescriptionKey: "The CRAM's read groups (@RG) are not the BAM's"])
+                }
                 let check = CRAMCheck(cram: output)
                 FileResults.write("cramcheck", try JSONEncoder().encode(check), for: bam)
-                context.log("The CRAM holds the same reads as the BAM: every record compared, the counts the same")
+                context.log("The CRAM holds the same reads as the BAM: every record's eleven fields and read group compared, the counts the same")
                 // A CRAM that holds exactly the lab's reads is the lab's original in another format: kept with the CRAM.
                 if labOriginal {
                     let copy = LabCopy(bam: bam.lastPathComponent, bamSize: InputScanner.size(bam), checkedAt: .now)
                     FileResults.write("labcopy", try JSONEncoder().encode(copy), for: output)
-                    context.log("Marked as the lab’s original: the same reads as \(bam.lastPathComponent)")
+                    context.log("Marked as the lab’s original: the same reads as \(bam.lastPathComponent) (each record's eleven fields and read group; other tags not compared)")
                 }
             }, weight: 0),
         ]

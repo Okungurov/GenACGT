@@ -56,14 +56,15 @@ enum RetryingDownload {
     static func file(from url: URL, progress: (@MainActor (Progress) -> Void)? = nil) async throws -> (URL, URLResponse) {
         var resume: Data?
         var already: Int64 = 0
+        var unreached = 0
         for attempt in 1... {
-            let catcher = TaskCatcher(), base = already
+            let catcher = TaskCatcher(), base = already, tryNumber = attempt - unreached
             let poller = Task { @MainActor in
                 while !Task.isCancelled {
                     if let progress, let task = catcher.task {
                         let expected = task.countOfBytesExpectedToReceive
                         progress(Progress(received: base + task.countOfBytesReceived,
-                                          total: expected > 0 ? base + expected : nil, attempt: attempt))
+                                          total: expected > 0 ? base + expected : nil, attempt: tryNumber))
                     }
                     // Its file in the system's temporary folder, for the next launch to remove if this one is cut off.
                     DownloadTempFiles.note()
@@ -74,12 +75,18 @@ enum RetryingDownload {
             do {
                 if let data = resume { return try await URLSession.shared.download(resumeFrom: data, delegate: catcher) }
                 return try await URLSession.shared.download(from: url, delegate: catcher)
-            } catch let error as URLError where attempt < attempts && retries(error.code) {
+            } catch let error as URLError where NetworkPath.cannotReach(error) {
+                // Nothing gets out from here: wait for the internet, and the try is not counted (the loop's next one is).
+                resume = error.downloadTaskResumeData ?? resume
+                if resume == nil { already = 0 }
+                try await NetworkPath.waitUntilReachable(url)
+                unreached += 1
+            } catch let error as URLError where attempt - unreached < attempts && retries(error.code) {
                 resume = error.downloadTaskResumeData
                 // A resumed task counts only what it fetches itself.
                 already = resume == nil ? 0 : already + (catcher.task?.countOfBytesReceived ?? 0)
-                progress?(Progress(received: already, total: nil, attempt: attempt + 1))
-                try await Task.sleep(for: .seconds(5 * attempt))
+                progress?(Progress(received: already, total: nil, attempt: attempt - unreached + 1))
+                try await Task.sleep(for: .seconds(5 * (attempt - unreached)))
             } catch {
                 // Given up: the part that came waits in the temporary folder for a resume that will not happen.
                 let partial = DownloadLeftovers.partialFile(inResumeData: (error as? URLError)?.downloadTaskResumeData ?? resume,

@@ -22,8 +22,13 @@ cp "$wgse"/yleaf/Hg_Prediction_tables/*.txt "$out/yleaf/tables/"
 cp "$wgse/yleaf/LICENSE.txt" "$out/yleaf/LICENSE.txt"
 # YFull's MTree (CC BY 4.0): names the mitochondrion in Swift, on a first launch and offline; a newer one is downloaded
 # by the app. haplogrep and its Java did the naming until November 2026 and are no longer bundled.
-curl -sS -L --retry 3 -o "$out/current_mtree.json" https://raw.githubusercontent.com/YFullTeam/MTree/master/mtree/current_mtree.json
-curl -sS -L --retry 3 -o "$out/mtree_version.txt" https://raw.githubusercontent.com/YFullTeam/MTree/master/current_version.txt
+# The tree and its version come from one commit (master read once), so they can't come from two different pushes; the
+# commit is kept beside them, so the build says which tree it ships.
+mtree_commit=$(curl -fsSL --retry 3 https://api.github.com/repos/YFullTeam/MTree/commits/master | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["sha"])')
+[[ "$mtree_commit" =~ ^[0-9a-f]{40}$ ]] || { echo "MTree: could not read the commit of master" >&2; exit 1; }
+curl -fsSL --retry 3 -o "$out/current_mtree.json" "https://raw.githubusercontent.com/YFullTeam/MTree/$mtree_commit/mtree/current_mtree.json"
+curl -fsSL --retry 3 -o "$out/mtree_version.txt" "https://raw.githubusercontent.com/YFullTeam/MTree/$mtree_commit/current_version.txt"
+echo "$mtree_commit" > "$out/mtree_commit.txt"
 gzip -c "$wgse/reference/grch38-chm13v2.chain" > "$out/grch38-chm13v2.chain.gz"
 # PhyloTree 17 as haplogrep keeps it (genepi/phylotree-rcrs-17, MIT, Institute of Genetic Epidemiology, Innsbruck; the tree
 # by Mannis van Oven, 2015): names what a chip test reports for a mitochondrion. Pinned and checked: PhyloTree no longer changes.
@@ -43,4 +48,7 @@ curl -fsSL "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore
 if [[ ! -s "$rcrs" ]] && [[ -n "${HS37D5:-}" ]]; then "$here/BundledResources/bin/samtools" faidx "$HS37D5" MT > "$rcrs"; fi
 length=$(grep -v '>' "$rcrs" 2>/dev/null | tr -d '\n\r' | wc -c | tr -d ' ')
 [[ "$length" == "16569" ]] || { echo "rCRS: expected 16569 bp, got $length (set HS37D5=/path/hs37d5.fa to use a local copy)" >&2; exit 1; }
+# Every base checked, not only the length: the sequence's MD5 is rCRS's (as @SQ M5 gives it, `HaplogroupFinder.rCRSMD5`).
+sum=$(grep -v '>' "$rcrs" | tr -d '\n\r' | tr a-z A-Z | md5 -q)
+[[ "$sum" == "c68f52674c9fb33aef52dcf399755519" ]] || { echo "rCRS: its sequence's MD5 is $sum, not rCRS's" >&2; exit 1; }
 du -sh "$out"
