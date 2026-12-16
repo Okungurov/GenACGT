@@ -4,8 +4,8 @@ import Foundation
 /// bcftools 1.25 whose output, on the commands and arguments it covers, is theirs byte for byte (checked against them by
 /// https://github.com/gecube/hts-conformance). Turned on, each piece of the whole-genome gVCF runs as one process of its own,
 /// `bcftools mpileup-call <mpileup's arguments> -- <call's arguments>`, in place of `bcftools mpileup | bcftools call`: the
-/// same file, with less CPU. It reads no CRAM, so a CRAM keeps the pipe, and every other call stays with samtools and
-/// bcftools. How it is bundled and checked: docs/TOOLS.md.
+/// same file, with less CPU. It reads a BAM or a CRAM (with the export's reference), and every other call stays with
+/// samtools and bcftools. How it is bundled and checked: docs/TOOLS.md.
 public enum SamtoolsRS {
     /// BundledResources/samtools-rs/bin holds its `samtools` and `bcftools`: one program that acts as the name it is run by,
     /// in a folder of its own, so it is never taken for the stock tools of the same names (`BinaryCatalog.scan` skips it).
@@ -30,15 +30,15 @@ public enum SamtoolsRS {
         return FileManager.default.isExecutableFile(atPath: tool.path) ? tool : nil
     }
 
-    /// What makes the pieces of a whole-genome `genome` of `input`: samtools-rs' bcftools (the gVCF of a BAM, when turned
-    /// on), or nil for the stock bcftools; and what the run's log says of it (nothing while it is off).
+    /// What makes the pieces of a whole-genome `genome` of `input`: samtools-rs' bcftools (the gVCF of a BAM or a CRAM, when
+    /// turned on), or nil for the stock bcftools; and what the run's log says of it (nothing while it is off).
     static func gvcfTool(_ genome: Pipelines.ExportOutput, tools: ToolSet, input: URL) -> (tool: URL?, note: String?) {
         guard tools.useSamtoolsRS, genome == .genomeGVCF else { return (nil, nil) }
         guard let tool = tools.samtoolsRS else {
             return (nil, "samtools-rs is turned on, but this copy of GenACGT does not carry it (BundledResources/\(folderName)): bcftools makes the gVCF")
         }
-        guard input.pathExtension.lowercased() == "bam" else {
-            return (nil, "samtools-rs is turned on, but it reads only BAM: bcftools makes the gVCF of \(input.lastPathComponent)")
+        guard ["bam", "cram"].contains(input.pathExtension.lowercased()) else {
+            return (nil, "samtools-rs is turned on, but it reads only a BAM or a CRAM: bcftools makes the gVCF of \(input.lastPathComponent)")
         }
         return (tool, "samtools-rs (experimental) makes the gVCF's pieces: bcftools mpileup-call, one process a piece")
     }

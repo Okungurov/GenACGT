@@ -121,8 +121,9 @@ the output is the same with it and without. On synthetic reads (M4 Pro under loa
 Why experimental: it is new, and its speed on real kits is still being measured (0.1.1 spent 17–24 s of system time on
 each piece, reading the FASTA one line at a time; 0.1.2 reads it as htslib does). It covers only what GenACGT calls and
 refuses the rest ("not supported by this port"): no samtools mpileup or coverage, no bcftools consensus or convert.
-GenACGT runs it only for the gVCF's pieces of a BAM; a CRAM's gVCF, and everything else, stay with samtools and
-bcftools. A piece that fails with it fails the export: turn it off and export again.
+GenACGT runs it only for the gVCF's pieces of a BAM or a CRAM (a CRAM read with the export's reference, mpileup's `-f`);
+everything else stays with samtools and bcftools. A piece that fails with it fails the export: turn it off and export
+again.
 
 **What it reaches.** The gVCF is the base for more than itself. When the whole-genome VCF is ticked with it, the VCF is
 taken out of the gVCF; and the 23andMe, GEDmatch and panel files can be read from a gVCF of the same BAM, made in the
@@ -131,8 +132,8 @@ too.
 
 **Turning it on.** Settings › Tools › Experimental, "Make the whole-genome gVCF with samtools-rs" (UserDefaults
 `experimental.samtoolsRS`; the section shows when the app carries samtools-rs). `GENACGT_SAMTOOLS_RS=1` (or `0`)
-overrides the switch, for tests and the checks below. On but not bundled, or with a CRAM, the export says so in its
-log and uses bcftools.
+overrides the switch, for tests and the checks below. On but not bundled, the export says so in its log and uses
+bcftools.
 
 **Bundling.** Only when asked: `SAMTOOLS_RS=1 scripts/bundle_binaries.sh` builds it from its source at the pinned commit
 (`samtools_rs_commit`, its tag v0.1.3), as minibwa is: once, into `~/Library/Caches/genacgt-build`, for the macOS the
@@ -157,6 +158,13 @@ On real genomes (0.1.1, 14 December 2026): HG002 at 60x on hs37d5 through GenACG
 (chm13v2.0), a Dante kit on GRCh38.d1.vd1, and chromosomes 20, X, Y and MT of nine labs' kits (0.6x to 73.6x, men and
 women): every gVCF the same as bcftools' line for line, and on the whole genomes the chip files made from them too.
 User time halved; the system time above ate most of the gain, and 0.1.3 is to be measured the same way.
+
+On real genomes (0.1.3, 16 December 2026, M5 Pro): GenACGT's whole-genome export of a Dante GRCh38 BAM at 18.8x, with the
+gVCF, the whole-genome VCF, 23andMe v5, GEDmatch and the panel VCF ticked together: the gVCF in 3 min 43 s against
+7 min 1 s (CPU 1 h 0 min against 2 h 1 min), the whole export 315 s against 513 s; the gVCF (23,236,023 records) and the VCF
+taken out of it the same record for record, the panel VCF byte for byte, 23andMe and GEDmatch but for their date line. A
+tellmeGen CRAM (GRCh38, 38.6x) read with its reference: chromosome 20's 4 pieces in 27.9 s against 49.1 s and chromosome 1's
+13 in 33.2 s against 58.3 s, every piece the same as bcftools'.
 
 **Checking it on HG002 chromosome 20**, before it is released: the gVCF must be the same with it on and off.
 

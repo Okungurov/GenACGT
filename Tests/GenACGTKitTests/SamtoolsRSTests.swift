@@ -3,7 +3,7 @@ import Testing
 @testable import GenACGTKit
 
 // samtools-rs (experimental, off by default): the whole-genome gVCF's pieces as one `bcftools mpileup-call` process with
-// the pipe's arguments, only when turned on, carried, and reading a BAM; the pipe as before otherwise.
+// the pipe's arguments, only when turned on, carried, and reading a BAM or a CRAM; the pipe as before otherwise.
 @Suite("samtools-rs (experimental)")
 struct SamtoolsRSTests {
     let bcftools = URL(fileURLWithPath: "/app/BundledResources/bin/bcftools")
@@ -63,10 +63,20 @@ struct SamtoolsRSTests {
         #expect(PieceTimes.label(made.chain, index: 0) == "chr20:1-20000000")
     }
 
-    @Test func aCRAMOrNoSamtoolsRSKeepsThePipe() {
-        let cram = piece(tools(carried: true, on: true), input: "/kit/HG002.cram")
-        #expect(cram.chain == pipe(input: "/kit/HG002.cram"))
-        #expect(cram.note?.contains("only BAM") == true)
+    @Test func onWithACRAMEachPieceIsOneSamtoolsRSProcessToo() throws {
+        let made = piece(tools(carried: true, on: true), input: "/kit/HG002.cram")
+        let stock = pipe(input: "/kit/HG002.cram")
+        let command = try #require(made.chain.commands.first)
+        #expect(made.chain.commands.count == 1 && command.executable == rs)
+        // The reference the CRAM is read with is mpileup's -f, as in the pipe.
+        #expect(command.arguments == ["mpileup-call"] + stock.commands[0].arguments.dropFirst() + ["--"] + stock.commands[1].arguments.dropFirst())
+        #expect(made.note?.contains("samtools-rs") == true)
+    }
+
+    @Test func anotherInputOrNoSamtoolsRSKeepsThePipe() {
+        let sam = piece(tools(carried: true, on: true), input: "/kit/HG002.sam")
+        #expect(sam.chain == pipe(input: "/kit/HG002.sam"))
+        #expect(sam.note?.contains("only a BAM or a CRAM") == true)
         let missing = piece(tools(carried: false, on: true), input: "/kit/HG002.bam")
         #expect(missing.chain == pipe(input: "/kit/HG002.bam"))
         #expect(missing.note?.contains("does not carry it") == true)
