@@ -150,9 +150,11 @@ With [Homebrew](https://brew.sh), one command:
 brew install --cask okungurov/genacgt/genacgt
 ```
 
-GenACGT goes into your Applications folder (Launchpad and Spotlight find it) and opens at once. Later,
-`brew upgrade --cask genacgt` updates it; from 26.4 on, GenACGT does that itself while nothing runs (Update Now in the
-bottom bar, or by itself; Settings › General › Updates turns it off), so Homebrew always knows the version you have.
+GenACGT goes into your Applications folder (Launchpad and Spotlight find it) and opens at once. Homebrew 7 asks once
+whether to trust the tap: answer y. Later, `brew upgrade --cask okungurov/genacgt/genacgt` updates it; from 26.4.1 on,
+GenACGT does that itself while nothing runs (Update Now in the bottom bar, or by itself; Settings › General › Updates
+turns it off), so Homebrew always knows the version you have. If Homebrew says the tap is untrusted, run
+`brew trust okungurov/genacgt` once.
 
 GenACGT is signed ad hoc, not with an Apple Developer ID, and is not notarized by Apple. Homebrew marks what a cask
 downloads as quarantined, and macOS would then refuse an app without Apple's signature until Open Anyway; GenACGT's

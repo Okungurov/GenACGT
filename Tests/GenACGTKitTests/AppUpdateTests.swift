@@ -26,12 +26,12 @@ import Testing
         // The formula's app, opened in the Cellar or through a link in Applications.
         let link = root.appending(path: "GenACGT.app")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: app)
-        #expect(AppUpdate.brewCommand(bundle: app, caskrooms: [caskroom]) == "brew upgrade genacgt")
-        #expect(AppUpdate.brewCommand(bundle: link, caskrooms: [caskroom]) == "brew upgrade genacgt")
+        #expect(AppUpdate.brewCommand(bundle: app, caskrooms: [caskroom]) == "brew upgrade --formula okungurov/genacgt/genacgt")
+        #expect(AppUpdate.brewCommand(bundle: link, caskrooms: [caskroom]) == "brew upgrade --formula okungurov/genacgt/genacgt")
         let own = root.appending(path: "Applications/GenACGT.app")
         #expect(AppUpdate.brewCommand(bundle: own, caskrooms: [caskroom]) == nil)
         try FileManager.default.createDirectory(at: caskroom.appending(path: "genacgt"), withIntermediateDirectories: true)
-        #expect(AppUpdate.brewCommand(bundle: own, caskrooms: [caskroom]) == "brew upgrade --cask genacgt")
+        #expect(AppUpdate.brewCommand(bundle: own, caskrooms: [caskroom]) == "brew upgrade --cask okungurov/genacgt/genacgt")
     }
 
     @Test func versionsCompareAsApplesDo() throws {
@@ -95,7 +95,7 @@ import Testing
         fm.createFile(atPath: prefix.appending(path: "bin/brew").path, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
     }
 
-    @Test("A formula's app in the Cellar is updated by brew upgrade genacgt and opened through opt")
+    @Test("A formula's app in the Cellar is updated by brew upgrade --formula and its whole name, and opened through opt")
     func formula() throws {
         let prefix = try temp(); defer { try? fm.removeItem(at: prefix) }
         let app = prefix.appending(path: "Cellar/genacgt/26.3/GenACGT.app")
@@ -104,7 +104,7 @@ import Testing
         try fakeBrew(prefix)
         let install = try #require(HomebrewInstall.detect(bundle: app, prefixes: []))
         #expect(install.kind == .formula)
-        #expect(install.upgradeArguments == ["upgrade", "genacgt"])
+        #expect(install.upgradeArguments == ["upgrade", "--formula", "okungurov/genacgt/genacgt"])
         #expect(install.optApp?.path == prefix.appending(path: "opt/genacgt/GenACGT.app").path)
         #expect(HomebrewInstall.environment["HOMEBREW_NO_INSTALL_CLEANUP"] == "1")
     }
@@ -118,7 +118,7 @@ import Testing
         try fm.createDirectory(at: prefix.appending(path: "Caskroom/genacgt"), withIntermediateDirectories: true)
         let install = try #require(HomebrewInstall.detect(bundle: own, prefixes: [prefix]))
         #expect(install.kind == .cask && install.optApp == nil)
-        #expect(install.upgradeArguments == ["upgrade", "--cask", "genacgt"])
+        #expect(install.upgradeArguments == ["upgrade", "--cask", "okungurov/genacgt/genacgt"])
     }
 
     @Test("The link into Applications is made, put right, or left alone")

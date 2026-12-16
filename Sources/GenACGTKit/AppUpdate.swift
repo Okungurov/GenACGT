@@ -79,14 +79,21 @@ public struct AppRelease: Decodable, Equatable, Sendable {
 
 /// Whether a newer GenACGT is out, and how this copy is updated. It asks GitHub for the newest release (one request:
 /// nothing about the Mac or the kits goes with it); a copy Homebrew installed is updated through Homebrew
-/// (`HomebrewInstall`: `brew upgrade genacgt`, or `--cask` for the cask), else the release's page has it.
+/// (`HomebrewInstall`: `brew upgrade --formula okungurov/genacgt/genacgt`, or `--cask`), else the release's page has it.
 public enum AppUpdate {
     /// The formula's and the cask's name in GenACGT's tap. The cask is the way in (9 December 2026): one command puts
     /// GenACGT in Applications, and its postflight takes off the quarantine mark so an app signed ad hoc opens at once;
     /// the formula (3 December 2026) stays for those who installed it.
     public static let brewName = "genacgt"
-    /// The formula's command, the one the README gives.
-    public static let formulaCommand = "brew upgrade \(brewName)"
+    /// The tap's formula or cask by its whole name. Homebrew 7.0.20 and later load a tap's formula or cask only when it is
+    /// trusted (16 December 2026, the M1: `brew upgrade genacgt` looked at the tap's cask of the same name too and stopped
+    /// at "Refusing to load cask okungurov/genacgt/genacgt from untrusted tap"). The kind named and the whole name make
+    /// brew upgrade trust that one and load nothing else; an older Homebrew takes the same command.
+    public static let fullName = "okungurov/genacgt/\(brewName)"
+    /// The formula's command.
+    public static let formulaCommand = "brew upgrade --formula \(fullName)"
+    /// The cask's command.
+    public static let caskCommand = "brew upgrade --cask \(fullName)"
 
     public enum Status: Equatable, Sendable {
         case upToDate(AppVersion)
@@ -127,7 +134,7 @@ public enum AppUpdate {
                                    caskrooms: [URL] = [URL(fileURLWithPath: "/opt/homebrew/Caskroom"), URL(fileURLWithPath: "/usr/local/Caskroom")],
                                    fileManager: FileManager = .default) -> String? {
         if bundle.resolvingSymlinksInPath().path.contains("/Cellar/\(brewName)/") { return formulaCommand }
-        if caskrooms.contains(where: { fileManager.fileExists(atPath: $0.appending(path: brewName).path) }) { return "brew upgrade --cask \(brewName)" }
+        if caskrooms.contains(where: { fileManager.fileExists(atPath: $0.appending(path: brewName).path) }) { return caskCommand }
         return nil
     }
 
@@ -157,7 +164,7 @@ public struct HomebrewInstall: Equatable, Sendable {
     /// The formula's app through opt/genacgt, the link Homebrew moves to each new version; the cask's stays where it is.
     public var optApp: URL? { kind == .formula ? prefix.appending(path: "opt/\(AppUpdate.brewName)/GenACGT.app") : nil }
     public var upgradeArguments: [String] {
-        kind == .formula ? ["upgrade", AppUpdate.brewName] : ["upgrade", "--cask", AppUpdate.brewName]
+        kind == .formula ? ["upgrade", "--formula", AppUpdate.fullName] : ["upgrade", "--cask", AppUpdate.fullName]
     }
     /// brew's own cleanup would delete the version still running (its Cellar folder) the moment the new one is in:
     /// it goes at Homebrew's next cleanup instead, after GenACGT has restarted.

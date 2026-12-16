@@ -5,7 +5,7 @@ import SwiftUI
 /// Whether a newer GenACGT is out (Kit `AppUpdate`): 30 s after launch, when a week (a day for a beta) has passed since the last check, GenACGT asks
 /// GitHub for its newest release, one request with nothing of the Mac or the kits in it, and says so in the bottom bar.
 /// GenACGT › Check for Updates… asks at once. A copy Homebrew installed updates itself through Homebrew (9 December
-/// 2026, the person's wish; Kit `HomebrewInstall`): Update Now runs `brew upgrade genacgt` and restarts, and with
+/// 2026, the person's wish; Kit `HomebrewInstall`): Update Now runs `brew upgrade --formula okungurov/genacgt/genacgt` (`--cask` for the cask) and restarts, and with
 /// updates.install on (the default) it does so by itself while nothing runs, restarting only while GenACGT is not the
 /// app in front (else the bar says Restart). A copy from the zip still gets the release's page. The formula's copy
 /// links itself into /Applications (~/Applications when it can't write there). Off in Settings › General (updates.check). A build whose Info.plist names no
@@ -107,7 +107,7 @@ final class AppUpdater {
         }
     }
 
-    /// Update Now: `brew upgrade genacgt`, then GenACGT restarts into the new version when nothing runs.
+    /// Update Now: `brew upgrade` of the formula or cask by its whole name, then GenACGT restarts into the new version when nothing runs.
     func install(_ release: AppRelease, announce: Bool) async {
         guard let homebrew = Self.homebrew else { return }
         if case .installing = state { return }

@@ -2,7 +2,7 @@
      Publish it as a full release, never "Set as a pre-release" (gh release create without --prerelease): GenACGT's update
      check asks GitHub's releases/latest, which skips pre-releases, so people would never be told of it. The beta is said
      by Info.plist's GenACGTStage, the title, and the note below. Then the formula's and the cask's version and sha256. -->
-# GenACGT 26.4 beta
+# GenACGT 26.4.1 beta
 
 > **Beta.** GenACGT works on the kits it was tried on, but not yet on many Macs or many labs' files. Check what
 > matters against another tool, and report what goes wrong in Issues. (Drop this note, and GenACGTStage in Info.plist.in, when it is no longer a beta.)
@@ -12,6 +12,14 @@ the files YFull and GEDmatch take, and, if you ask for it, a report of known dis
 anywhere.
 
 ## What is new
+
+**26.4.1** updates itself on Homebrew 7.0.20 and later, which loads a tap's formula or cask only once it is trusted:
+26.4's `brew upgrade genacgt` also looked at the tap's cask of the same name and stopped there when that was not
+trusted. GenACGT now names the formula or the cask by its whole name, which trusts that one and loads nothing else. If
+26.4 says Homebrew could not update it, run once in Terminal `brew upgrade --cask okungurov/genacgt/genacgt`
+(`--formula` if you installed the formula).
+
+**26.4:**
 
 - **A whole-genome build takes half the time and half the disk.** The aligner's reads go into bins by position, each bin
   is sorted whole in memory, and the sorted bins flow straight into duplicate marking: a 104-gigabase kit on an M5 Pro
