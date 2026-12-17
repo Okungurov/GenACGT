@@ -100,13 +100,17 @@ struct EarlierSessionsDrawer: View {
         nonmutating set { storedOpen = newValue }
     }
 
-    /// The kit a run is going for comes first, so it is never scrolled out of sight.
-    private var earlier: [WGSSession] {
-        let rest = model.sessions.filter { $0.id != model.selectedSessionID }
-        return rest.filter(isActive) + rest.filter { !isActive($0) }
-    }
+    /// Every kit but the open one; the kit a run is going for is pinned apart, at the very bottom (`pinned`).
+    private var earlier: [WGSSession] { model.sessions.filter { $0.id != model.selectedSessionID } }
+    /// The kit a run is going for: its row stays at the bottom of the drawer, below the scrolled list, open or closed
+    /// (16 December 2026, the person's rule: first in the list scrolled out of sight).
+    private var pinned: [WGSSession] { earlier.filter(isActive) }
     /// A run is going for this kit (it is not the open one).
-    private func isActive(_ session: WGSSession) -> Bool { model.runs.isRunning(session: session.id) }
+    private func isActive(_ session: WGSSession) -> Bool {
+        model.runs.isRunning(session: session.id) || (Store.isOverridden && Self.snapshotRunKit == session.name)
+    }
+    /// Snapshots: the kit named in APP_SNAPSHOT_RUNKIT drawn as the kit a run is going for (a test store only).
+    private static let snapshotRunKit = ProcessInfo.processInfo.environment["APP_SNAPSHOT_RUNKIT"]
     /// How tall the list may grow (dragged by the strip above it): one kit's row at least, and as tall as the person
     /// pulls it; with fewer rows than that it is as tall as its rows.
     @AppStorage("earlierSessions.height") fileprivate var listHeight = 280.0
@@ -144,10 +148,10 @@ struct EarlierSessionsDrawer: View {
                 .accessibilityValue(isOpen ? "open" : "closed")
 
                 // Closed, the kit a run is going for still shows its row: work in a kit out of sight reads as nothing happening.
-                if !isOpen, earlier.contains(where: isActive) {
+                if !isOpen, !pinned.isEmpty {
                     Divider()
                     DrawerHeader(columns: columns)
-                    ForEach(earlier.filter(isActive)) { session in
+                    ForEach(pinned) { session in
                         DrawerRow(session: session, columns: columns)
                     }
                 }
@@ -158,14 +162,23 @@ struct EarlierSessionsDrawer: View {
                     // the column titles. Clipped, so nothing scrolled shows over the titles.
                     ScrollView {
                         VStack(spacing: 0) {
-                            ForEach(earlier) { session in
+                            ForEach(earlier.filter { !isActive($0) }) { session in
                                 DrawerRow(session: session, columns: columns)
+                                    .snapRow()
                             }
                         }
+                        .snapsRows()
                     }
                     .frame(maxHeight: min(max(listHeight, Self.rowHeight), Self.tallest))
                     .fixedSize(horizontal: false, vertical: true)
                     .clipped()
+                    // Pinned under the list, never scrolled away: the kit a run is going for.
+                    if !pinned.isEmpty {
+                        Divider()
+                        ForEach(pinned) { session in
+                            DrawerRow(session: session, columns: columns)
+                        }
+                    }
                 }
             }
             .frame(maxWidth: .infinity)

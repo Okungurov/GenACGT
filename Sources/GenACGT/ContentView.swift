@@ -117,6 +117,7 @@ struct ContentView: View {
                         .frame(minHeight: 320)
                     EarlierSessions(current: nil)
                 }
+                .snapsRows()
                 // As wide as the window also when nothing is below (a first launch): the title bar's line follows
                 // the scrolled content's width, and was a short stroke in the middle.
                 .frame(maxWidth: .infinity)

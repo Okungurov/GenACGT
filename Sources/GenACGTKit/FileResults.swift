@@ -9,6 +9,17 @@ public enum FileResults {
 
     static func sidecar(_ kind: String, for file: URL) -> URL { URL(fileURLWithPath: file.path + ".\(kind).json") }
 
+    /// A results file an older GenACGT wrote beside a kit's file (x.cram.stats.json, x.bam.haplogroups.json,
+    /// x.txt.summary.json): read no more since 5 December 2026 (the results are in the database or measured again), so
+    /// it goes to the Trash when the kit's folders are looked through (16 December 2026, the person's word: a stats.json
+    /// from 3 November still stood in Source as "GenACGT statistics").
+    public static func isOldSidecar(_ file: URL) -> Bool {
+        let name = file.lastPathComponent.lowercased()
+        guard let kind = [".stats.json", ".haplogroups.json", ".summary.json"].first(where: name.hasSuffix) else { return false }
+        let data = String(name.dropLast(kind.count))
+        return [".bam", ".cram", ".vcf", ".vcf.gz", ".txt", ".csv", ".zip", ".fastq.gz", ".fq.gz", ".fastq", ".fq"].contains(where: data.hasSuffix)
+    }
+
     public static func read(_ kind: String, for file: URL) -> Data? {
         guard let vault else { return try? Data(contentsOf: sidecar(kind, for: file)) }
         if let data = try? vault.fileResult(kind, for: file) { return data }

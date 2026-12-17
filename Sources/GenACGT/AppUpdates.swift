@@ -7,7 +7,9 @@ import SwiftUI
 /// GenACGT › Check for Updates… asks at once. A copy Homebrew installed updates itself through Homebrew (9 December
 /// 2026, the person's wish; Kit `HomebrewInstall`): Update Now runs `brew upgrade --formula okungurov/genacgt/genacgt` (`--cask` for the cask) and restarts, and with
 /// updates.install on (the default) it does so by itself while nothing runs, restarting only while GenACGT is not the
-/// app in front (else the bar says Restart). A copy from the zip still gets the release's page. The formula's copy
+/// app in front (else the bar says Restart). A copy from the zip updates itself the same way from the release's zip on
+/// GitHub (16 December 2026, the person's wish; Kit `ZipUpdate`): downloaded beside the app, checked by GitHub's SHA-256,
+/// its bundle ID, version and signature, and put in place of the old copy once GenACGT has quit. The formula's copy
 /// links itself into /Applications (~/Applications when it can't write there). Off in Settings › General (updates.check). A build whose Info.plist names no
 /// repository (GenACGTRepository) asks nothing.
 @Observable
@@ -25,6 +27,18 @@ final class AppUpdater {
     static var installsByItself: Bool { UserDefaults.standard.object(forKey: installKey) as? Bool ?? true }
     /// How Homebrew installed this copy; nil for the zip's copy or a build of one's own.
     static let homebrew = HomebrewInstall.detect()
+    /// A copy not Homebrew's that can put a new version in its own place (not translocated, its folder writable).
+    static let zipUpdate: ZipUpdate? = homebrew == nil ? ZipUpdate.detect() : nil
+    /// This copy installs new versions itself, through Homebrew or from the release's zip.
+    static var installsItself: Bool { homebrew != nil || zipUpdate != nil }
+
+    /// Whether Update Now can install this release here: Homebrew's copy always; the zip's when the release has its zip,
+    /// with GitHub's SHA-256, at GitHub's own address.
+    static func canInstall(_ release: AppRelease) -> Bool {
+        if homebrew != nil { return true }
+        guard zipUpdate != nil, let zip = release.appZip else { return false }
+        return ZipUpdate.isAllowed(zip.url, repository: repository, testing: AppUpdate.localTestURL(UserDefaults.standard.string(forKey: testURLKey)) != nil)
+    }
     /// Where the check asks: the local test's address, else the repository's latest release on GitHub.
     static var releaseURL: URL? {
         AppUpdate.localTestURL(UserDefaults.standard.string(forKey: testURLKey))
@@ -36,7 +50,7 @@ final class AppUpdater {
         case checking
         case upToDate
         case available(AppRelease)
-        /// brew upgrade is running.
+        /// brew upgrade is running, or the release's zip is being downloaded and checked.
         case installing(AppRelease)
         /// Installed: GenACGT restarts into it (now, or when the person is not working in it).
         case installed(AppRelease)
@@ -47,6 +61,8 @@ final class AppUpdater {
     private(set) var lastCheck: Date? = UserDefaults.standard.object(forKey: AppUpdater.lastCheckKey) as? Date
     private var dismissed = UserDefaults.standard.string(forKey: AppUpdater.dismissedKey)
     @ObservationIgnored private var loop: Task<Void, Never>?
+    /// The zip's copy: the new app is unpacked and checked beside this one, to go in its place at the restart.
+    @ObservationIgnored private var staged: ZipUpdate?
 
     static var currentText: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?" }
     /// The version as people read it: "26.1 beta" while Info.plist's GenACGTStage says so (the number alone is compared).
@@ -99,32 +115,98 @@ final class AppUpdater {
 
     /// The new version through Homebrew while nothing runs, then a restart while the person is not in GenACGT.
     private func installByItself() async {
-        guard Self.installsByItself, Self.homebrew != nil, isQuiet() else { return }
+        guard Self.installsByItself, Self.installsItself, isQuiet() else { return }
         switch state {
-        case .available(let release) where dismissed != release.tag: await install(release, announce: false)
+        case .available(let release) where dismissed != release.tag && Self.canInstall(release): await install(release, announce: false)
         case .installed where !NSApp.isActive: restart()
         default: break
         }
     }
 
-    /// Update Now: `brew upgrade` of the formula or cask by its whole name, then GenACGT restarts into the new version when nothing runs.
+    /// Update Now: `brew upgrade` of the formula or cask by its whole name, or the release's zip downloaded and checked
+    /// beside this copy; then GenACGT restarts into the new version when nothing runs.
     func install(_ release: AppRelease, announce: Bool) async {
-        guard let homebrew = Self.homebrew else { return }
+        guard Self.canInstall(release) else { return }
         if case .installing = state { return }
         guard isQuiet() else {
             if announce { Self.say("GenACGT updates when nothing runs", "A run or a reading is going on. Update Now again once it ends, or leave it: GenACGT updates by itself then.") }
             return
         }
         state = .installing(release)
-        let result = await Task.detached { Self.runBrew(homebrew) }.value
+        let result: String?
+        if let homebrew = Self.homebrew {
+            result = await Task.detached { Self.runBrew(homebrew) }.value
+        } else if let zipUpdate = Self.zipUpdate, let asset = release.appZip {
+            result = await Self.prepare(zipUpdate, asset: asset, version: release.version)
+            if result == nil { staged = zipUpdate }
+        } else {
+            result = "this copy can't install it"
+        }
         if let failure = result {
             state = .failed(failure)
-            AppModel.log.error("brew upgrade: \(failure, privacy: .public)")
-            if announce { Self.say("Homebrew could not update GenACGT", failure + "\n\nIn Terminal: \(AppUpdate.brewCommand() ?? AppUpdate.formulaCommand)") }
+            AppModel.log.error("update: \(failure, privacy: .public)")
+            if announce {
+                if Self.homebrew != nil {
+                    Self.say("Homebrew could not update GenACGT", failure + "\n\nIn Terminal: \(AppUpdate.brewCommand() ?? AppUpdate.formulaCommand)")
+                } else {
+                    Self.say("GenACGT could not update itself", failure + "\n\nThe release’s page has it: \(release.page.absoluteString)")
+                }
+            }
             return
         }
         state = .installed(release)
         if announce || !NSApp.isActive, isQuiet() { restart() }
+    }
+
+    /// The release's zip into the staging folder beside this copy, checked by GitHub's SHA-256, unpacked with ditto, and
+    /// the new app checked (bundle ID, version, signature) and freed of a quarantine mark; nil, or what went wrong (the
+    /// staging folder then goes).
+    nonisolated private static func prepare(_ update: ZipUpdate, asset: AppRelease.Asset, version: AppVersion?) async -> String? {
+        let fm = FileManager.default
+        try? fm.removeItem(at: update.staging)
+        do {
+            try fm.createDirectory(at: update.staging, withIntermediateDirectories: true)
+            var request = URLRequest(url: asset.url, timeoutInterval: 60)
+            let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+            request.setValue("GenACGT/\(current)", forHTTPHeaderField: "User-Agent")
+            let (file, response) = try await URLSession.shared.download(for: request)
+            defer { try? fm.removeItem(at: file) }
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                throw ZipFailure("the download answered \((response as? HTTPURLResponse)?.statusCode ?? 0)")
+            }
+            try fm.moveItem(at: file, to: update.zip)
+            guard try ZipUpdate.sha256(of: update.zip) == asset.sha256 else { throw ZipFailure("the download's SHA-256 is not the release's") }
+            guard run("/usr/bin/ditto", ["-x", "-k", update.zip.path, update.unpacked.path]).status == 0 else {
+                throw ZipFailure("the zip could not be unpacked")
+            }
+            if let problem = ZipUpdate.problem(newApp: update.newApp, bundleID: Bundle.main.bundleIdentifier, version: version) {
+                throw ZipFailure(problem)
+            }
+            let signature = run("/usr/bin/codesign", ["--verify", "--deep", "--strict", update.newApp.path])
+            guard signature.status == 0 else { throw ZipFailure("the downloaded app's signature does not verify: \(signature.output)") }
+            _ = run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", update.newApp.path])
+            try? fm.removeItem(at: update.zip)
+            return nil
+        } catch {
+            try? fm.removeItem(at: update.staging)
+            return (error as? ZipFailure)?.text ?? error.localizedDescription
+        }
+    }
+
+    private struct ZipFailure: Error { let text: String; init(_ text: String) { self.text = text } }
+
+    nonisolated private static func run(_ tool: String, _ arguments: [String]) -> (status: Int32, output: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: tool)
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        process.standardInput = FileHandle.nullDevice
+        do { try process.run() } catch { return (-1, error.localizedDescription) }
+        let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        return (process.terminationStatus, output.split(separator: "\n").suffix(3).joined(separator: "\n"))
     }
 
     /// brew upgrade with Homebrew's cleanup held back (the running version's folder stays); nil, or the failure's last lines.
@@ -144,13 +226,19 @@ final class AppUpdater {
         return output.split(separator: "\n").suffix(6).joined(separator: "\n")
     }
 
-    /// Quit, and open the new version once this process has ended (Homebrew's opt link for the formula).
+    /// Quit, and open the new version once this process has ended (Homebrew's opt link for the formula); the zip's new
+    /// app goes in place of this one first (`ZipUpdate.swapScript`).
     func restart() {
         let app = Self.homebrew?.optApp ?? Bundle.main.bundleURL
+        let pid = String(ProcessInfo.processInfo.processIdentifier)
         let waiter = Process()
         waiter.executableURL = URL(fileURLWithPath: "/bin/sh")
-        waiter.arguments = ["-c", "while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.3; done; /usr/bin/open \"$2\"",
-                            "genacgt-restart", String(ProcessInfo.processInfo.processIdentifier), app.path]
+        if let staged {
+            waiter.arguments = ["-c", ZipUpdate.swapScript, "genacgt-update", pid] + staged.swapArguments
+        } else {
+            waiter.arguments = ["-c", "while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.3; done; /usr/bin/open \"$2\"",
+                                "genacgt-restart", pid, app.path]
+        }
         waiter.standardInput = FileHandle.nullDevice
         waiter.standardOutput = FileHandle.nullDevice
         waiter.standardError = FileHandle.nullDevice
@@ -233,7 +321,8 @@ final class AppUpdater {
         case .failed(let reason):
             Self.say("GenACGT could not look for a new version", "\(reason)\n\nTry again when the Mac is online.")
         case .installing(let release):
-            Self.say("Installing GenACGT \(release.version?.description ?? release.tag)…", "Homebrew is installing it. GenACGT restarts into it when nothing runs.")
+            Self.say("Installing GenACGT \(release.version?.description ?? release.tag)…",
+                     (Self.homebrew != nil ? "Homebrew is installing it." : "GenACGT is downloading and checking it.") + " GenACGT restarts into it when nothing runs.")
         case .installed(let release):
             if isQuiet() { restart() } else {
                 Self.say("GenACGT \(release.version?.description ?? release.tag) is installed", "It starts once the run or reading going on now ends and GenACGT restarts.")
@@ -245,12 +334,14 @@ final class AppUpdater {
     private func offerAlert(_ release: AppRelease) {
         let alert = NSAlert()
         alert.messageText = "GenACGT \(release.version?.description ?? release.tag) is out"
-        let brew = Self.homebrew != nil
+        let brew = Self.canInstall(release)
         var text = "You have \(Self.shownText)."
         if let notes = release.notesExcerpt() { text += "\n\n" + notes }
-        text += brew
-            ? "\n\nUpdate Now has Homebrew install it and restarts GenACGT. Your kits, settings, and downloads stay. macOS may ask again for access to your folders."
-            : "\n\nDownload it from the release’s page and put it in place of this copy. Your kits, settings, and downloads stay. macOS may ask again for access to your folders."
+        text += !brew
+            ? "\n\nDownload it from the release’s page and put it in place of this copy. Your kits, settings, and downloads stay. macOS may ask again for access to your folders."
+            : Self.homebrew != nil
+                ? "\n\nUpdate Now has Homebrew install it and restarts GenACGT. Your kits, settings, and downloads stay. macOS may ask again for access to your folders."
+                : "\n\nUpdate Now downloads it from GitHub, checks it, puts it in place of this copy, and restarts GenACGT. Your kits, settings, and downloads stay. macOS may ask again for access to your folders."
         alert.informativeText = text
         alert.addButton(withTitle: brew ? "Update Now" : "Open Release Page")
         alert.addButton(withTitle: brew ? "Open Release Page" : "Later")
@@ -318,10 +409,12 @@ struct UpdateSettings: View {
             }
             Toggle(AppUpdater.isBeta ? "Look for new versions every day (beta)" : "Look for new versions once a week", isOn: $checks)
                 .disabled(AppUpdater.repository == nil)
-            if AppUpdater.homebrew != nil {
+            if AppUpdater.installsItself {
                 Toggle("Install new versions by itself", isOn: $installs)
                     .disabled(!checks || AppUpdater.repository == nil)
-                    .help("Homebrew installs a new version while nothing runs, and GenACGT restarts into it when you are not working in it")
+                    .help(AppUpdater.homebrew != nil
+                          ? "Homebrew installs a new version while nothing runs, and GenACGT restarts into it when you are not working in it"
+                          : "GenACGT downloads and checks a new version while nothing runs, and restarts into it when you are not working in it")
             }
             LabeledContent("Last looked") {
                 Text(status(updater)).foregroundStyle(.secondary)
@@ -335,7 +428,9 @@ struct UpdateSettings: View {
                  ? "This copy names no place to look for new versions."
                  : AppUpdater.homebrew != nil
                     ? "GenACGT asks GitHub for its newest release, and nothing about this Mac or your kits goes with the question. Homebrew installed this copy: a new version is installed with \(AppUpdate.brewCommand() ?? AppUpdate.formulaCommand), never during a run."
-                    : "GenACGT asks GitHub for its newest release, and nothing about this Mac or your kits goes with the question. This copy is not Homebrew’s: a new version comes from the release’s page.")
+                    : AppUpdater.zipUpdate != nil
+                        ? "GenACGT asks GitHub for its newest release, and nothing about this Mac or your kits goes with the question. A new version is downloaded from the release, checked by its SHA-256 and signature, and put in place of this copy, never during a run."
+                        : "GenACGT asks GitHub for its newest release, and nothing about this Mac or your kits goes with the question. This copy can’t replace itself where it is (opened where it was downloaded, or in a folder it can’t write): a new version comes from the release’s page.")
         }
     }
 

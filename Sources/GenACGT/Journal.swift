@@ -138,14 +138,23 @@ extension AppModel {
                     guard let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
                     for case let file as URL in walker {
                         if walker.level > 4 { walker.skipDescendants(); continue }
-                        if file.lastPathComponent.hasSuffix(".csv"), seen.insert(file.path).inserted { files.append(file) }
+                        if file.lastPathComponent.hasSuffix(".csv") || FileResults.isOldSidecar(file), seen.insert(file.path).inserted { files.append(file) }
                     }
                 }
                 return files
             }
         }.value
         for ((session, _), files) in zip(roots, found) {
-            for file in files where FileResults.mayRemoveSidecar(file) {
+            // An older GenACGT's results files beside the kit's files: read no more, so they go, in one line of the history.
+            let old = files.filter { FileResults.isOldSidecar($0) && FileResults.mayRemoveSidecar($0) }
+                .filter { (try? fm.trashItem(at: $0, resultingItemURL: nil)) != nil }
+            if !old.isEmpty {
+                updateSourceList(session.id, removing: old)
+                note(.storage, old.count == 1 ? "Moved \(old[0].lastPathComponent) to the Trash" : "Moved \(old.count) old results files to the Trash",
+                     "Written beside the kit’s files by an earlier GenACGT (\(old.map(\.lastPathComponent).joined(separator: ", "))); "
+                     + "GenACGT keeps results in its database and reads these no more.", session: session.id)
+            }
+            for file in files where !FileResults.isOldSidecar(file) && FileResults.mayRemoveSidecar(file) {
                 guard let kept = WGSExtractReport.keep(file), (try? fm.trashItem(at: file, resultingItemURL: nil)) != nil else { continue }
                 updateSourceList(session.id, removing: [file])
                 note(.storage, "Kept \(file.lastPathComponent) in the database", "WGS Extract’s \(kept.title) of \(kept.alignment.lastPathComponent); "
@@ -315,6 +324,7 @@ struct KitHistoryList: View {
                     }
                 }
                 .listStyle(.sidebar)
+                .snapsRows()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

@@ -847,3 +847,25 @@ at 30 frames a second, reading every 6 s even while locked) with the screen dark
   moved six times the pages, most likely as the display's and WindowServer's memory left minibwa's 7.9 GB less room.
 - Neither explains 15 December's 2 h 10 min (25d); what else held the M1's memory then was not recorded. The memory
   other apps hold is what has cost most so far (`MemoryAdvice`: a build about 60% longer on 28 November).
+
+### 30. The export's tools reading a BAM or a CRAM: memory (M5 Pro, 24 GB, 16 December 2026)
+
+The person's question: does an export from the CRAM take more memory? chr1, chr20, and chr21 of one 25.8x GRCh38 kit
+(pomeranetz) cut into a BAM (5.3 GB) and a CRAM (2.6 GB) of the same reads, then read as the export reads them: 20
+pieces of 20 Mb side by side, bundled bcftools 1.23, GRCh38 no-ALT. gVCF: `mpileup -f -r | call -m --gvcf 1,4,10`;
+the panel: `mpileup -f -R <positions> -I | call -m`, the panel VCF's 72,372 positions on those chromosomes (its GRCh37
+positions taken as GRCh38's: the same density of jumps). Each process's peak from `time -l`, the sum of all bcftools at
+one moment sampled every 0.5 s. Script: the session's scratchpad `mem/run.sh`.
+
+| Step | File | Wall | mpileup's peak, one process | All bcftools at once | call's peak |
+|---|---|---:|---:|---:|---:|
+| gVCF | BAM | 44 s | 277 MB | 2,835 MB | 7 MB |
+| gVCF | CRAM | 46 s | 198 MB | 2,456 MB | 8 MB |
+| panel | BAM | 5 s | 280 MB | 4,135 MB | 8 MB |
+| panel | CRAM | 41 s | 312 MB | 3,438 MB | 7 MB |
+
+- A CRAM costs no more memory: mpileup holds the chromosome's reference with a BAM too (`-f`, for BAQ and the indel
+  model), so the sequence CRAM decoding needs is there either way. One process is 200–310 MB from both; the whole step,
+  20 side by side, 2.5–4.1 GB. On a 16 GB M1 Pro with 10 pieces that is about 1.5–2 GB.
+- What a CRAM costs is time where the reading jumps: the panel 8 times slower (41 s against 5 s; on the M1's whole
+  export 11:11 against 2:42, section 23), the gVCF read in order the same. So the export keeps the BAM first.

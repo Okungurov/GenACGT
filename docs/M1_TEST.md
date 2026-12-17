@@ -83,3 +83,28 @@ What it showed on 3 December 2026:
 | `brew uninstall genacgt`, untap, then `tools/leftovers.sh` | "nothing of GenACGT's is left" |
 
 Not tried this way: the real request to GitHub once a release exists (after publishing, 26 should say it is up to date).
+
+### 4b. Update Now in 26.4.1, and the real path from 26.3 (M1 Pro, 16 December 2026)
+
+The real path first, with GitHub and the published tap: the formula's 26.3 asked GitHub 30 s after its launch
+(updates.lastCheck written), and 26.4.1's own command, `brew upgrade --formula okungurov/genacgt/genacgt` run with no
+terminal, put 26.4.1 in place (exit 0, the link alive, no quarantine, signature intact). 26.3's bare `brew upgrade
+genacgt` fails on Homebrew 7.0.20 with the cask untrusted ("Refusing to load cask … from untrusted tap"): fixed in
+26.4.1. 26.3 refused a quit sent with osascript again ("User cancelled", -128) with no run going; it was ended with
+SIGTERM. Cause not found (an older version facing a newer database is a guess).
+
+Then the button, with nothing published: a copy of 26.4.1 whose Info.plist says 26.4.2 (signed again ad hoc, zipped
+with ditto), the M1's okungurov tap's formula pointed at it (`file:///…`, its sha256), GitHub's answer served on
+127.0.0.1:8765 (`updates.url`), `updates.install` false so only the button installs, and the app opened with
+`open --env HOMEBREW_NO_AUTO_UPDATE=1` so brew kept the local formula.
+
+| Step | Result |
+|---|---|
+| 26.4.1 opened | asked the local answer at launch and 30 s later (09:28:01, 09:28:34) |
+| Update in the bar, Update Now (the person's click) | asked again 09:30:57; brew upgrade ran; 26.4.2 running from its Cellar at 09:31:05, about 8 s |
+| After | opt and the link in ~/Applications at 26.4.2, no quarantine, signature intact, the kits database kept |
+| Back | the tap's formula restored, `brew uninstall --force --formula genacgt`, `brew install --formula okungurov/genacgt/genacgt`: the published 26.4.1, signature intact |
+
+Not tried: the cask's copy (Caskroom, /Applications) through the button; a release published after 26.4.1 reaching it
+from GitHub.
+

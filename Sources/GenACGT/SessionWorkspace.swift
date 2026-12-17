@@ -38,6 +38,11 @@ final class SessionWorkspace {
     /// BAM and CRAM files in the kit's Results with no record (a Y and MT cut for YFull made by hand): read for
     /// statistics and haplogroups like GenACGT's own, by their headers.
     private(set) var unrecordedAlignments: [URL] = [] { didSet { forgetDerived() } }
+    /// The lab's own BAM or CRAM lying in one of the kit's GenACGT folders (moved there by hand, or by an older GenACGT):
+    /// whose a file is comes from what it holds, not from the folder it lies in (16 December 2026, the person's rule: the
+    /// lab's header, no GenACGT naming, no build of anyone's own, no Y and MT cut), so it is one of the kit's inputs, read
+    /// where it is, the lab's original.
+    private(set) var labFilesInResults: [URL] = [] { didSet { forgetDerived() } }
     /// R1 + R2 read estimates per FASTQ input, for alignment progress.
     private(set) var readEstimates: [String: Int] = [:] { didSet { forgetDerived() } }
     /// What the sequencing centre's own files say about each FASTQ lane, by input (`SequencingDelivery`).
@@ -248,6 +253,9 @@ final class SessionWorkspace {
         } else {
             inputs = []
         }
+        let samtools = tools.samtools
+        let env = tools.environment
+        await readUnrecordedAlignments(session: session, samtools: samtools, environment: env)
         loadReferences(session)
         if let folder = session.folders[.input]?.url {
             packedReads = await Task.detached { LabArchive.packedReads(in: folder) }.value
@@ -297,8 +305,6 @@ final class SessionWorkspace {
             }
         }
 
-        let samtools = tools.samtools
-        let env = tools.environment
         let pending = inputs.filter { forensics[$0.id] == nil || forensicsSizes[$0.id] != $0.size }
         for input in pending {
             forensicsSizes[input.id] = input.size
@@ -368,24 +374,39 @@ final class SessionWorkspace {
                 outputStamps[artifact.path] = stamp
             }
         }
-        if let results = session.kitResultsFolder {
-            let known = Set(artifacts.map(\.path) + inputs.flatMap(\.files).map(\.path))
-            let found = await Task.detached { () -> [URL] in
-                let folders = ((try? FileManager.default.contentsOfDirectory(at: results, includingPropertiesForKeys: [.isDirectoryKey],
-                                                                              options: [.skipsHiddenFiles])) ?? [])
-                let items = [results] + folders.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true && !InputScanner.isWorkFolderName($0.lastPathComponent) }
-                return items.flatMap { (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? [] }
-                    .filter { ["bam", "cram"].contains($0.pathExtension.lowercased()) && !known.contains($0.path) && !$0.lastPathComponent.contains("_partial") }
-                    .sorted { $0.path < $1.path }
-            }.value
-            for file in found where outputForensics[file.path] == nil {
-                let input = SequencingInput(kind: file.isCRAM ? .cram : .bam, files: [file], name: "", size: 0)
+    }
+
+    /// BAM and CRAM files in the kit's Results with no record, read by their headers: the lab's own join the inputs
+    /// (`labFilesInResults`), the rest are builds of yours from before the records (`unrecordedAlignments`).
+    private func readUnrecordedAlignments(session: WGSSession, samtools: URL?, environment env: [String: String]) async {
+        guard let results = session.kitResultsFolder else { unrecordedAlignments = []; labFilesInResults = []; return }
+        let known = Set(artifacts.map(\.path) + inputs.flatMap(\.files).map(\.path))
+        let found = await Task.detached { () -> [URL] in
+            let folders = ((try? FileManager.default.contentsOfDirectory(at: results, includingPropertiesForKeys: [.isDirectoryKey],
+                                                                          options: [.skipsHiddenFiles])) ?? [])
+            let items = [results] + folders.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true && !InputScanner.isWorkFolderName($0.lastPathComponent) }
+            return items.flatMap { (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? [] }
+                .filter { ["bam", "cram"].contains($0.pathExtension.lowercased()) && !known.contains($0.path) && !$0.lastPathComponent.contains("_partial") }
+                .sorted { $0.path < $1.path }
+        }.value
+        var lab: [URL] = []
+        for file in found {
+            let input = InputScanner.classify([file])[0]
+            if outputForensics[file.path] == nil, forensics[input.id] == nil || forensicsSizes[input.id] != input.size {
                 if case .bam(let f) = await ForensicsReader.read(input, samtools: samtools, environment: env) { outputForensics[file.path] = f }
             }
-            unrecordedAlignments = found.filter { outputForensics[$0.path] != nil }
-        } else {
-            unrecordedAlignments = []
+            guard let f = outputForensics[file.path] else { continue }
+            if MadeFile.classify(file.lastPathComponent) == nil, !f.isPersonalBuild, !HaploRank.isYMTCut(file) {
+                lab.append(file)
+                if forensics[input.id] == nil || forensicsSizes[input.id] != input.size {
+                    forensics[input.id] = .bam(f)
+                    forensicsSizes[input.id] = input.size
+                }
+                inputs.append(input)
+            }
         }
+        labFilesInResults = lab
+        unrecordedAlignments = found.filter { outputForensics[$0.path] != nil && !lab.contains($0) }
     }
 
     /// A folder inside Source whose BAM or CRAM names another kit than the files at Source's top (or the kit ID typed):

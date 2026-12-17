@@ -43,14 +43,50 @@ public struct AppRelease: Decodable, Equatable, Sendable {
     public let published: Date?
     public let draft: Bool
     public let prerelease: Bool
+    /// The release's files, each with the SHA-256 GitHub works out for it.
+    public let assets: [Asset]
 
-    enum CodingKeys: String, CodingKey {
-        case tag = "tag_name", name, page = "html_url", notes = "body", published = "published_at", draft, prerelease
+    /// One file of a release.
+    public struct Asset: Decodable, Equatable, Sendable {
+        public let name: String
+        public let url: URL
+        public let size: Int64?
+        /// GitHub's "sha256:<hex>", as hex; nil when GitHub gives none.
+        public let sha256: String?
+
+        enum CodingKeys: String, CodingKey { case name, url = "browser_download_url", size, digest }
+
+        public init(name: String, url: URL, size: Int64? = nil, sha256: String? = nil) {
+            self.name = name; self.url = url; self.size = size; self.sha256 = sha256
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            name = try c.decode(String.self, forKey: .name)
+            url = try c.decode(URL.self, forKey: .url)
+            size = try c.decodeIfPresent(Int64.self, forKey: .size)
+            let digest = try c.decodeIfPresent(String.self, forKey: .digest)
+            sha256 = digest.flatMap { text -> String? in
+                guard text.lowercased().hasPrefix("sha256:") else { return nil }
+                let hex = text.dropFirst("sha256:".count).lowercased()
+                return hex.count == 64 && hex.allSatisfy(\.isHexDigit) ? String(hex) : nil
+            }
+        }
     }
 
-    public init(tag: String, name: String? = nil, page: URL, notes: String? = nil, published: Date? = nil, draft: Bool = false, prerelease: Bool = false) {
+    enum CodingKeys: String, CodingKey {
+        case tag = "tag_name", name, page = "html_url", notes = "body", published = "published_at", draft, prerelease, assets
+    }
+
+    public init(tag: String, name: String? = nil, page: URL, notes: String? = nil, published: Date? = nil, draft: Bool = false,
+                prerelease: Bool = false, assets: [Asset] = []) {
         self.tag = tag; self.name = name; self.page = page; self.notes = notes; self.published = published
-        self.draft = draft; self.prerelease = prerelease
+        self.draft = draft; self.prerelease = prerelease; self.assets = assets
+    }
+
+    /// The app's zip, GenACGT-<tag>.zip, when GitHub gives its SHA-256: what a copy not installed by Homebrew updates from.
+    public var appZip: Asset? {
+        assets.first { $0.name == "GenACGT-\(tag).zip" && $0.sha256 != nil }
     }
 
     public init(from decoder: Decoder) throws {
@@ -62,6 +98,7 @@ public struct AppRelease: Decodable, Equatable, Sendable {
         published = (try? c.decodeIfPresent(String.self, forKey: .published)).flatMap { $0.flatMap { ISO8601DateFormatter().date(from: $0) } }
         draft = try c.decodeIfPresent(Bool.self, forKey: .draft) ?? false
         prerelease = try c.decodeIfPresent(Bool.self, forKey: .prerelease) ?? false
+        assets = (try? c.decodeIfPresent([Asset].self, forKey: .assets)) ?? []
     }
 
     public var version: AppVersion? { AppVersion(tag) }

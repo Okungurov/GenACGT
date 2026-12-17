@@ -17,6 +17,7 @@ struct SessionDetail: View {
                     .padding(.horizontal, Space.margin)
                     .padding(.top, Space.md)
                     .padding(.bottom, Space.sm)
+                    .snapRow()
                 Divider()
                 // Source: the lab's files, then what GenACGT made from them, in one list.
                 VStack(alignment: .leading, spacing: Space.xs) {
@@ -33,7 +34,7 @@ struct SessionDetail: View {
                         LaneCheckRow(workspace: workspace, session: session)
                         // A Big Y is left out by the row itself: the kit card read here made the whole page depend on
                         // everything the card reads, and drew it again with each.
-                        if healthOn { HealthReportRow(workspace: workspace, session: session) }
+                        if healthOn { HealthReportRow(workspace: workspace, session: session).snapRow() }
                         RunSection(session: session)
                             .gridProbe("run", area: "session", edge: "set-in")
                             .padding(.leading, Space.xl)
@@ -45,6 +46,7 @@ struct SessionDetail: View {
                 .gridArea("session")
                 form
             }
+            .snapsRows()
         }
         .navigationTitle(session.name)
         // The name and haplogroups take the title's place in the title bar.

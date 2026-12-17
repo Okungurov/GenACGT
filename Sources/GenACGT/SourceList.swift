@@ -316,7 +316,8 @@ struct SourceFileList: View {
     // MARK: What each file is
 
     private func input(_ entry: SourceEntry) -> SequencingInput? {
-        entry.made ? nil : workspace?.inputs.first { $0.files.contains(entry.url) }
+        // The kit's GenACGT folders hold no inputs but the lab's own files lying there (`labFilesInResults`).
+        workspace?.inputs.first { $0.files.contains(entry.url) }
     }
 
     /// Results: the record of the step that made this file, and whether this is its main file or a companion (index, R2, kit card).
@@ -340,7 +341,8 @@ struct SourceFileList: View {
     /// the lab's unless marked) or your own build. nil for everything else.
     private func origin(_ entry: SourceEntry) -> (lab: Bool, Void)? {
         // In Results only a CRAM checked against the lab's BAM is marked: the lab's reads, so the lab's original.
-        if entry.made { return Pipelines.isLabCopy(entry.url) ? (true, ()) : nil }
+        // The lab's file lying in a GenACGT folder is an input like any other (`labFilesInResults`): told by its header.
+        if entry.made, !isLabFileInResults(entry) { return Pipelines.isLabCopy(entry.url) ? (true, ()) : nil }
         guard let workspace, let session else { return nil }
         if let input = input(entry) { return (!model.isPersonal(input, in: workspace, session: session), ()) }
         // An index of a lab file: the lab's, or built here.
@@ -373,10 +375,17 @@ struct SourceFileList: View {
             guard let input = workspace.inputs.first(where: { $0.files.contains(url) }), let f = workspace.bamForensics(input) else { return nil }
             return f.identity.isHg19 ? .hg19 : f.identity.build.flatMap { ReferenceBuild(text: $0.rawValue) }
         }
+        // A BAM or CRAM in the kit's GenACGT folders with no record (the lab's file moved there, a build from before the
+        // records): its header, read with the folder's.
+        func ofHeader(_ url: URL) -> ReferenceBuild? {
+            guard let f = workspace.outputForensics[url.path] else { return nil }
+            return f.identity.isHg19 ? .hg19 : f.identity.build.flatMap { ReferenceBuild(text: $0.rawValue) }
+        }
         if let build = ofInput(entry.url) { return build }
         if let made = made(entry), ![.fastq, .fastqHG, .lanes].contains(made.record.stage) { return ReferenceBuild(text: made.record.assembly) }
+        if let build = ofHeader(entry.url) { return build }
         if let target = indexTarget(entry) {
-            return ofInput(target) ?? workspace.artifacts.first { $0.url == target }.flatMap { ReferenceBuild(text: $0.assembly) }
+            return ofInput(target) ?? workspace.artifacts.first { $0.url == target }.flatMap { ReferenceBuild(text: $0.assembly) } ?? ofHeader(target)
         }
         if case .chip(_, let build) = TextFileKind.of(entry.url) { return build.flatMap(ReferenceBuild.init(text:)) }
         if let vcf = workspace.labGenomeVCF, vcf.url == entry.url { return ReferenceBuild(text: vcf.build.short) }
@@ -426,11 +435,24 @@ struct SourceFileList: View {
         }
     }
 
+    /// The lab's BAM or CRAM (or its index) lying in one of the kit's GenACGT folders (`SessionWorkspace.labFilesInResults`).
+    private func isLabFileInResults(_ entry: SourceEntry) -> Bool {
+        guard let files = workspace?.labFilesInResults, !files.isEmpty else { return false }
+        return files.contains(entry.url) || indexTarget(entry).map(files.contains) == true
+    }
+
     private func isMain(_ entry: SourceEntry) -> Bool { input(entry) != nil || made(entry)?.main == true }
 
     private func describe(_ entry: SourceEntry) -> (String, Bool) {
         if entry.isFolder { return (folderContents(entry), false) }
         let name = entry.name.lowercased()
+        // A BAM or CRAM in the kit's GenACGT folders with no record that is no lab's file (those are inputs, below): a build
+        // of yours from before the records. Said by its header, not its extension.
+        if let workspace, input(entry) == nil, let f = workspace.outputForensics[entry.url.path] {
+            let words = [entry.url.isCRAM ? "CRAM · no record" : "BAM · no record",
+                         f.identity.isHg19 ? "hg19" : nil, workspace.fileStatus(entry.url)?.text].compactMap { $0 }
+            return (words.joined(separator: " · "), false)
+        }
         if let made = made(entry) {
             // A pair reads the same on both lines: "FASTQ R1 of the pair", "FASTQ R2 of the pair".
             let pair = [.fastq, .fastqHG].contains(made.record.stage) && made.record.companions.contains { $0.lowercased().contains("r2.") }
