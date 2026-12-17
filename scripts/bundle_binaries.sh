@@ -59,10 +59,10 @@ bwa_release=0.7.19
 minibwa_commit=18bd00a
 # samtools-rs (experimental, off in the app until the person turns it on; docs/TOOLS.md): a Rust port of samtools and
 # bcftools 1.25, one program under two names (it acts as the name it is run by), for the whole-genome gVCF's pieces.
-# Bundled only when asked (SAMTOOLS_RS=1): built once from GitHub at the commit below (its tag v0.1.3), as minibwa is,
+# Bundled only when asked (SAMTOOLS_RS=1): built once from GitHub at the commit below (its tag v0.1.5), as minibwa is,
 # with Rust's cargo, or taken from SAMTOOLS_RS_DIR. Left out, the app makes the gVCF with bcftools.
-samtools_rs_release=0.1.3
-samtools_rs_commit=bfc2714
+samtools_rs_release=0.1.5
+samtools_rs_commit=cab66ce
 upstream_of() {
   case $1 in
     samtools) echo "https://github.com/samtools/samtools/releases/tag/$samtools_release" ;;

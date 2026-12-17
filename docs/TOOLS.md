@@ -118,9 +118,8 @@ the output is the same with it and without. On synthetic reads (M4 Pro under loa
 1.9 s against bcftools' 5.3 s (CPU 2.2 s against 7.8 s), and GenACGT's gVCF export of a 150 Mb genome at about 10x
 14.1 s against 33.4 s. Real reads have more errors, so the shortcut takes fewer positions: HG002 tells the real gain.
 
-Why experimental: it is new, and its speed on real kits is still being measured (0.1.1 spent 17–24 s of system time on
-each piece, reading the FASTA one line at a time; 0.1.2 reads it as htslib does). It covers only what GenACGT calls and
-refuses the rest ("not supported by this port"): no samtools mpileup or coverage, no bcftools consensus or convert.
+Why experimental: it is new, and it does not cover all of samtools and bcftools; what it lacks it refuses ("not
+supported by this port"), bcftools consensus among them.
 GenACGT runs it only for the gVCF's pieces of a BAM or a CRAM (a CRAM read with the export's reference, mpileup's `-f`);
 everything else stays with samtools and bcftools. A piece that fails with it fails the export: turn it off and export
 again.
@@ -136,7 +135,7 @@ overrides the switch, for tests and the checks below. On but not bundled, the ex
 bcftools.
 
 **Bundling.** Only when asked: `SAMTOOLS_RS=1 scripts/bundle_binaries.sh` builds it from its source at the pinned commit
-(`samtools_rs_commit`, its tag v0.1.3), as minibwa is: once, into `~/Library/Caches/genacgt-build`, for the macOS the
+(`samtools_rs_commit`, its tag v0.1.5), as minibwa is: once, into `~/Library/Caches/genacgt-build`, for the macOS the
 app runs on. That needs Rust's cargo ([rustup](https://rustup.rs)); the first build fetches its crates from crates.io,
 each pinned with its checksum in its Cargo.lock (`--locked`). Without cargo, or when the build fails, the script stops
 before it bundles anything. `SAMTOOLS_RS_DIR` takes a folder instead (its `samtools` and `bcftools`, or a `bin/` with
@@ -152,12 +151,15 @@ when it is bundled.
 bcftools 1.25 and on the port and compares what they write. For 0.1.3, at its commit ef59ab0, slice 5 (mpileup, call and
 mpileup-call with GenACGT's arguments, the gVCF included, each case on a plain and on a bgzipped reference): 820 of 820
 the same, and 820 of 820 again with `SAMTOOLS_RS_ACCEL=all`; slices 1-6: 111,519 of 111,534, the 15 others known
-misbehaviours of samtools and bcftools themselves. Its release workflow runs all of them before it publishes.
+misbehaviours of samtools and bcftools themselves. Its release workflow runs all of them before it publishes: for 0.1.5,
+at hts-conformance 1ddd2c3, every slice 151,744 of 151,759 (the same 15 known), and slice 5 again with
+`SAMTOOLS_RS_ACCEL=all` 1,639 of 1,639.
 
 On real genomes (0.1.1, 14 December 2026): HG002 at 60x on hs37d5 through GenACGT's own export, HG002 on T2T
 (chm13v2.0), a Dante kit on GRCh38.d1.vd1, and chromosomes 20, X, Y and MT of nine labs' kits (0.6x to 73.6x, men and
 women): every gVCF the same as bcftools' line for line, and on the whole genomes the chip files made from them too.
-User time halved; the system time above ate most of the gain, and 0.1.3 is to be measured the same way.
+User time halved, but 0.1.1 spent 17–24 s of system time on each piece, reading the FASTA one line at a time, which ate
+most of the gain; 0.1.2 reads it through a window, as htslib does.
 
 On real genomes (0.1.3, 16 December 2026, M5 Pro): GenACGT's whole-genome export of a Dante GRCh38 BAM at 18.8x, with the
 gVCF, the whole-genome VCF, 23andMe v5, GEDmatch and the panel VCF ticked together: the gVCF in 3 min 43 s against
@@ -165,6 +167,20 @@ gVCF, the whole-genome VCF, 23andMe v5, GEDmatch and the panel VCF ticked togeth
 taken out of it the same record for record, the panel VCF byte for byte, 23andMe and GEDmatch but for their date line. A
 tellmeGen CRAM (GRCh38, 38.6x) read with its reference: chromosome 20's 4 pieces in 27.9 s against 49.1 s and chromosome 1's
 13 in 33.2 s against 58.3 s, every piece the same as bcftools'.
+
+On real genomes (0.1.5, 17 December 2026, an M5 Pro with 24 GB and an M1 Pro with 16 GB, macOS 27.3): every samtools and
+bcftools command GenACGT runs, with its arguments, on a 3.2 M-read BAM cut from a 28.9x GRCh38 kit and on chromosome 21 of
+its CRAM, the same as the C tools' (32 of 32 on each Mac). The gVCF pieces of chr20:1-20000000 from a CRAM, with
+`SAMTOOLS_RS_ACCEL=all` (median wall time, the records the same every time):
+
+| CRAM | Mac | bcftools mpileup \| call | samtools-rs 0.1.5 |
+|---|---|---|---|
+| Sequencing.com, 28.9x | M5 Pro | 54.7 s | 34.0 s |
+| Sequencing.com, 28.9x | M1 Pro | 91.5 s | 58.6 s |
+| Nebula, 35.4x | M5 Pro | 39.6 s | 22.2 s |
+| tellmeGen, 38.6x | M5 Pro | 46.9 s | 25.5 s |
+
+Without `SAMTOOLS_RS_ACCEL` the gain is 8–16%.
 
 **Checking it on HG002 chromosome 20**, before it is released: the gVCF must be the same with it on and off.
 
