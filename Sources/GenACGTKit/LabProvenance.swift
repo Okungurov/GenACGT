@@ -61,6 +61,12 @@ public enum LabProvenance {
     /// rewrote stays the lab's: Write Kit Card into Files adds no @PG, and a CRAM made of the lab's BAM adds a samtools view,
     /// not a fixmate; a kit card comment is no sign either (Write Kit Card puts one into the lab's own file). Kept lab lines
     /// (`@CO GenACGT-LabHeader: …`) are read as the lines they hold.
+    ///
+    /// Breaks when the aligning step runs as one process: samtools-rs's minibwa does `minibwa map | samtools fixmate -m
+    /// -u | samtools view -b -1` itself with `map --rs-fixmate --rs-output-fmt bam,level=1` (samtools-rs PR #6), and its
+    /// BAM then has no `samtools fixmate` @PG line, only minibwa's with those options in its CL. A build made that way
+    /// without a kit header would be taken for the lab's file again. Before the pipeline passes `--rs-fixmate`, this
+    /// has to know that line too (the bundled minibwa from BundledResources/bin with `--rs-fixmate` in its CL).
     public static func isAppBuild<S: StringProtocol>(_ lines: [S]) -> Bool {
         lines.contains { line in
             let line = String(line)
