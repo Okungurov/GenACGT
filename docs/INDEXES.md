@@ -115,6 +115,11 @@ mv index.l2b ~/Library/"Application Support"/GenACGT/Reference/"$f".l2b
 
 Each file's size is in `BundledResources/indexes/catalog.json` (`files`), with the archives for bwa-mem4.
 
+**A second copy** of every index archive, those for bwa-mem4 and for bwa (GenACGT 26.4 and older) too, is on GitHub:
+[genacgt-indexes](https://github.com/Okungurov/genacgt-indexes/releases). GitHub takes at most 2 GB a file, so the archives are cut
+into parts; its README says how to join them, and `SHA256SUMS` has the sums of the parts and of the whole archives, which
+are Zenodo's. GenACGT itself downloads from Zenodo.
+
 **What GenACGT checks then.** Its own downloads are checked; what is put in by hand mostly isn't. A FASTA is recognised
 by its contigs, and before an index is downloaded for one, its MD5 must match. An index counts as soon as its two
 files are there, so check the archive's SHA-256 before unpacking it.
