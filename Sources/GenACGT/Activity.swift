@@ -22,6 +22,52 @@ struct Activity {
     var genome: GenomeProgress? = nil
     /// Stops the work when it can be stopped (an archive move): a button under the help.
     var cancel: (() -> Void)? = nil
+    /// For the menu bar's Live Activity: what it is without the numbers ("Build GRCh38 with minibwa"), the step
+    /// ("Step 3 of 7: Sort and mark duplicates"), and the seconds left.
+    var title: String? = nil
+    var step: String? = nil
+    var left: TimeInterval? = nil
+    /// For the Live Activity's own looks: a run's steps in short words and the one it is at; a move's From and To and rate.
+    var stops: [String]? = nil
+    var stopIndex: Int? = nil
+    /// Where each stop stands on the run's line, and how far the line is lit (`RunTrack`).
+    var stopShares: [Double]? = nil
+    var trackFraction: Double? = nil
+    var from: String? = nil
+    var to: String? = nil
+    var rate: String? = nil
+    /// The Live Activity's own words, where they are not the title bar's.
+    var live = Live()
+    /// Where to act on it: for the tooltip alone (the Activity window shows `help` as text, beside the tools themselves).
+    var hint: String? = nil
+    var tooltip: String { ([help, hint].compactMap { $0 } + [Self.windowHint]).joined(separator: "\n") }
+    static let windowHint = "Click to see every tool at work (Option-Command-A)"
+
+    struct Live {
+        /// The group whose rules it follows (`LiveGroup`), when its kind does not say it.
+        var group: LiveGroup?
+        var run: RunKind?
+        /// The card's name ("Y haplogroup") and the pill's one word ("Y").
+        var name: String?
+        var word: String?
+        /// Whose it is, and the build that colours it, where the title bar leaves them out (it is the open kit's).
+        var kit: String?
+        var build: ReferenceBuild?
+        /// Bytes that wait for the network: the strand rests.
+        var waits = false
+        /// The haplogroups it looks for, each in its place on the card.
+        var places: [Place] = []
+    }
+
+    /// A haplogroup's place: what the search in `file` finds (`HaploStore`), else what is known of the kit already.
+    struct Place {
+        var kind: HaploStore.Kind
+        var file: String? = nil
+        var known: String? = nil
+        var name: String { kind == .y ? "Y" : "mtDNA" }
+    }
+
+    var group: LiveGroup { live.group ?? LiveGroup(kind: kind, run: live.run) }
 }
 
 extension AppModel {
@@ -34,7 +80,6 @@ extension AppModel {
             let what = ToolDescription.of(now)
             activity.help += "\nNow: \(now.title)" + (what.isEmpty ? "" : ", \(what)")
         }
-        activity.help += "\nClick to see every tool at work (Option-Command-A)"
         return activity
     }
 
@@ -43,7 +88,7 @@ extension AppModel {
         plan.reference.flatMap(ReferenceBuild.init(text:))
     }
 
-    /// A reference genome on its way, in one line wherever it is shown (a Problem, Active, Build BAM): how far, how fast,
+    /// A reference genome on its way, in one line wherever it is shown (a Problem, Active, Build CRAM): how far, how fast,
     /// from where. Nil when none of it is going on.
     func referenceProgress(_ entry: ReferenceDownload) -> (fraction: Double?, text: String)? {
         let name = entry.build.short
@@ -74,7 +119,7 @@ extension AppModel {
         }
     }
 
-    /// An aligner's index on its way, in one line (Build BAM's row): nil when it is not coming.
+    /// An aligner's index on its way, in one line (Build CRAM's row): nil when it is not coming.
     func indexProgress(_ fasta: URL, _ engine: AlignerEngine) -> (fraction: Double?, text: String, failed: Bool)? {
         switch indexDownloads.state(fasta, engine) {
         case .checking(let fraction)?:
@@ -101,6 +146,7 @@ extension AppModel {
     /// A reference genome coming, for Active: the one a build or a CRAM waits for first, else any. Says that what needs it
     /// starts by itself, so nobody wonders why nothing seems to happen.
     private func awaitedDownload() -> Activity? {
+        let waits = NetworkState.shared.waitsForUnmetered || NetworkState.shared.isCutOff
         // An aligner's index on its way (a build downloads it before it starts: 4 GB, minutes): said like a genome.
         for (key, state) in indexDownloads.states where state.isWorking {
             let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
@@ -108,34 +154,54 @@ extension AppModel {
             let fasta = URL(fileURLWithPath: parts[0])
             let genome = ReferenceCatalog.downloadable.first { $0.fileName == fasta.lastPathComponent }?.build.short ?? fasta.lastPathComponent
             let what = "\(engine.title) index of \(genome)"
+            let live = Activity.Live(name: "\(engine.title) index", word: "Index", build: ReferenceBuild(text: genome), waits: waits)
             switch state {
             case .checking(let fraction):
                 return Activity(kind: "Download", line: "\(what) · checking the genome", fraction: fraction,
-                                help: "The genome is checked by its MD5 before its \(engine.title) index is downloaded. A build waiting for it starts by itself once it is here.")
+                                help: "The genome is checked by its MD5 before its \(engine.title) index is downloaded. A build waiting for it starts by itself once it is here.",
+                                step: "checking the genome", live: live)
             case .downloading(let progress):
                 let rate = indexDownloads.rate(fasta, engine).map { " · \(Int64($0).formatted(.byteCount(style: .file)))/s" } ?? ""
                 return Activity(kind: "Download", line: (progress?.fraction.map { "\(Int(($0 * 100).rounded()))% · " } ?? "") + what, fraction: progress?.fraction,
-                                help: "Downloading the \(what)" + (progress.map { ": \($0.text)" } ?? "") + rate + ". A build waiting for it starts by itself once it is here. Settings › References shows it.")
+                                help: "Downloading the \(what)" + (progress.map { ": \($0.text)" } ?? "") + rate + ". A build waiting for it starts by itself once it is here. Settings › Genomes shows it.",
+                                step: waits ? "waiting for the network" : "downloading", rate: progress.map { $0.text + rate }, live: live)
             case .unpacking:
                 return Activity(kind: "Download", line: "\(what) · unpacking", fraction: nil,
-                                help: "The \(what) has come: unpacking it on every core and checking each file. A build waiting for it starts by itself then.")
+                                help: "The \(what) has come: unpacking it on every core and checking each file. A build waiting for it starts by itself then.",
+                                step: "unpacking", live: live)
             case .failed:
                 continue
             }
         }
-        let waitedFor = Set(pendingReferenceActions.filter { $0.value.then != nil }.keys)
+        let waitedFor = Set(pendingReferenceActions.keys)
         let coming = ReferenceCatalog.downloadable.filter { referenceProgress($0) != nil }
         guard let entry = coming.first(where: { waitedFor.contains($0.id) }) ?? coming.first, let progress = referenceProgress(entry) else { return nil }
         let then = waitedFor.contains(entry.id) ? " The work that needs it starts by itself once it is here." : " The open kit reads its lab file with it."
         let short = progress.fraction.map { "\(Int(($0 * 100).rounded()))% · \(entry.build.short)" } ?? entry.build.short
         return Activity(kind: "Download", line: short + " reference", fraction: progress.fraction,
-                        help: progress.text + "." + then + " Settings › References shows it.")
+                        help: progress.text + (progress.text.hasSuffix("…") || progress.text.hasSuffix(".") ? "" : ".") + then + " Settings › Genomes shows it.",
+                        step: referenceStep(entry, waits: waits), rate: progress.fraction == nil ? nil : referenceDownloads.progress[entry.id]?.text,
+                        live: .init(name: "\(entry.build.short) genome", word: ReferenceBuild(text: entry.build.short)?.badge ?? "Genome",
+                                    build: ReferenceBuild(text: entry.build.short), waits: waits))
+    }
+
+    /// What a genome's download is at, in a few words for the Live Activity.
+    private func referenceStep(_ entry: ReferenceDownload, waits: Bool) -> String {
+        if takingBack.contains(entry.id) { return "checking it" }
+        return switch referenceDownloads.state(entry) {
+        case .downloading?: waits ? "waiting for the network" : referenceDownloads.from[entry.id].map { "from \($0)" } ?? "downloading"
+        case .choosing?: "finding the fastest source"
+        case .unpacking?: "unpacking"
+        case .checking?: "checking it (MD5)"
+        case .indexing?: "making its .fai"
+        default: "waiting"
+        }
     }
 
     /// The kit ID of the kit a run is for, else the session's name.
     /// Asked every second (Active and the Dock): the kit card is read once per session, not parsed each time (15 December
     /// 2026: it was a tenth of the app's CPU during a build).
-    private func runKitName(_ id: UUID) -> String? {
+    func runKitName(_ id: UUID) -> String? {
         guard let session = sessions.first(where: { $0.id == id }) else { return nil }
         if let kitID = session.kitID { return kitID }
         if let kept = runKitNames[id] { return kept }
@@ -143,6 +209,9 @@ extension AppModel {
         runKitNames[id] = name
         return name
     }
+
+    /// Whose the open kit's readings are, for the Live Activity.
+    var openKitName: String? { selectedSessionID.flatMap(runKitName) }
 
     func baseActivity(at date: Date) -> Activity? {
         if let active = runs.active {
@@ -154,7 +223,8 @@ extension AppModel {
             // Only what is known: a step that tells no progress (a long samtools pass) shows its name and how long the run has
             // gone, not its step's share of the run as if it were a percentage.
             let knows = active.progress.fraction != nil || estimate.total != nil
-            if active.paused { parts.append("paused") }
+            // A pause is the kind's own word ("Paused") before this line.
+            if active.paused {}
             else if knows {
                 parts.append(remaining(estimate.total))
                 parts.append("\(Int((fraction * 100).rounded()))%")
@@ -170,11 +240,22 @@ extension AppModel {
                 let where_ = session.id == selectedSessionID ? "the open kit" : "in Previous Kits"
                 return "Kit \(named), \(where_)\n"
             } ?? ""
+            let steps = active.plan.steps.enumerated().map { i, step in
+                RunTrack.Step(title: step.title, weight: step.weight, learned: i < active.learned.count ? active.learned[i] : nil)
+            }
+            let track = RunTrack(steps, at: active.stepIndex, stepFraction: active.progress.fraction,
+                                 stepElapsed: active.clock.step(at: date))
             return Activity(kind: active.paused ? "Paused" : "Run", line: parts.joined(separator: " · "), fraction: fraction,
                             help: whose + "\(active.plan.title)\nStep \(active.stepIndex + 1) of \(active.stepCount): \(active.stepTitle)"
-                                + (active.progress.detail.map { "\n\($0)" } ?? "") + "\nPause or Cancel in the Run window (Option-Command-P, Command-Period)",
+                                + (active.progress.detail.map { "\n\($0)" } ?? ""),
                             kit: kit, reference: Self.reference(of: active.plan), short: active.paused ? nil : estimate.total.map(shortRemaining),
-                            genome: active.progress.genome)
+                            genome: active.progress.genome, title: active.plan.title,
+                            step: "Step \(active.stepIndex + 1) of \(active.stepCount): \(active.stepTitle)",
+                            left: active.paused ? nil : estimate.total,
+                            // The steps that take time, each where it starts in the run's time.
+                            stops: track.stops, stopIndex: track.index, stopShares: track.shares, trackFraction: track.fraction,
+                            live: .init(run: active.plan.kind),
+                            hint: "Pause or Cancel in the Run window (Option-Command-P, Command-Period)")
         }
         if let move = moving {
             let share = move.total > 0 ? min(1, Double(move.done) / Double(move.total)) : nil
@@ -188,7 +269,12 @@ extension AppModel {
                                 + "Done \(move.done.formatted(.byteCount(style: .file))) of \(size)"
                                 + (move.rate.map { ", \(Int64($0).formatted(.byteCount(style: .file)))/s on average" } ?? "")
                                 + "\nA copy onto another disk runs at that disk’s speed. The session’s journal says where and how fast when it is done.",
-                            cancel: { [weak self] in self?.cancelMove() })
+                            cancel: { [weak self] in self?.cancelMove() },
+                            left: move.remaining,
+                            from: move.names.count == 1 ? move.names[0] : "\(move.names.count) files",
+                            to: URL(fileURLWithPath: move.destination).lastPathComponent,
+                            rate: move.rate.map { "\(Int64($0).formatted(.byteCount(style: .file)))/s" },
+                            live: .init(name: "Move to archive", word: "Archive"))
         }
         if let test = speedTestActivity() { return test }
         if let waiting = awaitedDownload() { return waiting }
@@ -198,34 +284,71 @@ extension AppModel {
             let waits = goal?.kind == .health ? " The Health Report goes on by itself once they are here." : ""
             return Activity(kind: "Download", line: (part.fraction.map { "\(Int(($0 * 100).rounded()))% · " } ?? "") + part.title,
                             fraction: part.fraction,
-                            help: "\(part.title): \(part.detail).\(waits) The Health Report window lists each.")
+                            help: "\(part.title): \(part.detail).\(waits) The Health Report window lists each.",
+                            step: part.detail, live: .init(name: part.title, word: "Health"))
+        }
+        // YFull's tree and YBrowse's positions (about 55 MB): nothing said they were coming but Settings (22 December 2026).
+        switch yfull.state {
+        case .downloading(let step, let of, let name):
+            return Activity(kind: "Download", line: "YFull tree · \(step) of \(of)", fraction: Double(max(0, step - 1)) / Double(max(1, of)),
+                            help: "Downloading \(name), \(step) of \(of), for the Y haplogroups. Settings › Genomes shows it.",
+                            step: name, live: .init(name: "YFull tree", word: "YFull"))
+        case .preparing:
+            return Activity(kind: "Download", line: "YFull tree · joining it with its positions", fraction: nil,
+                            help: "YFull’s tree has come: joining it with YBrowse’s SNP positions. Settings › Genomes shows it.",
+                            step: "joining it with its positions", live: .init(name: "YFull tree", word: "YFull"))
+        case .idle, .failed: break
         }
         if let analysis = analysisActivity(at: date) { return analysis }
         if let (path, fraction) = checksums.progress.first {
             let name = URL(fileURLWithPath: path).lastPathComponent
             return Activity(kind: "MD5", line: "\(name) · \(Int((fraction * 100).rounded()))%", fraction: fraction,
-                            help: "Reading \(name) to check it against the lab’s MD5")
+                            help: "Reading \(name) to check it against the lab’s MD5",
+                            step: name, live: .init(name: "MD5 check", word: "MD5", kit: openKitName))
         }
         if let (id, since) = statsStore.measuringSince.first {
             let full = statsStore.measuring[id] == true
             let progress = statsProgress(id: id, since: since, date: date)
             return Activity(kind: "Stats", line: [full ? "Full Statistics" : "Statistics", progress.text].joined(separator: " · "),
                             fraction: progress.fraction,
-                            help: "\(full ? "samtools coverage" : "samtools idxstats") on \(since.file.lastPathComponent), \(progress.elapsed) so far")
+                            help: "\(full ? "samtools coverage" : "samtools idxstats") on \(since.file.lastPathComponent), \(progress.elapsed) so far",
+                            step: progress.what, left: progress.left, live: .init(name: "Statistics", word: "Stats", kit: openKitName))
         }
         if isSplitting {
-            return Activity(kind: "Split", line: "Taking the mixed sample apart by person", fraction: nil, help: "Each man’s Y into its own file, and the mitochondrion’s profiles")
+            return Activity(kind: "Split", line: "Taking the mixed sample apart by person", fraction: nil, help: "Each man’s Y into its own file, and the mitochondrion’s profiles",
+                            step: "taking it apart by person", live: .init(name: "Mixed sample", word: "Split", kit: openKitName))
         }
         if let retrace {
             return Activity(kind: "Haplogroup", line: "New YFull tree · kit \(retrace.done + 1) of \(retrace.of) · \(retrace.kit)",
                             fraction: Double(retrace.done) / Double(max(1, retrace.of)),
-                            help: "Checking the kits read on an older YFull tree again: mtDNA from its kept variants, the Y from its file (minutes each). New shows beside what changed.")
+                            help: "Checking the kits read on an older YFull tree again: mtDNA from its kept variants, the Y from its file (minutes each). New shows beside what changed.",
+                            step: "kit \(retrace.done + 1) of \(retrace.of)", live: .init(group: .service, name: "New YFull tree", word: "YFull", kit: retrace.kit))
+        }
+        if let reading = people.reading {
+            let name = reading.file.lastPathComponent
+            return Activity(kind: "DNA", line: "Reading whose kit it is · \(Int((reading.fraction * 100).rounded()))%", fraction: reading.fraction,
+                            help: "Reading \(name) at some 2,400 common SNPs, once, to compare it with your other kits: the same person’s tests are offered to stand together. Nothing leaves this Mac.",
+                            step: name, live: .init(name: "Whose kit it is", word: "DNA", kit: runKitName(reading.session)))
         }
         if !haploStore.running.isEmpty {
             let what = haploStore.running.map { $0.hasPrefix("y|") ? "Y" : "mtDNA" }.sorted().joined(separator: " and ")
-            return Activity(kind: "Haplogroup", line: "Finding \(what)", fraction: nil, help: "Reading the \(what) markers")
+            return Activity(kind: "Haplogroup", line: "Finding \(what)", fraction: nil, help: "Reading the \(what) markers",
+                            step: "reading the markers", live: .init(name: "Haplogroups", word: what == "Y" || what == "mtDNA" ? what : "Y mt", kit: openKitName,
+                                                                     places: haploPlaces()))
         }
         return nil
+    }
+
+    /// Both haplogroups' places: the ones searched now, and the other line when the open kit has it already.
+    private func haploPlaces() -> [Activity.Place] {
+        [HaploStore.Kind.y, .mt].compactMap { kind in
+            if let key = haploStore.running.filter({ $0.hasPrefix(kind.rawValue + "|") }).min() {
+                return Activity.Place(kind: kind, file: String(key.dropFirst(kind.rawValue.count + 1)))
+            }
+            guard let workspace, haploStore.runningKits.values.allSatisfy({ $0 == workspace.sessionID }),
+                  let known = (kind == .y ? haploStore.shown(workspace) : haploStore.shownMT(workspace))?.results.name(kind) else { return nil }
+            return Activity.Place(kind: kind, known: known)
+        }
     }
 
     /// A statistics measurement's progress: the whole file is read in pieces side by side (`AlignmentStats.coverageSideBySide`),

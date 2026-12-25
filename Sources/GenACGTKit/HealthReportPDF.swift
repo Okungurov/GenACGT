@@ -36,7 +36,7 @@ public enum HealthReportPDF {
             context.textMatrix = .identity
             for placed in page { draw(placed, in: context) }
             line("\(footer) · page \(index + 1) of \(pages.count)", style: .small, at: CGPoint(x: margin, y: margin), in: context)
-            line(HealthReportDocument.notADiagnosis, style: .smallBold, at: CGPoint(x: margin, y: margin - 14), in: context)
+            line(HealthReportDocument.notADiagnosis, style: .small, at: CGPoint(x: margin, y: margin - 14), in: context)
             if index > 0 { line("Genome Health Report · \(document.person)", style: .small, at: CGPoint(x: margin, y: paper.height - margin + 6), in: context) }
             context.endPDFPage()
         }
@@ -47,7 +47,7 @@ public enum HealthReportPDF {
     // MARK: Text
 
     enum Style {
-        case title, heading, subtitle, lead, body, secondary, mono, small, smallBold, link
+        case title, heading, subtitle, lead, body, secondary, small, link
 
         /// Three sizes in the whole report: the title, the section headings (and the wordmark), and the text. Weight and
         /// grey set the rest apart, never another size.
@@ -63,17 +63,17 @@ public enum HealthReportPDF {
 
         var font: CTFont {
             switch self {
-            // The title in GenACGT's own type (Jost Light, BrandFont), the rest in the system's.
-            case .title: BrandFont.light(size: size)
-            case .heading, .lead, .smallBold: CTFontCreateUIFontForLanguage(.emphasizedSystem, size, nil)!
-            case .mono: CTFontCreateUIFontForLanguage(.userFixedPitch, size, nil)!
-            default: CTFontCreateUIFontForLanguage(.system, size, nil)!
+            // One type in the whole report, GenACGT's own (BrandFont): the title and the section headings in Jost Light, the
+            // text in its running faces. It was three until 23 December 2026: positions in Menlo, the rest in the system's.
+            case .title, .heading: BrandFont.light(size: size)
+            case .lead: BrandFont.text(size: size, emphasized: true)
+            default: BrandFont.text(size: size)
             }
         }
 
         var color: CGColor {
             switch self {
-            case .secondary, .subtitle, .small, .smallBold: CGColor(gray: 0.36, alpha: 1)
+            case .secondary, .subtitle, .small: CGColor(gray: 0.36, alpha: 1)
             case .link: CGColor(red: 0.0, green: 0.36, blue: 0.75, alpha: 1)
             default: CGColor(gray: 0.08, alpha: 1)
             }
@@ -98,15 +98,15 @@ public enum HealthReportPDF {
         }
     }
 
-    /// Text in a style, a link when `url` is set.
-    static func text(_ string: String, _ style: Style, url: URL? = nil, spacing: CGFloat = 3) -> NSAttributedString {
+    /// Text in a style, a link when `url` is set; in the person's language, unless it is `asIs` (a name, a file, an address).
+    static func text(_ string: String, _ style: Style, url: URL? = nil, spacing: CGFloat = 3, asIs: Bool = false) -> NSAttributedString {
         var attributes: [NSAttributedString.Key: Any] = [
             NSAttributedString.Key(kCTFontAttributeName as String): style.font,
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): url == nil ? style.color : Style.link.color,
             NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraph(spacing: spacing),
         ]
         if let url { attributes[linkKey] = url }
-        return NSAttributedString(string: string, attributes: attributes)
+        return NSAttributedString(string: asIs ? string : said(string), attributes: attributes)
     }
 
     /// GenACGT's name as it writes it (`Wordmark`): Jost Light, each G, A, C, T in its base's colour, "en" in the text's.
@@ -169,12 +169,12 @@ public enum HealthReportPDF {
         centred.addAttribute(NSAttributedString.Key(kCTParagraphStyleAttributeName as String), value: paragraph(spacing: 0, alignment: .center),
                              range: NSRange(location: 0, length: centred.length))
         blocks.append(Block(text: joined([centred, basesInColour(text("Genome Health Report", .title, spacing: 4))])))
-        var identity = [joined([text("For: ", .lead), text(document.person + "\n", .body)])]
+        var identity = [joined([text("For: ", .secondary), text(document.person + "\n", .body, asIs: true)])]
         let kit = [document.lab, document.kitID].compactMap { $0 }.joined(separator: " · ")
-        if !kit.isEmpty { identity.append(joined([text("Kit: ", .lead), text(kit + "\n", .body)])) }
-        identity.append(joined([text("Test: ", .lead), text(document.test + "\n", .body)]))
-        identity.append(joined([text("Read from: ", .lead), text("\(document.file), on \(report.build)\n", .body)]))
-        identity.append(joined([text("Analysis: ", .lead), text("\(report.madeAt.formatted(date: .long, time: .omitted)) · ClinVar release \(report.clinvar) · prepared \(document.preparedOn.formatted(date: .long, time: .omitted)) with GenACGT \(document.appVersion)", .body)]))
+        if !kit.isEmpty { identity.append(joined([text("Kit: ", .secondary), text(kit + "\n", .body, asIs: true)])) }
+        identity.append(joined([text("Test: ", .secondary), text(document.test + "\n", .body)]))
+        identity.append(joined([text("Read from: ", .secondary), text("\(document.file), on \(report.build)\n", .body)]))
+        identity.append(joined([text("Analysis: ", .secondary), text("\(report.madeAt.formatted(date: .long, time: .omitted)) · ClinVar release \(report.clinvar) · prepared \(document.preparedOn.formatted(date: .long, time: .omitted)) with GenACGT \(document.appVersion)", .body)]))
         blocks.append(Block(text: joined(identity), spaceBefore: 10))
         blocks.append(Block(text: joined([text("Summary\n", .lead, spacing: 2), text(document.summary, .body)]), spaceBefore: 16,
                             tint: CGColor(red: 0.93, green: 0.95, blue: 0.99, alpha: 1)))
@@ -194,7 +194,7 @@ public enum HealthReportPDF {
         blocks.append(Block(text: joined([text("What to do\n", .lead, spacing: 2),
                                           text("Take this report to your GP. For any finding under Discuss with a Doctor, ask whether a referral to NHS clinical genetics is right: a clinical laboratory should confirm a variant before any medical decision. Each finding names its sources; the links open the public records it rests on.", .body)]),
                             spaceBefore: 14))
-        blocks.append(Block(text: text(HealthReportDocument.purpose + " " + HealthReportDocument.yourChoice + " " + HealthReportDocument.notADiagnosis + " This report reads a consumer genome against public databases; it was not made by an accredited laboratory.", .lead),
+        blocks.append(Block(text: text(HealthReportDocument.purpose + " " + HealthReportDocument.yourChoice + " " + HealthReportDocument.notADiagnosis + " This report reads a consumer genome against public databases; it was not made by an accredited laboratory.", .body),
                             spaceBefore: 14, tint: CGColor(red: 1.0, green: 0.96, blue: 0.86, alpha: 1)))
         if document.isThin, let coverage = document.coverage {
             blocks.append(Block(text: text(String(format: "This genome was read at %.1fx coverage: most positions have only a few reads, so most findings below are uncertain. A 30x genome is the usual floor for health findings.", coverage), .body),
@@ -228,7 +228,7 @@ public enum HealthReportPDF {
             for (hit, gene) in shown {
                 var parts = [text("\(gene) · \(hit.protein) · AlphaMissense \(String(format: "%.3f", hit.score))\n", .lead, spacing: 2),
                              text("\(hit.copies == 2 ? "Two copies" : "One copy") · \(hit.altReads) of \(hit.depth) reads carry it\n", .body, spacing: 2),
-                             text("Position: \(hit.chrom):\(hit.position) \(hit.ref)>\(hit.alt) (GRCh38) · ", .mono, spacing: 2)]
+                             text("Position: \(hit.chrom):\(hit.position) \(hit.ref)>\(hit.alt) (GRCh38) · ", .body, spacing: 2)]
                 if let url = hit.uniProtURL { parts.append(text("UniProt \(hit.uniprot)", .link, url: url, spacing: 2)) }
                 if let url = hit.alphaFoldURL { parts += [text(" · ", .body, spacing: 2), text("AlphaFold", .link, url: url, spacing: 2)] }
                 parts.append(text("\n", .body, spacing: 2))
@@ -259,7 +259,7 @@ public enum HealthReportPDF {
         blocks.append(Block(text: text("Words used", .heading), spaceBefore: 18, keepWithNext: true))
         blocks.append(Block(text: joined(HealthReportDocument.glossary.map { joined([text("\($0.0): ", .lead), text("\($0.1)\n", .body, spacing: 2)]) }), spaceBefore: 6))
         blocks.append(Block(text: text("Sources", .heading), spaceBefore: 18, keepWithNext: true))
-        blocks.append(Block(text: joined(HealthReportDocument.sources.map { joined([text("\($0.0): ", .body), text("\($0.1)\n", .link, url: URL(string: $0.1), spacing: 2)]) }), spaceBefore: 6))
+        blocks.append(Block(text: joined(HealthReportDocument.sources.map { joined([text("\($0.0): ", .body), text("\($0.1)\n", .link, url: URL(string: $0.1), spacing: 2, asIs: true)]) }), spaceBefore: 6))
         return blocks
     }
 
@@ -269,13 +269,13 @@ public enum HealthReportPDF {
         var parts = [text("\(site.gene ?? "Gene not named") · \(finding.conditionText)\n", .lead, spacing: 2)]
         parts.append(text([finding.copiesText, finding.readsText].compactMap { $0 }.joined(separator: " · ") + "\n", .body, spacing: 2))
         parts.append(text("ClinVar: \(site.significance) · \(finding.starsText) · Variation \(site.variation): ", .body, spacing: 2))
-        if let url = finding.clinVarURL { parts.append(text(url.absoluteString.replacingOccurrences(of: "https://", with: "") + "\n", .link, url: url, spacing: 2)) }
-        parts.append(text("Position: \(finding.positionText) (\(build))", .mono, spacing: 2))
+        if let url = finding.clinVarURL { parts.append(text(url.absoluteString.replacingOccurrences(of: "https://", with: "") + "\n", .link, url: url, spacing: 2, asIs: true)) }
+        parts.append(text("Position: \(finding.positionText) (\(build))", .body, spacing: 2))
         if let rsid = site.rsid, let url = finding.dbSNPURL {
-            parts.append(text(" · ", .mono, spacing: 2))
+            parts.append(text(" · ", .body, spacing: 2))
             parts.append(text(rsid, .link, url: url, spacing: 2))
         }
-        parts.append(text("\n", .mono, spacing: 2))
+        parts.append(text("\n", .body, spacing: 2))
         if let frequency = site.frequency, frequency > 0 {
             let share = frequency >= 0.01 ? String(format: "%.1f%%", frequency * 100) : frequency >= 0.0001 ? String(format: "%.2f%%", frequency * 100) : "under 0.01%"
             parts.append(text("How common: about \(share) of people carry it (ClinVar's population frequency)\n", .secondary, spacing: 2))

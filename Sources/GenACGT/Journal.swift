@@ -33,18 +33,18 @@ extension AppModel {
     }
 
     /// Work folders (Temp/genacgt-…) left by runs that were cut off or cancelled before GenACGT removed them on its own:
-    /// at launch no run goes, so every one is a leftover. To the Trash; a test store touches /tmp only.
+    /// at launch no run goes, so every one is a leftover. To the Trash; a test store touches /tmp only. A build that can go
+    /// on from what it had aligned stays, and its kit's Make shows it (`findCutOffBuilds`).
     func sweepWorkFolders() {
         guard runs.active == nil else { return }
         let fm = FileManager.default
-        // The Reference folder too: a run short of room in Temp works there (`roomForWork`).
-        let references = sessions.compactMap { $0.folders[.reference]?.url } + [sharedFolder(.reference)].compactMap { $0 }
-        for folder in Set((sessions.map(\.tempFolder) + [WGSSession.internalTemp] + references).map(\.standardizedFileURL)) {
-            for item in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-            where item.lastPathComponent.hasPrefix("genacgt-") && (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-                if Store.isOverridden, !Store.isTemporary(item) { continue }
-                try? fm.trashItem(at: item, resultingItemURL: nil)
-            }
+        findCutOffBuilds()
+        // A kit that is gone has no one to go on with its build. A test copy leaves another database's builds alone.
+        cutOffBuilds.removeAll { cut in !sessions.contains { $0.id == cut.record.words.session } }
+        let kept = Set(cutOffBuilds.map(\.folder.path))
+        for item in workFolders() where !kept.contains(item.path) {
+            if Store.experimentDatabase != nil, CarryOn.read(item) != nil { continue }
+            try? fm.trashItem(at: item, resultingItemURL: nil)
         }
         // A build's half-written output (x_partial.bam and its index) that a quit or crash left in a kit's results root:
         // nothing in it is whole, and Source would read it as the kit's file.
@@ -288,7 +288,7 @@ struct KitHistoryWindow: View {
                 Divider()
                 // Reports name the kit by this number, never by its names: here its owner sees which kit a report means.
                 Text("In error and problem reports this kit is \(session.reportID)")
-                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    .font(.own(.caption)).foregroundStyle(.secondary).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, Space.lg).padding(.vertical, Space.sm)
             }
@@ -308,17 +308,20 @@ struct KitHistoryList: View {
         let days = Dictionary(grouping: entries) { Calendar.current.startOfDay(for: $0.at) }.sorted { $0.key > $1.key }
         Group {
             if entries.isEmpty {
-                ContentUnavailableView("Nothing Yet", systemImage: "clock",
+                NothingHere("Nothing Yet", systemImage: "clock",
                                        description: Text("What happens to this kit shows here: files that come and go, runs, haplogroups, checks, and your changes."))
             } else {
                 List {
                     ForEach(days, id: \.key) { day, items in
-                        Section(day.formatted(date: .abbreviated, time: .omitted)) {
+                        Section(own: day.formatted(date: .abbreviated, time: .omitted)) {
                             ForEach(items.sorted { $0.at > $1.at }) { entry in
-                                switch entry {
-                                case .run(let run): HistoryRunRow(run: run)
-                                case .event(let event): HistoryEventRow(event: event)
+                                Group {
+                                    switch entry {
+                                    case .run(let run): HistoryRunRow(run: run)
+                                    case .event(let event): HistoryEventRow(event: event)
+                                    }
                                 }
+                                .ownLabel()
                             }
                         }
                     }
@@ -347,14 +350,18 @@ private struct HistoryEventRow: View {
                 HStack(alignment: .firstTextBaseline) {
                     BuildText(text: event.title).foregroundStyle(.primary).lineLimit(2)
                     Spacer(minLength: Space.xs)
-                    Text(event.at.formatted(date: .omitted, time: .shortened)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    Text(event.at.formatted(date: .omitted, time: .shortened)).font(.own(.caption)).foregroundStyle(.secondary).monospacedDigit()
                 }
                 if !event.detail.isEmpty {
-                    Text(event.detail).font(.caption).foregroundStyle(.secondary).lineLimit(4).textSelection(.enabled)
+                    Text(event.detail).font(.own(.caption)).foregroundStyle(.secondary).lineLimit(4).textSelection(.enabled)
                 }
             }
         } icon: {
-            Image(systemName: symbol).foregroundStyle(color)
+            switch event.kind {
+            case .haplogroup: SignView(sign: .mark(.haplogroup), side: 14)
+            case .health: SignView(sign: .file(.report), side: 14)
+            default: Image(systemName: symbol).foregroundStyle(color)
+            }
         }
         .help(event.detail.isEmpty ? event.title : event.title + "\n" + event.detail)
         .contextMenu {
@@ -405,9 +412,9 @@ private struct HistoryRunRow: View {
                     HStack(alignment: .firstTextBaseline) {
                         BuildText(text: run.title).foregroundStyle(.primary).lineLimit(2)
                         Spacer(minLength: Space.xs)
-                        Text(run.startedAt.formatted(date: .omitted, time: .shortened)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        Text(run.startedAt.formatted(date: .omitted, time: .shortened)).font(.own(.caption)).foregroundStyle(.secondary).monospacedDigit()
                     }
-                    Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    Text(detail).font(.own(.caption)).foregroundStyle(.secondary).lineLimit(2)
                 }
             } icon: {
                 Image(systemName: symbol).foregroundStyle(color)
@@ -416,7 +423,7 @@ private struct HistoryRunRow: View {
         }
         .buttonStyle(.plain)
         .help("Show the log: every step and command of the run")
-        .sheet(isPresented: $showsLog) { RunLogSheet(run: run, log: model.runLog(run) ?? "") }
+        .sheet(isPresented: $showsLog) { RunLogSheet(run: run, log: model.runLog(run) ?? "").themed() }
         .contextMenu {
             Button("Show Log") { showsLog = true }
             Button("Export Log…") { export() }
@@ -490,7 +497,7 @@ private struct RunLogSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(run.title).font(.headline).padding(Space.md)
+            Text(Palette.bases(in: run.title)).font(.strong(.body)).padding(Space.md)
             Divider()
             ScrollView {
                 Text(log.isEmpty ? "No log was kept for this run." : log)

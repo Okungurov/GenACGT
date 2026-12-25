@@ -237,7 +237,7 @@ public struct AlignmentStats: Sendable, Equatable, Codable {
     }
 
     /// Enough reads on the mitochondrion to call it: false for a Y-only file (FTDNA's Big Y), and for a Y capture whose
-    /// chrM holds only off-target reads (Genopoisk's Strelka_7: 1,062 reads, under 1x after duplicates; some Strelka kits
+    /// chrM holds only off-target reads (Genopoisk's Strelka00: 1,062 reads, under 1x after duplicates; some Strelka kits
     /// capture the mitochondrion, some don't). The call takes a base from 10 reads or more, so a few stray reads found
     /// no branch on the MTree and stood as a Problem. A genome at 0.5x reads its mitochondrion at about 75x.
     public var hasMitochondrion: Bool {
@@ -564,7 +564,12 @@ public struct AlignmentStats: Sendable, Equatable, Codable {
 
     /// Full statistics are kept in the sessions database (FileResults), found again after a rename or a move.
     public static func cached(for file: URL) -> AlignmentStats? {
-        guard let data = FileResults.read("stats", for: file) else { return nil }
+        FileResults.read("stats", for: file).flatMap(read(kept:))
+    }
+
+    /// Kept packed since 23 December 2026 (a file's statistics are 90 kB of JSON); a row written before is the JSON itself.
+    static func read(kept: Data) -> AlignmentStats? {
+        let data = kept.first == UInt8(ascii: "{") ? kept : Deflate.unpackKept(kept) ?? kept
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         // Older full stats without coverage rows (samtools coverage did not run): measure again.
@@ -576,8 +581,13 @@ public struct AlignmentStats: Sendable, Equatable, Codable {
     }
 
     public func save(for file: URL) {
+        if let data = try? kept() { FileResults.write("stats", data, for: file) }
+    }
+
+    func kept() throws -> Data {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        if let data = try? encoder.encode(self) { FileResults.write("stats", data, for: file) }
+        let data = try encoder.encode(self)
+        return Deflate.pack(data) ?? data
     }
 }

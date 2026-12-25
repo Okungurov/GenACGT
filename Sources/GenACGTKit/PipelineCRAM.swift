@@ -18,6 +18,12 @@ extension Pipelines {
     /// Whether a file is a checked copy of the lab's original (a CRAM made here holding exactly its reads).
     public static func isLabCopy(_ file: URL) -> Bool { FileResults.read("labcopy", for: file) != nil }
 
+    /// Where a CRAM of GenACGT's own is written: `file`, or a name beside it when the file there is the lab's original reads.
+    /// The lab's BAM kept as CRAM is named as a build is (kit, reference, coverage), and may be the only copy of the lab's reads.
+    static func besideLabCopy(_ file: URL) -> URL {
+        isLabCopy(file) ? file.deletingPathExtension().appendingPathExtension("build.cram") : file
+    }
+
     /// Kept with an unaligned CRAM 3.1 that holds the lab's FASTQ pair: unpacked (samtools fastq -N) it gave the same text
     /// as the lab's R1 and R2, by MD5. It is the lab's original then, in a third less space than their gzip.
     public struct PackedFASTQ: Codable, Sendable {
@@ -200,11 +206,18 @@ extension Pipelines {
                 context.progress(min(0.99, share), "\(n) of \(total) pieces read and hashed")
             }
             var bamList: [String] = [], cramList: [String] = []
+            let nothing = "d41d8cd98f00b204e9800998ecf8427e"
             for i in regions.indices {
                 let a = ((try? String(contentsOf: pieces.appending(path: "bam.\(i).md5"), encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let b = ((try? String(contentsOf: pieces.appending(path: "cram.\(i).md5"), encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                // The MD5 of nothing: a piece that should hold reads gave none on both sides (a tool that read nothing).
-                guard !a.isEmpty, a == b, a != "d41d8cd98f00b204e9800998ecf8427e" else {
+                // The MD5 of nothing on both sides: a stretch with no reads (a small BAM, a centromere), or a tool that read
+                // nothing. The BAM's own count of the stretch tells which.
+                var matches = !a.isEmpty && a == b
+                if matches, a == nothing {
+                    let count = ForensicsReader.output(tools.samtools, ["view", "-c", bam.path, regions[i]], environment: tools.environment, limit: 1 << 10)
+                    matches = count.status == 0 && count.text.trimmingCharacters(in: .whitespacesAndNewlines) == "0"
+                }
+                guard matches else {
                     throw NSError(domain: "GenACGT", code: 1, userInfo: [NSLocalizedDescriptionKey: "The CRAM does not hold the same reads as the BAM in \(regions[i]) (piece \(i + 1) of \(regions.count))"])
                 }
                 bamList.append(a); cramList.append(b)
@@ -229,7 +242,11 @@ extension Pipelines {
             .run("Check the BAM is complete (quickcheck)", ToolCommand(tools.samtools, ["quickcheck", "-v", bam.path]), weight: 1),
             .run("Check the CRAM is complete (quickcheck)", ToolCommand(tools.samtools, ["quickcheck", "-v", output.path]), weight: 1),
             .run("Count the BAM's reads",ToolCommand(tools.samtools, ["flagstat", "-@", threads, bam.path]), stdout: bamCount, weight: Cost.indexPerGB * gb),
-            .run("Count the CRAM's reads", ToolCommand(tools.samtools, ["flagstat", "-@", threads, "--input-fmt-option", "reference=\(reference.fasta.path)", output.path]),
+            // The CRAM decoded by `view -T` and counted from the stream (21 December 2026: samtools-rs' flagstat takes no
+            // --input-fmt-option, "Check CRAM against BAM" failed at once; the counts are the same either way).
+            .run("Count the CRAM's reads",
+                 ToolCommand(tools.samtools, ["view", "-u", "-@", threads, "-T", reference.fasta.path, output.path]),
+                 ToolCommand(tools.samtools, ["flagstat", "-@", threads, "-"]),
                  stdout: cramCount, weight: Cost.indexPerGB * gb),
             // Every record as text, streamed through a hash: the same bytes mean the same reads and tags.
             regionHashes(bam: bam, output: output, reference: reference, threads: threads, gb: gb, work: work, tools: tools),
@@ -274,7 +291,81 @@ extension Pipelines {
         var plan = PipelinePlan(kind: .cram, title: "Check CRAM against BAM", steps: steps, outputs: [],
                                 environment: tools.environment, workingDirectory: folders.results, logURL: log)
         plan.gigabases = gb
+        plan.reference = reference.fasta.lastPathComponent   // its build by the FASTA's name (GRCh38…, chm13…)
         return plan
+    }
+
+    /// The build's CRAM archive from its finished, indexed BAM, in stretches of the genome side by side (B1, 21 December 2026:
+    /// with duplicates marked per bin there is no single markdup to write it with `--rs-also-output`). Each piece is a
+    /// run of whole contigs in the header's order (a read belongs to one contig, so none is written twice), the reads placed
+    /// nowhere last; the pieces are joined by `samtools cat` (their containers, the records the same as one CRAM of them all;
+    /// the stock samtools, `SamtoolsRS.runnable`) and the CRAM indexed. `pieces` about twice the side-by-side count.
+    /// The BAM is finished before this step, so a CRAM that fails (a full disk) never costs the build: the log says why, what
+    /// was written goes, and `finalizeBAM` keeps the BAM. A cancel, a stop from outside, or a folder gone still ends the run.
+    public static func cramByContigs(bam: URL, output: URL, reference: URL, tools: ToolSet, work: URL, parallel: Int,
+                                     weight: Double) -> PipelineStep {
+        PipelineStep("Write the CRAM archive", .task { context in
+            let folder = work.appending(path: "cram-pieces", directoryHint: .isDirectory)
+            do {
+                try await writeCRAM(context, bam: bam, output: output, reference: reference, tools: tools, folder: folder, parallel: parallel)
+            } catch let error as PipelineError where error.endsTheRun {
+                throw error
+            } catch {
+                context.log("The CRAM archive failed: \(error.localizedDescription)")
+                for url in [output, URL(fileURLWithPath: output.path + ".crai")] { try? FileManager.default.removeItem(at: url) }
+            }
+            try? FileManager.default.removeItem(at: folder)
+        }, weight: weight)
+    }
+
+    private static func writeCRAM(_ context: StepContext, bam: URL, output: URL, reference: URL, tools: ToolSet, folder: URL,
+                                  parallel: Int) async throws {
+        let fm = FileManager.default
+        try? fm.removeItem(at: folder)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let header = ForensicsReader.output(tools.samtools, ["view", "-H", bam.path], environment: tools.environment, limit: 64 << 20)
+        guard header.status == 0 else { throw PipelineError.message("The BAM's header could not be read for its CRAM.") }
+        let contigs: [(name: String, length: Int)] = header.text.split(separator: "\n").compactMap { line in
+            guard line.hasPrefix("@SQ") else { return nil }
+            let fields = line.split(separator: "\t")
+            guard let sn = fields.first(where: { $0.hasPrefix("SN:") }), let ln = fields.first(where: { $0.hasPrefix("LN:") }),
+                  let length = Int(ln.dropFirst(3)) else { return nil }
+            return (String(sn.dropFirst(3)), length)
+        }
+        guard !contigs.isEmpty else { throw PipelineError.message("The BAM names no contigs.") }
+        let groups = cramGroups(contigs.map(\.length), pieces: max(2, parallel * 2))
+        let each = "2"
+        var chains: [CommandChain] = []
+        var pieces: [URL] = []
+        func piece(_ regions: [String]) {
+            let file = folder.appending(path: String(format: "p%04d.cram", pieces.count))
+            pieces.append(file)
+            chains.append(CommandChain([ToolCommand(tools.samtools, ["view", "-@", each, "-O", "cram,version=3.1", "-T", reference.path,
+                "--output-fmt-option", "embed_ref=1", "-o", file.path, bam.path] + regions)]))
+        }
+        for group in groups { piece(group.map { contigs[$0].name }) }
+        piece(["*"])
+        let total = chains.count
+        try await context.run(chains, parallel: parallel, onEach: { done in
+            context.progress(Double(done) / Double(total + 1), "\(done) of \(total) stretches written")
+        })
+        try? fm.removeItem(at: output)
+        try await context.run([CommandChain([ToolCommand(tools.samtools, ["cat", "-o", output.path] + pieces.map(\.path))])], parallel: 1)
+        try await context.run([CommandChain([ToolCommand(tools.samtools, ["index", "-@", String(max(2, parallel)), output.path])])], parallel: 1)
+    }
+
+    /// Contigs (by index, in header order) cut into about `pieces` runs of similar length; each run is contiguous, so the
+    /// joined pieces keep the header's order.
+    public static func cramGroups(_ lengths: [Int], pieces: Int) -> [[Int]] {
+        let total = max(1, lengths.reduce(0, +))
+        let target = max(1, total / max(1, pieces))
+        var groups: [[Int]] = [], current: [Int] = [], size = 0
+        for (i, length) in lengths.enumerated() {
+            if !current.isEmpty && size + length > target { groups.append(current); current = []; size = 0 }
+            current.append(i); size += length
+        }
+        if !current.isEmpty { groups.append(current) }
+        return groups
     }
 
     public static func cram(bam: URL, size: Int64, assembly: String, coverage: Double?, reference: ReferenceStatus, kit: KitIdentity,
@@ -283,7 +374,8 @@ extension Pipelines {
         let threads = String(plan.threads)
         let log = logURL(folders, .cram, runID)
         let work = workFolder(folders, runID)
-        let output = folders.file(.cram, ArtifactNaming.fileName(kit: kit, assembly: assembly, coverage: coverage, ext: "cram"))
+        let named = folders.file(.cram, ArtifactNaming.fileName(kit: kit, assembly: assembly, coverage: coverage, ext: "cram"))
+        let output = labOriginal ? named : besideLabCopy(named)
         let gb = gigabytes(size)
         let header = work.appending(path: "header.sam")
         let toCRAM = ToolCommand(tools.samtools, ["view", "-@", threads, "-O", "cram,version=3.1", "-T", reference.fasta.path,
@@ -299,10 +391,10 @@ extension Pipelines {
                 let current = ForensicsReader.output(tools.samtools, ["view", "-H", bam.path], environment: tools.environment, limit: 64 << 20).text
                 // The card and its Fact lines are written anew, not doubled (the M1's CRAM carried every Fact twice,
                 // 26 November 2026); the lab's own header lines stay unless new ones come.
-                let newLab = headerLines.contains { $0.hasPrefix("@CO\t" + LabProvenance.labHeaderPrefix) }
+                let newLab = headerLines.contains(where: LabProvenance.isCarried)
                 let kept = current.split(separator: "\n").map(String.init).filter { line in
                     !KitCard.isCardLine(line) && !line.hasPrefix("@CO\t" + LabProvenance.factPrefix)
-                        && !(newLab && line.hasPrefix("@CO\t" + LabProvenance.labHeaderPrefix))
+                        && !(newLab && LabProvenance.isCarried(line))
                 }
                 // Each comment once: a BAM merged from lanes or parts carried the lab's lines once per lane.
                 try (LabProvenance.uniqueComments(kept + headerLines).joined(separator: "\n") + "\n").write(to: header, atomically: true, encoding: .utf8)
@@ -343,6 +435,9 @@ extension Pipelines {
                                 environment: tools.environment, workingDirectory: folders.results, logURL: log)
         plan.gigabases = gb
         plan.partials = [output]
+        plan.checksWhatItRecorded = true
+        // Its build, for what is said of it (the phone's "GenACGT makes a CRAM on 38", Active's colour).
+        plan.reference = assembly
         return plan
     }
 }

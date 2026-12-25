@@ -4,8 +4,8 @@
 # For each release: build (./build.sh), zip GenACGT.app with `ditto -c -k --norsrc --noextattr --keepParent` (no ._ files), put the zip on the GitHub
 # release, and set version and sha256 (`shasum -a 256 GenACGT-<version>.zip`); the version is Info.plist.in's.
 cask "genacgt" do
-  version "26.4.1"
-  sha256 "83d7c89b92c72f2459e21419be88eb9f6c01a48fa97960884d8469b364926c37"
+  version "26.5"
+  sha256 "5c280ba70569825b23d089860079589c812e60d118dc08c8e1e73597385852bf"
 
   url "https://github.com/Okungurov/GenACGT/releases/download/#{version}/GenACGT-#{version}.zip"
   name "GenACGT"

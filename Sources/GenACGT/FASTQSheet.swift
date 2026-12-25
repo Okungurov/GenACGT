@@ -9,10 +9,10 @@ struct MakeSheetHeader: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: Space.md) {
-            Image(systemName: sheet.symbol).font(.title2).foregroundStyle(.tint).frame(width: 28)
+            SignView(sign: sheet.sign, side: 24).frame(width: 28)
             VStack(alignment: .leading, spacing: 2) {
-                Text(sheet.task).font(.headline)
-                Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(Palette.bases(in: sheet.task)).font(.strong(.body))
+                Text(detail).font(.own(.callout)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
@@ -36,8 +36,7 @@ struct MakeSheetBar: View {
 
     var body: some View {
         HStack(spacing: Space.sm) {
-            Text(blocked ?? summary).font(.callout)
-                .foregroundStyle(blocked == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(Palette.warning))
+            NoteText(blocked ?? summary, warns: blocked != nil, .callout)
                 .lineLimit(2).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: Space.sm)
             Button("Cancel", role: .cancel) { dismiss() }
@@ -76,23 +75,23 @@ struct FASTQSheet: View {
         VStack(spacing: 0) {
             MakeSheetHeader(sheet: .fastq, detail: "The reads as files: for a build, for a service that asks for FASTQ, or to keep.")
             Form {
-                Section("This Kit’s Reads") { holdings }
+                Section(own: "This Kit’s Reads") { holdings }
                 if state.actions.count > 1 {
-                    Section("Make") {
+                    Section(own: "Make") {
                         Picker("Make", selection: Binding(get: { action ?? .join }, set: { chosen = $0 })) {
-                            ForEach(state.actions) { Text($0.title).tag($0) }
+                            ForEach(state.actions) { Text($0.title).ownLabel().tag($0) }
                         }
                         .pickerStyle(.radioGroup)
                         .labelsHidden()
                     }
                 }
                 if let action {
-                    Section(state.actions.count > 1 ? "What Happens" : action.title) { details(action) }
+                    Section(own: state.actions.count > 1 ? "What Happens" : action.title) { details(action) }
                 } else if loaded {
                     Section {
                         Label(workspace.inputs.isEmpty ? "Source holds no FASTQ, BAM, or CRAM: choose the lab’s folder as Source first."
                                                        : "The lab’s FASTQ is ready as it is: there is nothing to make.",
-                              systemImage: workspace.inputs.isEmpty ? "exclamationmark.triangle" : "checkmark.circle")
+                              systemImage: workspace.inputs.isEmpty ? "exclamationmark.triangle" : "checkmark.circle.fill")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -146,14 +145,16 @@ struct FASTQSheet: View {
         switch action {
         case .join:
             let total = state.lanes.map(\.size).reduce(0, +)
-            Text("The lab sent the reads in \(state.lanes.count) lanes. Joining writes one R1 and one R2, the lanes end to end in order; nothing is decoded, so no read changes. The lab’s files stay.")
+            MoreText("One R1 and one R2 from the lab’s \(state.lanes.count) lanes. The reads don’t change, and the lab’s files stay.",
+                     more: "The lab sent the reads in \(state.lanes.count) lanes. Joining writes one R1 and one R2, the lanes end to end in order; nothing is decoded, so no read changes. The lab’s files stay.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             LabeledContent("Makes") { names([base() + "R1.fastq.gz", base() + "R2.fastq.gz"]) }
             LabeledContent("Size", value: "about \(bytes(total)), in Results")
             Label("The same size as the lanes: nothing is recompressed. A build does not need this pair: it reads the lanes as they are and keeps each lane’s read group. Join only to hand one pair on.", systemImage: "info.circle")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.own(.callout)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         case .fix:
-            Text("R1 and R2 do not hold the reads in the same order, so no aligner can pair them. GenACGT writes a new pair with each read next to its mate; the builds then read that one. The lab’s files stay.")
+            MoreText("R1 and R2 are out of step. GenACGT writes a new pair in order; the lab’s files stay.",
+                     more: "R1 and R2 do not hold the reads in the same order, so no aligner can pair them. GenACGT writes a new pair with each read next to its mate; the builds then read that one. The lab’s files stay.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let pair = state.pairToFix {
                 LabeledContent("Pair") { names(pair.files.map(\.lastPathComponent)) }
@@ -163,7 +164,7 @@ struct FASTQSheet: View {
         case .unalign:
             if state.sources.count > 1 {
                 Picker("From", selection: Binding(get: { source?.id ?? "" }, set: { sourcePath = $0 })) {
-                    ForEach(state.sources) { Text(sourceTitle($0)).tag($0.id) }
+                    ForEach(state.sources) { Text(sourceTitle($0)).ownLabel().tag($0.id) }
                 }
             } else if let source {
                 LabeledContent("From") { Text(sourceTitle(source)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
@@ -177,7 +178,7 @@ struct FASTQSheet: View {
                 if single == true {
                     Text(lowPass(source) ? "A low-pass genome read on one end (MyHeritage’s Ultima kits): its FASTQ is one file, and every build reads it as it is."
                                          : "These reads have no mates: their FASTQ is one file, and every build reads it as it is.")
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .font(.own(.callout)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 LabeledContent("Makes") {
                     names(single == true ? [base(source) + "fastq.gz"] : [base(source) + "R1.fastq.gz", base(source) + "R2.fastq.gz"])
@@ -196,8 +197,7 @@ struct FASTQSheet: View {
     /// Temp the run's work takes, against what is free there.
     private func room(_ need: Int64) -> some View {
         LabeledContent("Work in Temp") {
-            Text("about \(bytes(need))" + (freeTemp.map { " · \(bytes($0)) free" } ?? ""))
-                .foregroundStyle(freeTemp.map { $0 < need } == true ? AnyShapeStyle(Palette.warning) : AnyShapeStyle(.secondary))
+            NoteText("about \(bytes(need))" + (freeTemp.map { " · \(bytes($0)) free" } ?? ""), warns: freeTemp.map { $0 < need } == true, .body)
         }
         .help("While it runs, the reads are written once more into Temp (Settings › Folders); the folder goes when the run ends")
     }

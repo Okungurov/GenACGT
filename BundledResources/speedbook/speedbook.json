@@ -24,7 +24,7 @@
     "steps": [
       {
         "seconds": 4185.32,
-        "title": "Realign \u2026 with minibwa (unsorted BAM)",
+        "title": "Realign … with minibwa (unsorted BAM)",
         "weight": 3424.261
       },
       {
@@ -72,7 +72,7 @@
     "steps": [
       {
         "seconds": 12554.11,
-        "title": "Realign \u2026 with bwa mem (unsorted BAM)",
+        "title": "Realign … with bwa mem (unsorted BAM)",
         "weight": 5147.882
       },
       {
@@ -106,7 +106,7 @@
     "steps": [
       {
         "seconds": 2458.354393005371,
-        "title": "Realign \u2026 with bwa mem (unsorted BAM)",
+        "title": "Realign … with bwa mem (unsorted BAM)",
         "weight": 377.2256208790589
       },
       {
@@ -160,7 +160,7 @@
     "steps": [
       {
         "seconds": 188.12300598621368,
-        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "title": "Align … with minibwa (unsorted BAM)",
         "weight": 105.91165607394953
       },
       {
@@ -170,7 +170,7 @@
       },
       {
         "seconds": 196.93624103069305,
-        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "title": "Align … with minibwa (unsorted BAM)",
         "weight": 107.36744761008401
       },
       {
@@ -180,7 +180,7 @@
       },
       {
         "seconds": 191.29640197753906,
-        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "title": "Align … with minibwa (unsorted BAM)",
         "weight": 105.10977853109245
       },
       {
@@ -190,7 +190,7 @@
       },
       {
         "seconds": 194.92025697231293,
-        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "title": "Align … with minibwa (unsorted BAM)",
         "weight": 105.61788392268909
       },
       {
@@ -200,7 +200,7 @@
       },
       {
         "seconds": 199.3022130727768,
-        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "title": "Align … with minibwa (unsorted BAM)",
         "weight": 107.58226576134456
       },
       {
@@ -210,7 +210,7 @@
       },
       {
         "seconds": 196.1797310113907,
-        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "title": "Align … with minibwa (unsorted BAM)",
         "weight": 106.37791563025212
       },
       {
@@ -220,7 +220,7 @@
       },
       {
         "seconds": 413.67895698547363,
-        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "title": "Align … with minibwa (unsorted BAM)",
         "weight": 235.80486295462197
       },
       {
@@ -230,7 +230,7 @@
       },
       {
         "seconds": 429.2318810224533,
-        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "title": "Align … with minibwa (unsorted BAM)",
         "weight": 240.8418081075631
       },
       {
@@ -240,7 +240,7 @@
       },
       {
         "seconds": 427.1780310869217,
-        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "title": "Align … with minibwa (unsorted BAM)",
         "weight": 240.8868343966385
       },
       {
@@ -250,7 +250,7 @@
       },
       {
         "seconds": 428.7994329929352,
-        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "title": "Align … with minibwa (unsorted BAM)",
         "weight": 242.53026079663857
       },
       {
@@ -260,7 +260,7 @@
       },
       {
         "seconds": 437.69881200790405,
-        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "title": "Align … with minibwa (unsorted BAM)",
         "weight": 242.25017208403358
       },
       {
@@ -312,7 +312,7 @@
     "steps": [
       {
         "seconds": 5034.036221981049,
-        "title": "Realign \u2026 with minibwa (unsorted BAM)",
+        "title": "Realign … with minibwa (unsorted BAM)",
         "weight": 5650.854914366891
       },
       {
@@ -366,7 +366,7 @@
     "steps": [
       {
         "seconds": 2099.4023020267487,
-        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "title": "Align … with minibwa (unsorted BAM)",
         "weight": 1156.5930910689076
       },
       {
@@ -419,7 +419,7 @@
     "steps": [
       {
         "seconds": 492.35901391506195,
-        "title": "Align \u2026 with bwa mem",
+        "title": "Align … with bwa mem",
         "weight": 88.53478046117647
       },
       {
@@ -465,7 +465,7 @@
     "steps": [
       {
         "seconds": 3762.4223539829254,
-        "title": "Realign \u2026 with minibwa (unsorted BAM)",
+        "title": "Realign … with minibwa (unsorted BAM)",
         "weight": 1056.8589544943527
       },
       {
@@ -521,7 +521,7 @@
     "steps": [
       {
         "seconds": 485.66724395751953,
-        "title": "Unpack the reads of \u2026 in 4 parts side by side",
+        "title": "Unpack the reads of … in 4 parts side by side",
         "weight": 324.64175421999994
       },
       {
@@ -612,7 +612,7 @@
     "steps": [
       {
         "seconds": 435.1799360513687,
-        "title": "Unpack part 1 of 4 of the reads of \u2026",
+        "title": "Unpack part 1 of 4 of the reads of …",
         "weight": 324.64175421999994
       },
       {
@@ -688,7 +688,7 @@
     "steps": [
       {
         "seconds": 478.30492293834686,
-        "title": "Unpack the reads of \u2026 in 4 parts side by side",
+        "title": "Unpack the reads of … in 4 parts side by side",
         "weight": 324.64175421999994
       },
       {
@@ -764,7 +764,7 @@
     "steps": [
       {
         "seconds": 1169.3087570667267,
-        "title": "Unpack the reads of \u2026 in 6 parts side by side",
+        "title": "Unpack the reads of … in 6 parts side by side",
         "weight": 617.3886850266666
       },
       {
@@ -847,7 +847,7 @@
     "steps": [
       {
         "seconds": 73.04687798023224,
-        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "title": "Align … with minibwa (unsorted BAM)",
         "weight": 36.664109798319316
       },
       {
@@ -900,7 +900,7 @@
     "steps": [
       {
         "seconds": 456.1616189479828,
-        "title": "Align \u2026 with bwa mem (unsorted BAM)",
+        "title": "Align … with bwa mem (unsorted BAM)",
         "weight": 128.32438429411764
       },
       {
@@ -948,7 +948,7 @@
     "steps": [
       {
         "seconds": 67.37471294403076,
-        "title": "Align \u2026 with minibwa (unsorted BAM)",
+        "title": "Align … with minibwa (unsorted BAM)",
         "weight": 13.43689081008403
       },
       {
@@ -996,7 +996,7 @@
     "steps": [
       {
         "seconds": 333.36934304237366,
-        "title": "Align \u2026 with bwa mem (unsorted BAM)",
+        "title": "Align … with bwa mem (unsorted BAM)",
         "weight": 47.02911783529412
       },
       {
@@ -1118,6 +1118,108 @@
     "seconds": 15822,
     "source": "fastq",
     "target": "T2T",
+    "threads": 10,
+    "totalCores": 10
+  },
+  {
+    "chip": "Apple M5 Pro",
+    "date": "2026-12-23T19:04:07Z",
+    "engine": "minibwa",
+    "facts": {
+      "builtOn": "GRCh38",
+      "coverage": 40.75373524299254,
+      "generation": "minibwa-rs+samtools-rs+bins",
+      "lab": "tellmeGen",
+      "note": "tellmeGen 38.6x CRAM in 6 streamed parts, straight into a CRAM; minibwa on the CPU, samtools-rs 0.2.3",
+      "paired": true,
+      "readLength": 150,
+      "reads": 860682633,
+      "sourceBuild": "GRCh38",
+      "sourceBytes": 60272595053,
+      "sourceInternal": true,
+      "tempInternal": true
+    },
+    "gigabases": 129.10239495,
+    "memoryGB": 24,
+    "seconds": 2539.6,
+    "source": "cram",
+    "target": "GRCh37",
+    "threads": 18,
+    "totalCores": 18
+  },
+  {
+    "chip": "Apple M5 Pro",
+    "date": "2026-12-23T20:32:58Z",
+    "engine": "minibwa",
+    "facts": {
+      "builtOn": "GRCh38",
+      "coverage": 49.8,
+      "generation": "minibwa-rs+samtools-rs+bins",
+      "lab": "Sequencing.com",
+      "note": "Sequencing.com 27.5x FASTQ, one lane, straight into a CRAM; minibwa with gpu-extd2, samtools-rs 0.2.3",
+      "readLength": 150,
+      "reads": 1028620215,
+      "sourceBytes": 72034211459,
+      "sourceInternal": true,
+      "tempInternal": true
+    },
+    "gigabases": 154.29303225,
+    "memoryGB": 24,
+    "seconds": 1874.7,
+    "source": "fastq",
+    "target": "GRCh37",
+    "threads": 18,
+    "totalCores": 18
+  },
+  {
+    "chip": "Apple M5 Pro",
+    "date": "2026-12-23T22:49:09Z",
+    "engine": "minibwa",
+    "facts": {
+      "builtOn": "GRCh38",
+      "coverage": 40.75373524299254,
+      "generation": "minibwa-rs+samtools-rs+bins",
+      "lab": "tellmeGen",
+      "note": "the same tellmeGen CRAM; minibwa with gpu-rescue and gpu-extd2 by the memory not in use, samtools-rs 0.2.3",
+      "paired": true,
+      "readLength": 150,
+      "reads": 860682633,
+      "sourceBuild": "GRCh38",
+      "sourceBytes": 60272595053,
+      "sourceInternal": true,
+      "tempInternal": true
+    },
+    "gigabases": 129.10239495,
+    "memoryGB": 24,
+    "seconds": 2486.4,
+    "source": "cram",
+    "target": "GRCh37",
+    "threads": 18,
+    "totalCores": 18
+  },
+  {
+    "chip": "Apple M1 Pro",
+    "date": "2026-12-23T21:22:03Z",
+    "engine": "minibwa",
+    "facts": {
+      "builtOn": "GRCh38",
+      "coverage": 27.2096767857158,
+      "generation": "minibwa-rs+samtools-rs+bins",
+      "lab": "WeGene",
+      "note": "WeGene 25.8x CRAM unpacked in 4 parts, straight into a CRAM; minibwa with gpu-rescue, samtools-rs 0.2.3",
+      "paired": true,
+      "readLength": 150,
+      "reads": 637033067,
+      "sourceBuild": "GRCh38",
+      "sourceBytes": 28447190071,
+      "sourceInternal": true,
+      "tempInternal": true
+    },
+    "gigabases": 95.55496005,
+    "memoryGB": 16,
+    "seconds": 4110.6,
+    "source": "cram",
+    "target": "GRCh37",
     "threads": 10,
     "totalCores": 10
   }

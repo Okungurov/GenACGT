@@ -1,0 +1,1 @@
+Build GRCh38 with minibwa|succeeded|2057-12-17 14:49:37|2057-12-17 14:57:19|463.0

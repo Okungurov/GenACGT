@@ -1,11 +1,12 @@
 <!-- The text of a GitHub release: copy it into the release, fill in "What is new", keep the rest.
      Publish it as a full release, never "Set as a pre-release" (gh release create without --prerelease): GenACGT's update
      check asks GitHub's releases/latest, which skips pre-releases, so people would never be told of it. The beta is said
-     by Info.plist's GenACGTStage, the title, and the note below. Then the formula's and the cask's version and sha256. -->
-# GenACGT 26.4.2 beta
+     by Info.plist's GenACGTStage, the title, and the note below (drop both when it is no longer a beta). Then the formula's
+     and the cask's version and sha256. Older versions' notes are on their release pages. -->
+# GenACGT 26.5 beta
 
 > **Beta.** GenACGT works on the kits it was tried on, but not yet on many Macs or many labs' files. Check what
-> matters against another tool, and report what goes wrong in Issues. (Drop this note, and GenACGTStage in Info.plist.in, when it is no longer a beta.)
+> matters against another tool, and report what goes wrong in Issues.
 
 GenACGT reads a whole-genome kit on your Mac (Apple silicon, macOS 26 or later) and answers from it: haplogroups,
 the files YFull and GEDmatch take, and, if you ask for it, a report of known disease variants. Nothing is sent
@@ -13,60 +14,33 @@ anywhere.
 
 ## What is new
 
-**26.4.2:**
-
-- **Update Now updates every copy by itself.** A copy installed from the release's zip downloads the new zip from
-  GitHub, checks it by GitHub's SHA-256, its bundle ID, version, and signature, and takes the old copy's place once
-  GenACGT has quit (a Homebrew copy updates through Homebrew, as before).
-- **Whose a file is comes from what it holds, not where it lies.** The lab's BAM or CRAM moved into one of the kit's
-  GenACGT folders is read where it is, as the kit's original, with its build and contents; it showed as a Document of
-  yours with no build.
-- **Scrolling never leaves a row cut at the top.** When a scroll comes to rest, a row more than half hidden scrolls out of
-  sight, one less than half hidden is shown whole (the kit page, Source's files, Previous Kits, Kit History).
-- The kit a run is going for stays pinned at the bottom of Previous Kits, never scrolled out of sight.
-- Results files an older GenACGT wrote beside a kit's files (x.cram.stats.json and the like) go to the Trash at launch,
-  in one line of the kit's history.
-
-**26.4.1** updates itself on Homebrew 7.0.20 and later, which loads a tap's formula or cask only once it is trusted:
-26.4's `brew upgrade genacgt` also looked at the tap's cask of the same name and stopped there when that was not
-trusted. GenACGT now names the formula or the cask by its whole name, which trusts that one and loads nothing else. If
-26.4 says Homebrew could not update it, run once in Terminal `brew upgrade --cask okungurov/genacgt/genacgt`
-(`--formula` if you installed the formula).
-
-**26.4:**
-
-- **A whole-genome build takes half the time and half the disk.** The aligner's reads go into bins by position, each bin
-  is sorted whole in memory, and the sorted bins flow straight into duplicate marking: a 104-gigabase kit on an M5 Pro
-  in 22.5 minutes instead of 45, with 84 GB of Temp instead of 179. A 16 GB Mac sorts two bins at a time, without swap.
-- **Each haplogroup is read from the build that reads it best.** The Y comes from the T2T build, filled in from GRCh38
-  where T2T read nothing; the mtDNA from the same file, so both name one build. A GRCh37 or GRCh38 BAM's mtDNA is found
-  with no genome downloaded.
-- **A Y call no longer stands on markers that mislead every kit:** 31,000 of YFull's markers whose alleles do not fit the
-  tree, that women read, that read two alleles or sit in repeated copies, are set aside, and a site counts from 3 reads.
-  Designed by Valery Metov. One damaged read of an ancient kit no longer pulls its Y onto a sister branch, and the Y's
-  help says where GRCh38 alone reads another branch.
-- **Haplogroups are found again only on a newer YFull tree, or by Find Again**, and GenACGT asks for the trees as YFull
-  publishes them, once a month.
-- **A folder of several people's kits** (twenty CRAMs and BAMs side by side) is no longer read as one kit: Problems
-  offers Split into Kits, one kit per person.
-- **Health Report:** pathogenic variants of low penetrance (HFE, CHEK2, GBA1) are found and say so; two changes in one
-  recessive gene go to discuss with a doctor, not carrier status; Medicines show every diplotype PharmCAT finds; Export
-  PDF shows the report as it will print before it is saved.
-- **The mixed-sample check judges each site by its depth,** so a clean 15–20x kit is no longer called a mix of people.
-- **Labs and tests:** AncestryDNA's chromosomes 23–26 are read as X, Y and MT; a Big Y VCF's lines that failed FTDNA's
-  own filters, or lie outside its regions, are left out; a Strelka kit says how much of the Y it read.
-- **Active names the kit a run is for,** the kit stays first in Previous Kits while its run goes, and the time left no
-  longer leaps at a step's start or shows 8 hours for a 1-hour build.
-- **Each run's log says what every step cost:** processor time, bytes read and written, memory held, and the Mac's
-  memory compression.
-- **Downloads go on where a dropped connection left them,** and wait for the internet on a network with no way out.
-- **While a run goes, the bottom bar's Disk shows the room the run will take**, filled as it writes with a stretch of DNA.
-- **GenACGT works lighter:** at rest it uses a third of the processor it did, the Dock's icon stands still while the
-  screens are dark, and the app opens with half the work on its main thread.
-- **A kit moved by hand to another disk opens its own session again,** two kits' files of the same name and size keep
-  their own results, and a build's half-written file is never taken for the kit's.
-- **Open Kit takes a single CRAM, BAM or FASTQ:** its folder is the kit, or a folder of its own is made for it.
-- Fixes from George Gaál's pull requests: one copy of GenACGT per database, the database's alert without a crash.
+- **A build is written straight to a CRAM.** No BAM on the way and no second pass: a 38.6x genome in 41 minutes on an
+  M5 Pro, a 25.8x one in 69 on an M1 Pro. The 38.6x genome's CRAM is 60 GB. Hold Option (⌥) in the Build window
+  for a BAM.
+- **samtools-rs by George Gaál runs the whole path**: sorting, marking, CRAM, statistics, and minibwa's own port, with
+  the same records as the C tools at every step checked (version 0.2.3).
+- **The Mac's GPU helps minibwa** where that is faster: on an M5 Pro and an M1 Pro, 2 to 7% off a whole build by our
+  measurements; on another Mac with 24 GB or more, when its own speed test shows a gain. The records are the same.
+- **A build that was cut off goes on.** After a crash, a flat battery, or a forced restart, GenACGT offers Continue: the
+  FASTQ lanes already aligned are kept and, on an M5 Pro, the parts of a lab's BAM or CRAM. On other Macs a whole genome
+  from a BAM or CRAM starts again.
+- **The menu bar shows the work** (a Live Activity, macOS 27.3 and later): each kind of work with its own look, the
+  time left, and the haplogroup as it is found.
+- **A person's tests stand together.** Kits with one Person make a group with the best answer of each test, and GenACGT
+  asks when two kits' DNA looks like one person's, or one name covers two people. The comparison stays on your Mac.
+- **A lab's BAM or CRAM is realigned without FASTQ on disk**, part by part, straight into the aligner.
+- **Haplogroups are read from a whole-genome VCF too**, and the mtDNA shows its deepest branch alone.
+- **GenACGT's own type and signs**: Jost through the whole app (Settings › General turns the system's font on), a sign
+  for each file and each kind of test, bases in their colours.
+- **Own keys**: Help › Keyboard Shortcuts… lists every command's keys; click one to change it.
+- **Settings in five tabs**, long explanations behind a "?".
+- **Every copy updates itself, and only from a signed zip**: a copy installed from the zip downloads the next one from
+  GitHub, checks its author's signature, and takes the old copy's place once GenACGT has quit. A Homebrew copy updates
+  through Homebrew, as before.
+- **Source names every hand that touched the reads**: the lab, WGS Extract, or your own tools. A lab's file you moved into
+  one of the kit's GenACGT folders still counts as the lab's.
+- **Smaller things**: the start window is a table of your kits with a search; a menu says why a command is off; Forget
+  Session says what it removes; results files an older GenACGT wrote beside a kit go to the Trash.
 
 ## Install
 
@@ -85,6 +59,8 @@ macOS the first time it opens. Once:
 2. System Settings › Privacy & Security › Security: choose Open Anyway beside GenACGT, and confirm.
 
 Or in Terminal: `xattr -dr com.apple.quarantine /Applications/GenACGT.app`
+
+`GenACGT-26.5.zip.sig` is the author's signature of the zip: GenACGT checks it before it updates itself.
 
 ## Remove it
 

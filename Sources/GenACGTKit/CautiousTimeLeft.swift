@@ -6,11 +6,13 @@ import Foundation
 /// shown only counts down: a new estimate below it brings it down, one above it is ignored while the margin already
 /// covers it, and it rises only when the run is slower than even the margin allowed.
 public final class CautiousTimeLeft: @unchecked Sendable {
-    /// The margin at the start, on a run's whole estimate: 30%. Builds on a kit of a size not yet timed were off by up to
-    /// about a quarter (PersonC's 30x FASTQ on 6 December 2026, 150 Gbp where its name said 27.5x).
-    public static let startMargin = 0.3
+    /// The margin at the start, on a run's whole estimate: 10% (30% until 19 December 2026, when the person saw 2 h for a
+    /// build of 1 h 45 min and judged a first time that much too long as bad as one too short: a person with one kit gives up).
+    /// The measured step rates the app now ships for whole builds (BundledResources/speedbook/stepspeeds.json) make the
+    /// estimate itself close; builds on a kit of a size not yet timed were off by up to about a quarter before them.
+    public static let startMargin = 0.1
 
-    /// The estimate with the margin the run's progress still leaves: 30% at the start, none at the end.
+    /// The estimate with the margin the run's progress still leaves: 10% at the start, none at the end.
     public static func padded(_ seconds: TimeInterval, fraction: Double) -> TimeInterval {
         seconds * (1 + startMargin * (1 - min(1, max(0, fraction))))
     }

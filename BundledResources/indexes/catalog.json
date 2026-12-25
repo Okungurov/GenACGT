@@ -43,31 +43,35 @@
       }
     },
     {
-      "fasta": "chm13v2.0.fa",
-      "fastaBytes": 3156259703,
-      "fastaMD5": "42b830df45df08ab63068e9128156e56",
-      "engine": "bwaMem",
-      "tool": "bwa 0.7.17-r1188",
-      "url": "https://zenodo.org/records/24505592/files/chm13v2.0.fa.bwa.slim.tar.xz",
-      "bytes": 2355472612,
-      "sha256": "4244627bb20fca14224b51b711778719767c8d9aab1b840909fd910f8d15364b",
-      "files": {
-        ".bwt": 3117292156,
-        ".sa": 1558646088
-      }
-    },
-    {
       "fasta": "GCA_000001405.15_GRCh38_no_alt_analysis_set.fna",
       "fastaBytes": 3144230986,
       "fastaMD5": "a6da8681616c05eb542f1d91606a7b2f",
       "engine": "bwaMem",
-      "tool": "bwa 0.7.19-r1273",
-      "url": "https://zenodo.org/records/24505592/files/GCA_000001405.15_GRCh38_no_alt_analysis_set.fna.bwa.slim.tar.xz",
-      "bytes": 2339921144,
-      "sha256": "0eea89394d74584b65ceac22714c2dbf216871e211fe4507cc9a6fee37733910",
+      "tool": "bwa-mem4 4.5.0",
+      "url": "https://zenodo.org/records/25621328/files/GCA_000001405.15_GRCh38_no_alt_analysis_set.fna.bwa-mem4.tar.xz",
+      "bytes": 6393343672,
+      "sha256": "40a457b8f56bcaa59237e779e67dd4e03e496e48653d8071b2c59c81abe78932",
       "files": {
-        ".bwt": 3099922624,
-        ".sa": 1549961320
+        ".amb": 17478,
+        ".ann": 27715,
+        ".pac": 774980637,
+        ".bwt.2bit.64": 10074748356
+      }
+    },
+    {
+      "fasta": "chm13v2.0.fa",
+      "fastaBytes": 3156259703,
+      "fastaMD5": "42b830df45df08ab63068e9128156e56",
+      "engine": "bwaMem",
+      "tool": "bwa-mem4 4.5.0",
+      "url": "https://zenodo.org/records/25621328/files/chm13v2.0.fa.bwa-mem4.tar.xz",
+      "bytes": 6443467660,
+      "sha256": "77a6668051883237d844351313fdf187ee0294a53e0821b260701654fba7f35d",
+      "files": {
+        ".amb": 16,
+        ".ann": 2062,
+        ".pac": 779323019,
+        ".bwt.2bit.64": 10131199338
       }
     }
   ]

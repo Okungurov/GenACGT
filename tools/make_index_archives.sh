@@ -2,11 +2,11 @@
 # Packs aligner indexes for download (Kit IndexCatalog, Settings › References ↓) and writes the list that describes them.
 #
 #   tools/make_index_archives.sh <out folder> <base URL> <fasta>:<engine> [<fasta>:<engine> …]
-#   tools/make_index_archives.sh /Volumes/External/genacgt-indexes https://zenodo.org/records/NNN/files \
-#       ~/ref/hs37d5.fa:minibwa ~/ref/chm13v2.0.fa:minibwa ~/ref/chm13v2.0.fa:bwa
+#   tools/make_index_archives.sh $GENACGT_DATA_HOME/archives/indexes https://zenodo.org/records/NNN/files \
+#       ~/ref/hs37d5.fa:minibwa ~/ref/chm13v2.0.fa:minibwa ~/ref/chm13v2.0.fa:bwa-mem4
 #
 # Each FASTA must be the file GenACGT's own download gives (ReferenceCatalog: the official .fa.gz unpacked), with the
-# index built beside it by the bundled aligner (minibwa index -l <fasta> <fasta>; bwa index <fasta>). An archive is <fasta name>.<engine>.tar.xz holding index<suffix>
+# index built beside it by the bundled aligner (samtools-rs' minibwa index -l <fasta> <fasta>; bwa-mem4 index <fasta>). An archive is <fasta name>.<engine>.tar.xz holding index<suffix>
 # files, so it fits the FASTA under any name. catalog.json goes into the out folder: upload the archives, check the
 # URLs, then copy it to BundledResources/indexes/catalog.json. The archive's SHA-256 and the FASTA's MD5 are what the
 # app checks before an index lands beside a FASTA.
@@ -23,8 +23,9 @@ for item in "$@"; do
   fasta=$(cd "$(dirname "$fasta")" && pwd)/$(basename "$fasta")
   case $engine in
     minibwa) suffixes=".mbw .l2b"; raw=minibwa; tool=$("$bin/minibwa" version 2>/dev/null | head -1 || true); tool="minibwa ${tool:-unknown}" ;;
-    bwa)     suffixes=".amb .ann .bwt .pac .sa"; raw=bwaMem; tool="bwa $( ("$bin/bwa" 2>&1 || true) | awk '/^Version/{print $2}')" ;;   # bwa alone exits 1
-    *) echo "unknown engine $engine (minibwa or bwa)" >&2; exit 1 ;;
+    # Not the .0123 that `index` writes beside them: `mem` never opens it.
+    bwa-mem4) suffixes=".amb .ann .pac .bwt.2bit.64"; raw=bwaMem; tool=$("$bin/bwa-mem4" --version) ;;
+    *) echo "unknown engine $engine (minibwa or bwa-mem4)" >&2; exit 1 ;;
   esac
   name=$(basename "$fasta")
   archive="$out/$name.$engine.tar.xz"

@@ -379,7 +379,7 @@ public struct HealthReportDocument: Sendable {
         ("UniProt (gene names, CC BY 4.0)", "https://www.uniprot.org/"),
         ("samtools and bcftools, the reading and the calls (the samtools team; Danecek et al., GigaScience 2021)", "https://www.htslib.org/"),
         ("PharmCAT (PharmGKB/ClinPGx; Sangkuhl et al., Clin Pharmacol Ther 2020; MPL-2.0)", "https://pharmcat.org/"),
-        ("Cyrius, CYP2D6 (Illumina; Chen et al., Pharmacogenomics J 2021; GPL-3.0)", "https://github.com/Illumina/Cyrius"),
+        ("Cyrius, CYP2D6 (Illumina; Chen et al., Pharmacogenomics J 2021; PolyForm Strict 1.0.0)", "https://github.com/Illumina/Cyrius"),
         ("CPIC guidelines (CC0 1.0)", "https://cpicpgx.org/guidelines/"),
         ("ClinPGx (PharmGKB; its data and DPWG’s guidance through it, CC BY-SA 4.0)", "https://www.clinpgx.org/"),
     ]

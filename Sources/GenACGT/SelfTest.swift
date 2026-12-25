@@ -27,6 +27,7 @@ enum SelfTest {
             hardware(model)
             sessions(model)
             kitMove()
+            await menuKeys()
             await unreachableDownload()
             await tools(model)
             await builtInPanel(model)
@@ -36,6 +37,46 @@ enum SelfTest {
             print(failures == 0 ? "SELFTEST PASS \(count) checks" : "SELFTEST FAIL \(failures) of \(count) checks")
             finish(code: failures == 0 ? 0 : 1)
         }
+    }
+
+    // MARK: Menu keys
+
+    /// The person's own keys (Help › Keyboard Shortcuts…), in the real menu bar: chosen, refused, working, and back.
+    private static func menuKeys() async {
+        let command = "Keyboard Shortcuts…"
+        func shown() -> MenuKey? { ShortcutRow.all().first { $0.title == command }?.key }
+        func type(_ character: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                                               characters: character, charactersIgnoringModifiers: character, isARepeat: false, keyCode: code) else { return }
+            NSApp.postEvent(event, atStart: false)
+        }
+        let recorder = KeyRecorder.shared, keys = MenuKeys.shared
+        check("every command of GenACGT's with keys is one that can take others",
+              ShortcutRow.all().contains { $0.command == "Show File Header" } && shown() == MenuKey("/"), shown()?.glyphs ?? "none")
+        let taken = Dictionary(grouping: ShortcutRow.all().filter { $0.key != nil }, by: \.keys).filter { $0.value.count > 1 }
+        check("no two commands have the same keys", taken.isEmpty, taken.map { "\($0.key): \($0.value.map(\.title))" }.joined(separator: "; "))
+
+        recorder.start(command)
+        type("o", 31, .command)
+        await settle { recorder.problem != nil }
+        check("another command's keys are refused by its name", recorder.problem?.contains("Open Kit…") == true && recorder.command == command, recorder.problem ?? "nothing said")
+        type("\u{1B}", 53)
+        await settle { recorder.command == nil }
+        check("Esc keeps the old keys", recorder.command == nil && keys.book.own.isEmpty)
+
+        recorder.start(command)
+        type("j", 38, .command)
+        await settle { shown() == MenuKey("j") }
+        check("the keys typed are the command's, in the menu at once", shown() == MenuKey("j"), shown()?.glyphs ?? "none")
+        func window() -> NSWindow? { NSApp.windows.first { $0.title == "Keyboard Shortcuts" && $0.isVisible } }
+        type("j", 38, .command)
+        await settle { window() != nil }
+        check("the new keys run the command", window() != nil)
+        window()?.close()
+
+        keys.reset(command)
+        await settle { shown() == MenuKey("/") }
+        check("a command gets GenACGT's keys back", shown() == MenuKey("/") && keys.book.own.isEmpty, shown()?.glyphs ?? "none")
     }
 
     // MARK: HardwareProfiler
@@ -132,9 +173,9 @@ enum SelfTest {
         model.newSession()
         check("New Session adds one session", model.sessions.count == before + 1)
         // Previous Kits columns in a dragged order; a column the saved order lacks (added later) follows its old neighbour.
-        let dragged = "test,name,y,mt,person,lab,kitID,coverage,yCoverage,health"
+        let dragged = "test,name,y,mt,person,lab,kitID,coverage,yCoverage,health,added"
         check("Previous Kits columns keep a dragged order", DrawerColumn.ordered(dragged).map(\.rawValue).joined(separator: ",")
-              == "test,name,y,mt,person,lab,kitID,from,readOn,coverage,yCoverage,health", DrawerColumn.ordered(dragged).map(\.rawValue).joined(separator: ","))
+              == "test,name,y,mt,person,lab,kitID,from,readOn,coverage,yCoverage,health,added", DrawerColumn.ordered(dragged).map(\.rawValue).joined(separator: ","))
         // A second click on + opens the same blank session, not another one.
         let made = model.selectedSessionID
         model.newSession()
@@ -239,7 +280,7 @@ enum SelfTest {
 
     private static func pipelines(_ model: AppModel) async {
         guard ToolSet.from(model.tools.tools, environment: model.tools.environment).isSuccess else {
-            print("INFO samtools, bcftools, or bwa not bundled; skipping pipeline checks")
+            print("INFO samtools, bcftools, or bwa-mem4 not bundled; skipping pipeline checks")
             return
         }
         let root = URL(fileURLWithPath: "/tmp/GenACGT-selftest/m3", isDirectory: true)
@@ -442,27 +483,33 @@ enum SelfTest {
         session = model.selectedSession ?? session
         check("S-027 Lab and Kit ID are saved", session.lab == "Dante" && session.kitID == "DN000001")
 
-        // A kit bwa mem reads whole in under an hour builds the whole T2T for YFull; a big one takes the candidates.
+        // A kit bwa-mem4 reads whole in under 20 minutes builds the whole T2T for YFull; a big one takes the candidates.
         if let workspace = model.workspace {
-            check("S-034 a quick kit's T2T for YFull is the whole genome", model.yfullT2TSteps(workspace).map(\.title) == ["Build T2T from every read"])
+            check("S-034 a quick kit's T2T for the haplogroup data is the whole genome", model.yfullT2TSteps(workspace).map(\.title) == ["Build T2T from every read"])
             model.quickWholeGenomeT2T = 0
             check("S-034 a long one's comes from minibwa's candidates",
-                  model.yfullT2TSteps(workspace).map(\.title) == ["YFull step 1 of 2: find the Y and MT reads", "YFull step 2 of 2: align them to T2T"])
+                  model.yfullT2TSteps(workspace).map(\.title) == ["Haplogroup data, step 1 of 2: find the Y and MT reads", "Haplogroup data, step 2 of 2: align them to T2T"])
         }
-        // A build (minibwa) -> candidates -> T2T (bwa mem) -> CRAM, as a queue. The synthetic genome is GRCh37.
+        // A build (minibwa) -> candidates -> T2T (bwa-mem4) -> CRAM, as a queue. The synthetic genome is GRCh37.
         model.markDuplicates = true
         if let workspace = model.workspace {
-            model.buildWholeGenome(.grch37)
-            for step in model.yfullT2TSteps(workspace) { model.runs.enqueue(step.title) { step.start(model) } }
-            model.runs.enqueue("Archive BAM-37 as CRAM") { if let bam = model.workspace?.latest(.bam37) { model.startCRAM(bam) } }
+            model.buildWholeGenome(.grch37, asBAM: true)   // a BAM: the chain archives it as a CRAM after
+            for step in model.yfullT2TSteps(workspace) { model.runs.enqueue(step.title, session: id) { step.start(model) } }
+            model.runs.enqueue("Archive BAM-37 as CRAM", session: id) { if let bam = model.workspace?.latest(.bam37) { model.startCRAM(bam) } }
         }
-        check("S-034 a build starts and the YFull steps and the CRAM queue behind it",
-              model.runs.active?.record.kind == .align && model.runs.queue.map(\.title) == ["YFull step 1 of 2: find the Y and MT reads", "YFull step 2 of 2: align them to T2T", "Archive BAM-37 as CRAM"],
+        check("S-034 a build starts and the haplogroup data steps and the CRAM queue behind it",
+              model.runs.active?.record.kind == .align && model.runs.queue.map(\.title) == ["Haplogroup data, step 1 of 2: find the Y and MT reads", "Haplogroup data, step 2 of 2: align them to T2T", "Archive BAM-37 as CRAM"],
               model.runs.queue.map(\.title).joined(separator: ", "))
+        // Another kit opened while they go: the queued runs stay this kit's (they started on the open one, 23 December 2026).
+        model.newSession()
+        let other = model.openSessionID
         let chainStart = Date.now
         while model.runs.isBusy, Date.now.timeIntervalSince(chainStart) < 300 {
             try? await Task.sleep(for: .milliseconds(200))
         }
+        check("S-034 a kit opened while a queue goes stays open and gets none of its runs", other != nil && other != id && model.openSessionID == other
+              && model.workspace?.sessionID == other && other.flatMap { try? model.vault.runs(for: $0) }?.isEmpty == true)
+        model.selection = .session(id)
         await model.workspaceLoaded()
         print("INFO the chain took \(Date.now.timeIntervalSince(chainStart).formatted(.number.precision(.fractionLength(1)))) s")
         let runs = (try? model.vault.runs(for: id)) ?? []
@@ -476,13 +523,13 @@ enum SelfTest {
         // Each kind of file in its own GenACGT-… folder, beside the lab's files (the new layout, 16 November 2026).
         check("the BAM is in GenACGT-BAM beside the lab's files", bam37.url.deletingLastPathComponent().lastPathComponent.hasSuffix("GenACGT-BAM")
               && model.selectedSession?.resultsLayout?.plainNames == false, bam37.url.deletingLastPathComponent().path)
-        // GenACGT's own BAM has no statistics: its paired share is read beside the page's load, so Build BAM's sheet, which
+        // GenACGT's own BAM has no statistics: its paired share is read beside the page's load, so Build CRAM's sheet, which
         // asks it while drawing, reads no file (and a realign of it unpacks in parts).
         do {
             let asked = Date.now
             while model.pairedShare(of: bam37.url) == nil, Date.now.timeIntervalSince(asked) < 10 { try? await Task.sleep(for: .milliseconds(100)) }
             let from = model.statsStore.stats[bam37.path]?.sample != nil ? "statistics" : model.pairedShares[bam37.path] != nil ? "read beside the load" : "nowhere"
-            check("Build BAM knows the paired share of GenACGT's BAM without reading it while drawing", (model.pairedShare(of: bam37.url) ?? 0) > 0.98,
+            check("Build CRAM knows the paired share of GenACGT's BAM without reading it while drawing", (model.pairedShare(of: bam37.url) ?? 0) > 0.98,
                   "\(model.pairedShare(of: bam37.url).map { "\($0)" } ?? "none") from \(from)")
         }
         let header37 = model.workspace?.outputForensics[bam37.path]
@@ -500,7 +547,7 @@ enum SelfTest {
         check("S-022 FASTQ-hg holds every candidate pair", pairs == genome.candidatePairs, "\(pairs) of \(genome.candidatePairs)")
         let t2t = model.workspace?.latest(.bamT2T)
         let headerT2T = t2t.flatMap { model.workspace?.outputForensics[$0.path] }
-        check("S-023 BAM-T2T is made from FASTQ-hg with bwa mem", t2t?.url.lastPathComponent.contains("_T2T-hg_") == true
+        check("S-023 BAM-T2T is made from FASTQ-hg with bwa-mem4", t2t?.url.lastPathComponent.contains("_T2T-hg_") == true
               && headerT2T?.aligner?.label.hasPrefix("BWA-MEM") == true, t2t?.url.lastPathComponent ?? "none")
         let cram = model.workspace?.latest(.cram)
         check("S-025 the CRAM, made last, has its .crai", cram.map { FileManager.default.fileExists(atPath: $0.path + ".crai") } ?? false)
@@ -579,20 +626,20 @@ enum SelfTest {
                   "\(card[.coverage] ?? "no coverage"), \(card[.sex] ?? "no sex")")
             // Haplogroups stay hidden until found; a found call goes up into the session too.
             check("haplogroups are hidden until asked", model.foundCard(for: session)[.yHaplogroup] == nil)
-            let y = YHaplogroup(haplogroup: "R1b1a", short: "R-Z2103", notBelow: [], quality: 0.95, deepest: "R1b1a", calledMarkers: 100, derivedMarkers: 20)
-            HaplogroupResults(y: y, mt: MTHaplogroup(haplogroup: "H1c3", quality: 0.93, variants: 12)).save(for: source.url)
+            func onTree(_ path: [String]) -> YFullHaplogroup {
+                YFullHaplogroup(branch: path.last ?? "", path: path, derived: 5, ancestral: 0, pathAgreement: 1, notIn: [], unread: 0, treeVersion: "14.06.0")
+            }
+            HaplogroupResults(yfull: onTree(["R-Z2103"]), mt: MTHaplogroup(haplogroup: "H1c3", quality: 0.93, variants: 12)).save(for: source.url)
             model.haploStore.load(source)
             let found = model.foundCard(for: session)
             check("a found haplogroup shows in the session", found[.yHaplogroup] == "R-Z2103" && found[.mtHaplogroup] == "H1c3",
                   "\(found[.yHaplogroup] ?? "no Y"), \(found[.mtHaplogroup] ?? "no mt")")
-            // With YFull's tree, the session shows YFull's branch name.
-            var withTree = HaplogroupResults(y: y, mt: nil)
-            withTree.yfull = YFullHaplogroup(branch: "R-Y4364", path: ["R-Z2103", "R-Y4364"], derived: 5, ancestral: 0, pathAgreement: 1,
-                                             notIn: [], unread: 0, treeVersion: "14.06.0")
+            // A deeper call found later takes its place.
+            let withTree = HaplogroupResults(yfull: onTree(["R-Z2103", "R-Y4364"]))
             withTree.save(for: source.url)
             model.haploStore.forget(source)
             model.haploStore.load(source)
-            check("the YFull branch is the session's Y haplogroup", model.foundCard(for: session)[.yHaplogroup] == "R-Y4364",
+            check("the deeper branch is the session's Y haplogroup", model.foundCard(for: session)[.yHaplogroup] == "R-Y4364",
                   model.foundCard(for: session)[.yHaplogroup] ?? "no Y")
             // An index next to a lab file: the lab's unless built here; right-click changes it.
             let labBAM = source.url.deletingLastPathComponent().appending(path: "selftest_lab.bam")
@@ -688,7 +735,7 @@ enum SelfTest {
                 BinaryCatalog.tool(named: "samtools", in: model.tools.tools).map { ForensicsReader.output($0.url, ["idxstats", file.path], environment: model.tools.environment, limit: 1 << 20).text }
             }.map { AlignmentStats.parse(idxstats: $0).contigs } ?? []
             let kept = yStats.filter { $0.mapped > 0 }.map { BuildDetector.canonical($0.name) }
-            check("the YFull file holds only Y and MT, indexed", !kept.isEmpty && Set(kept).isSubset(of: ["Y", "MT"])
+            check("the haplogroup data holds only Y and MT, indexed", !kept.isEmpty && Set(kept).isSubset(of: ["Y", "MT"])
                   && yfull.map { FileManager.default.fileExists(atPath: $0.path + ".bai") } == true, kept.joined(separator: ","))
         }
         // Any source to any target: FASTQ straight to T2T, and the CRAM realigned to GRCh37.
@@ -697,9 +744,15 @@ enum SelfTest {
             if let fastq = inputs.first(where: { $0.id == "fastq" }) {
                 let outcome = await runAlone(model, session: session.id) { model.startBuild(.t2t, from: fastq) }
                 let whole = model.workspace?.latest(.bamT2T)
+                // Written as a CRAM straight away (23 December 2026): no BAM beside it, its index and its reference with it.
+                check("a build is a CRAM with no BAM, in GenACGT-CRAM, indexed, and carries its reference", whole.map { made in
+                    made.url.isCRAM && made.url.deletingLastPathComponent().lastPathComponent.hasSuffix("GenACGT-CRAM")
+                        && FileManager.default.fileExists(atPath: made.path + ".crai") && model.workspace?.cramEmbeds[made.path] == true
+                        && model.workspace?.liveArtifacts(.bamT2T).contains { !$0.url.isCRAM && $0.url.lastPathComponent.contains("_T2T_") } == false
+                } ?? false, whole?.path ?? "none")
                 let header = whole.flatMap { model.workspace?.outputForensics[$0.path] }
                 check("FASTQ builds T2T directly with the aligner picked for it (minibwa)", whole?.url.lastPathComponent.contains("_T2T_") == true
-                      && model.engine(for: .t2t) == .minibwa && header?.aligner?.label.hasPrefix(model.engine(for: .t2t).title) == true, (whole?.url.lastPathComponent ?? "none") + " " + outcome)
+                      && model.engine(for: .t2t) == .bwaMem && header?.aligner?.label.hasPrefix(model.engine(for: .t2t).title) == true, (whole?.url.lastPathComponent ?? "none") + " " + outcome)
             }
             // Health reports read GRCh37 or GRCh38: with a GRCh37 genome here, no GRCh38 build is asked for.
             if let session = model.selectedSession, let workspace = model.workspace {
@@ -725,22 +778,19 @@ enum SelfTest {
             check("S-037 Make FASTQ offers the reads back out of a whole genome, never out of a part build",
                   state.actions.contains(.unalign) && !state.sources.isEmpty && state.sources.allSatisfy { !AssemblyPart.isPart($0.assembly) },
                   state.actions.map(\.rawValue).joined(separator: ",") + " from " + state.sources.map(\.assembly).joined(separator: ","))
-            model.chooseAligner(.bwaMem, for: .grch37)
-            let chosen = model.engine(for: .grch37)
-            model.chooseAligner(.minibwa, for: .grch37)
-            check("S-037 an aligner chosen in Build BAM is that build's aligner; GenACGT's own pick is kept as no choice",
-                  chosen == .bwaMem && model.alignerPreference.isEmpty && model.engine(for: .grch37) == .minibwa && model.engine(for: .t2t) == .minibwa,
-                  "\(chosen.title), kept \(model.alignerPreference)")
+            check("S-037 GRCh38 is built with minibwa, T2T with bwa-mem4",
+                  model.engine(for: .grch38) == .minibwa && model.engine(for: .t2t) == .bwaMem,
+                  "\(model.engine(for: .grch38).title), \(model.engine(for: .t2t).title)")
             check("S-037 a time reads as an estimate: to five minutes, hours when long",
                   AppModel.timeText(5_640) == "about 1 h 35 min" && AppModel.timeText(40) == "about 5 min" && AppModel.timeText(7_200) == "about 2 h")
             if let fastq = model.buildInputs(workspace, session: session).first(where: { $0.id == "fastq" }) {
                 let picks = [AppModel.BuildPick(target: .grch37, engine: .bwaMem), AppModel.BuildPick(target: .t2t, engine: .bwaMem)]
                 let estimate = model.buildEstimate(picks[0], from: fastq.source, in: workspace)
-                check("S-037 Build BAM says what a build takes on this Mac", (estimate?.seconds ?? 0) > 0 && (estimate?.threads ?? 0) > 0,
+                check("S-037 Build CRAM says what a build takes on this Mac", (estimate?.seconds ?? 0) > 0 && (estimate?.threads ?? 0) > 0,
                       estimate.map { "\($0.seconds) s on \($0.threads) threads" } ?? "no estimate")
                 await waitForRun(model)
                 let before = Set(((try? model.vault.runs(for: session.id)) ?? []).map(\.id))
-                model.startBuilds(picks, from: fastq)
+                model.startBuilds(picks, from: fastq, asBAM: true)   // as with ⌥: Export archives the BAM below
                 let waiting = model.runs.queue.map(\.title)
                 await waitForRun(model, seconds: 300)
                 model.workspace?.reloadRecords(vault: model.vault)
@@ -748,8 +798,8 @@ enum SelfTest {
                 await model.workspaceLoaded()
                 let made = ((try? model.vault.runs(for: session.id)) ?? []).filter { !before.contains($0.id) }
                 let header = model.workspace?.latest(.bam37).flatMap { model.workspace?.outputForensics[$0.path] }
-                check("S-037 Build BAM builds several, one after another, each with the aligner chosen for it",
-                      waiting == ["Build T2T with bwa mem"] && made.count == 2 && made.allSatisfy { $0.status == .succeeded }
+                check("S-037 Build CRAM builds several, one after another, each with the aligner chosen for it",
+                      waiting == ["Build T2T with bwa-mem4"] && made.count == 2 && made.allSatisfy { $0.status == .succeeded }
                       && header?.aligner?.label.hasPrefix("BWA-MEM") == true,
                       "queue \(waiting); " + made.map { "\($0.title): \($0.status.rawValue) \($0.message)" }.joined(separator: "; ") + "; \(header?.aligner?.label ?? "no header")")
             }
@@ -759,7 +809,7 @@ enum SelfTest {
            let bam = workspace.latest(.bam37), let source = model.alignedSources(workspace, session: session).first(where: { $0.url == bam.url }) {
             await waitForRun(model)
             let before = Set(((try? model.vault.runs(for: session.id)) ?? []).map(\.id))
-            model.startExportJobs([.init(title: "Cut Y and MT for YFull") { $0.startYFull(source) },
+            model.startExportJobs([.init(title: "Cut Haplogroup Data (Y and MT)") { $0.startYFull(source) },
                                    .init(title: "Archive as CRAM") { $0.startCRAM(bam) }])
             await waitForRun(model, seconds: 300)
             model.workspace?.reloadRecords(vault: model.vault)

@@ -69,7 +69,7 @@ extension AppModel {
         var followed: [(name: String, folder: URL)] = []
         var carried: [(name: String, from: URL, to: URL)] = []
         for artifact in workspace.artifacts where !artifact.isDeleted {
-            let target = folders.folder(for: artifact.stage)
+            let target = folders.folder(for: artifact.stage, file: artifact.url.lastPathComponent)
             let source = artifact.url
             // A test or snapshot store (APP_STORE) may point at real files: it moves only what lives in /tmp.
             if Store.isOverridden, !Store.isTemporary(source) { continue }
@@ -198,18 +198,35 @@ extension AppModel {
             guard FileManager.default.fileExists(atPath: file.path) else { continue }
             if item.isLab, workspace.artifacts.contains(where: { $0.url.lastPathComponent == file.lastPathComponent }) { continue }
             // Small files (a Y and MT cut) get a quiet index in the cache when read; a run is for genomes.
-            guard item.size > 2_000_000_000, !HaplogroupFinder.hasIndex(file), !offeredIndexes.contains(file.path),
+            guard item.size > 2_000_000_000, !HaplogroupFinder.hasIndex(file), HaplogroupFinder.cachedIndex(for: file) == nil,
+                  !offeredIndexes.contains(file.path),
                   item.forensics.isCoordinateSorted else { continue }
             // A CRAM too, before its reference is here: samtools index reads its containers' offsets and decodes no base, so
             // nothing is fetched (checked with no reference and REF_PATH empty, 5 December 2026), and whatever waits for the
             // reference starts the moment it comes.
             offeredIndexes.insert(file.path)
-            let cache = HaplogroupFinder.indexCache.appending(path: file.lastPathComponent + (file.isCRAM ? ".crai" : ".bai"))
+            // Made once (16 December 2026, the person's rule): the index kept in the database goes back beside the file.
+            if HaplogroupFinder.restoreIndexBeside(file) {
+                note(.made, "Index of \(file.lastPathComponent) put back from the database", "It was made before, for this file as it is now; nothing was read again.", session: id)
+                refreshWorkspace()
+                return
+            }
+            // A read-only disk: where every reader looks for it (under another name nothing found it, and each launch made it again).
+            let cache = HaplogroupFinder.cachedIndexURL(for: file)
             try? FileManager.default.createDirectory(at: HaplogroupFinder.indexCache, withIntermediateDirectories: true)
             runs.start(Pipelines.indexLabFile(file, size: item.size, elsewhere: cache, folders: folders, plan: hardware.plan, tools: tools),
                        session: id)
             return
         }
+    }
+
+    /// Every index beside the kit's BAMs and CRAMs, the lab's and GenACGT's, kept in the database (`HaplogroupFinder.keepIndexes`),
+    /// off the main thread. Not in a test store unless the files are in /tmp.
+    func keepIndexes(_ workspace: SessionWorkspace) {
+        let files = (workspace.alignedInputs.map { $0.files[0] } + workspace.liveArtifactURLs + workspace.unrecordedAlignments)
+            .filter { !Store.isOverridden || Store.isTemporary($0) }
+        guard !files.isEmpty else { return }
+        Task.detached(priority: .utility) { HaplogroupFinder.keepIndexes(of: files) }
     }
 
     func syncFileNames(_ id: UUID) {
@@ -223,7 +240,6 @@ extension AppModel {
         guard let moves = ArtifactNaming.moves(for: artifacts, to: kit(for: session)), !moves.isEmpty else { return }
         perform { try renameFiles(of: id, to: kit(for: session)) }
         workspace?.reloadRecords(vault: vault)
-        reloadSummaries()
     }
 
     /// Moves the files and updates their records and the run history; undoes the moves on failure.

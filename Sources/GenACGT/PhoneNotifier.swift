@@ -35,9 +35,10 @@ enum PhoneNotifier {
             process.standardError = errors
             process.standardOutput = FileHandle.nullDevice
             do { try process.run() } catch { return error.localizedDescription }
+            // Read before the wait: a tool that fills the pipe waits for its reader.
+            let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             process.waitUntilExit()
             guard process.terminationStatus != 0 else { return nil }
-            let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             if message.contains("-1743") || message.contains("not allowed") {
                 return "macOS did not let GenACGT control Messages. Allow it in System Settings › Privacy & Security › Automation."
             }
@@ -47,6 +48,6 @@ enum PhoneNotifier {
 
     static func tell(_ text: String) {
         guard let recipient else { return }
-        Task { if let why = await send(text, to: recipient) { AppModel.log.error("phone message: \(why, privacy: .public)") } }
+        Task { if let why = await send(text, to: recipient) { AppModel.log.error("phone message: \(why, privacy: .private)") } }
     }
 }

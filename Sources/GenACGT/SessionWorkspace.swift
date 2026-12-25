@@ -167,7 +167,15 @@ final class SessionWorkspace {
             if let f = outputForensics[artifact.path], let embedded = KitCard.fromHeader(comments: f.comments) { card.merge(embedded.carried) }
             if [.fastq, .fastqHG].contains(artifact.stage), let kept = KitCard.kept(with: artifact.url) { card.merge(kept.carried) }
         }
-        if let lab = labBAM { card.merge(KitCard.fromBAM(lab.forensics, input: lab.input)) }
+        if let lab = labBAM {
+            card.merge(KitCard.fromBAM(lab.forensics, input: lab.input))
+        } else if let made = alignedInputs.sorted(by: { $0.size > $1.size }).lazy.compactMap({ self.bamForensics($0) }).first(where: \.isAppBuild) {
+            // Only GenACGT's own build in Source (a kit copied or moved without the lab's file; 22 December 2026, the Wegen test
+            // kit named its build Lab_… with no lab): the card the build carries is the kit's, and its carried lines say who
+            // touched the reads before (`takeEarlierHands`).
+            if let embedded = KitCard.fromHeader(comments: made.comments) { card.merge(embedded.carried) }
+            KitCard.takeEarlierHands(made.labHeader, into: &card)
+        }
         card.merge(KitCard.fromFASTQ(fastqInputs.map { ($0, fastqForensics($0), readEstimates[$0.id]) }, deliveries: fastqInputs.compactMap { lanes[$0.id] }))
         // The lab's own counts and dates win over what an earlier card (kept with a FASTQ GenACGT made) estimated from file sizes.
         card.take(deliveries: fastqInputs.compactMap { lanes[$0.id] }, of: fastqInputs.count)
@@ -228,12 +236,29 @@ final class SessionWorkspace {
         return found
     }
 
+    /// The FASTA a file is exported with: its own, and for a build GenACGT doesn't know the one the folder shows first. None for
+    /// a known build whose genome isn't here: it is downloaded first, whatever other genomes the folder holds.
+    func exportReference(_ forensics: BAMForensics) -> ReferenceStatus? {
+        reference(matching: forensics) ?? (forensics.identity.build == nil ? reference : nil)
+    }
+
     /// The reference the Guardian shows first: GRCh37, else the largest.
     var reference: ReferenceStatus? { reference(for: .grch37) ?? references.first }
 
     /// The newest file of a stage that is still on disk.
     func latest(_ stage: ArtifactStage) -> ArtifactRecord? {
         artifacts.first { $0.stage == stage && !$0.isDeleted && FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// The same, a BAM: a build may be a CRAM already, which nothing archives.
+    func latestBAM(_ stage: ArtifactStage) -> ArtifactRecord? {
+        artifacts.first { $0.stage == stage && !$0.isDeleted && !$0.url.isCRAM && FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// The BAMs and CRAMs GenACGT recorded for the kit that are still here.
+    var liveArtifactURLs: [URL] {
+        artifacts.filter { !$0.isDeleted && ["bam", "cram"].contains($0.url.pathExtension.lowercased()) }.map(\.url)
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     func liveArtifacts(_ stage: ArtifactStage) -> [ArtifactRecord] {
@@ -284,9 +309,11 @@ final class SessionWorkspace {
             let data = tools.haplogroupData
             // 23andMe v5's GRCh37 panel: the build by position, and which chip it is (read once, only when a chip is read).
             let manifest = tools.chipManifest
+            let yfull = YFullData(folder: YFullDownloader.folder)
+            let yTree = yfull.isReady ? yfull.version : nil
             var unread: [ChipTest.File] = []
-            for file in found where chipSummaries[file.path]?.isCurrent != true {
-                if let kept = FileResults.read("chip", for: file.url), let summary = try? JSONDecoder().decode(ChipTest.Summary.self, from: kept), summary.isCurrent {
+            for file in found where chipSummaries[file.path]?.isCurrent(yTree: yTree) != true {
+                if let kept = FileResults.read("chip", for: file.url), let summary = try? JSONDecoder().decode(ChipTest.Summary.self, from: kept), summary.isCurrent(yTree: yTree) {
                     chipSummaries[file.path] = summary
                 } else {
                     unread.append(file)
@@ -296,7 +323,8 @@ final class SessionWorkspace {
                 // The panel (5 MB packed, 600,000 lines) is unpacked and parsed once for every chip file read here.
                 let summaries = await Task.detached { () -> [ChipTest.Summary?] in
                     let panel = manifest.flatMap(Gzip.text(of:)).map { SNPPanel.parse($0, name: "23andMe v5") }
-                    return unread.map { ChipTest.read($0, data: data, panel: panel) }
+                    let placeY = HaplogroupFinder.chipY(data: data, yfull: yfull)
+                    return unread.map { ChipTest.read($0, data: data, panel: panel, placeY: placeY) }
                 }.value
                 for (file, summary) in zip(unread, summaries) {
                     chipSummaries[file.path] = summary
@@ -456,7 +484,7 @@ final class SessionWorkspace {
 
     /// The Reference Genome folder's FASTAs, then any the lab or the person put beside the kit's files in Source (hg002's
     /// hs37d5.fa next to its BAM: read with it rather than a second copy downloaded, 25 November 2026). Those in Source
-    /// read the kit's files only: Build BAM does not offer them (`kitReferences`).
+    /// read the kit's files only: Build CRAM does not offer them (`kitReferences`).
     func loadReferences(_ session: WGSSession) {
         let shared: [URL] = session.folders[.reference].map { ReferenceGuardian.fastaFiles(in: $0.url) } ?? []
         let known = Set(shared.map { $0.standardizedFileURL.path })
@@ -517,16 +545,16 @@ final class SessionWorkspace {
 
     // MARK: Guardian per run kind
 
-    func findings(for kind: RunKind, session: WGSSession, input: BAMForensics? = nil, engine: AlignerEngine = .bwaMem,
-                  reference explicit: ReferenceStatus? = nil, hasSource: Bool = false) -> [GuardianFinding] {
+    static let noResultsFolder = GuardianFinding(level: .blocking, title: "No Results folder", detail: "Choose where GenACGT writes the outputs.")
+
+    func findings(for kind: RunKind, session: WGSSession, input: BAMForensics? = nil, engine: AlignerEngine = .minibwa,
+                  indexComes: Bool = false, reference explicit: ReferenceStatus? = nil, hasSource: Bool = false) -> [GuardianFinding] {
         var findings: [GuardianFinding] = []
-        if session.resultsFolder == nil {
-            findings.append(GuardianFinding(level: .blocking, title: "No Results folder", detail: "Choose where GenACGT writes the outputs."))
-        }
+        if session.resultsFolder == nil { findings.append(Self.noResultsFolder) }
         let reference = explicit ?? (kind == .alignT2T || kind == .extract ? self.reference(for: .t2t) : self.reference(for: .grch37) ?? (references.count == 1 ? references[0] : nil))
         switch kind {
         case .align:
-            // `hasSource`: Build BAM's From names reads already (a build of yours in Results is one), whatever Source holds.
+            // `hasSource`: Build CRAM's From names reads already (a build of yours in Results is one), whatever Source holds.
             if !hasSource && fastqInputs.isEmpty && labBAM == nil {
                 findings.append(GuardianFinding(level: .blocking, title: "No reads",
                     detail: "The Source folder has no FASTQ (paired by _R1/_R2) and no BAM or CRAM."))
@@ -546,7 +574,7 @@ final class SessionWorkspace {
                 findings.append(GuardianFinding(level: .blocking, title: "No BAM or CRAM files", detail: "The Source folder has no BAM or CRAM files."))
             }
         case .extract:
-            if fastqInputs.isEmpty && labBAM == nil && latest(.bam37) == nil && latest(.bamLab) == nil {
+            if fastqInputs.isEmpty && alignedInputs.isEmpty && latest(.bam37) == nil && latest(.bamLab) == nil && latest(.cram) == nil {
                 findings.append(GuardianFinding(level: .blocking, title: "No reads",
                     detail: "The candidates are picked from the reads: FASTQ, or a BAM or CRAM from the lab."))
             }
@@ -562,8 +590,8 @@ final class SessionWorkspace {
         case .cram:
             // A BAM GenACGT made, or the lab's own BAM in Source (archived as CRAM, the lab's file stays).
             let labBAM = alignedInputs.contains { $0.files[0].pathExtension.lowercased() == "bam" }
-            if latest(.bam37) == nil && latest(.bamT2T) == nil && !labBAM {
-                findings.append(GuardianFinding(level: .blocking, title: "No BAM to archive", detail: "Make a BAM-37 or BAM-T2T first."))
+            if latestBAM(.bam37) == nil && latestBAM(.bamT2T) == nil && !labBAM {
+                findings.append(GuardianFinding(level: .blocking, title: "No BAM to archive", detail: "This kit has no BAM. A build is written as a CRAM already."))
             }
         case .unalign:
             if alignedInputs.isEmpty && latest(.bam37) == nil && latest(.bamT2T) == nil {
@@ -571,14 +599,14 @@ final class SessionWorkspace {
             }
         case .yfull:
             if alignedInputs.isEmpty && latest(.bam37) == nil && latest(.bamT2T) == nil {
-                findings.append(GuardianFinding(level: .blocking, title: "No BAM or CRAM", detail: "Make a BAM-T2T (best for YFull) or BAM-37 first."))
+                findings.append(GuardianFinding(level: .blocking, title: "No BAM or CRAM", detail: "Build T2T (best for haplogroups) or GRCh38 first."))
             }
         case .export, .reheader, .repair, .index, .health, .pack:
             break
         }
-        findings += ReferenceGuardian.check(reference: reference, for: kind, engine: engine)
+        findings += ReferenceGuardian.check(reference: reference, for: kind, engine: engine, indexComes: indexComes)
         if kind.needsReferenceIndex, let reference, !referenceFolderWritable(reference),
-           !reference.hasFAI || (kind == .align && engine == .bwaMem && !reference.hasBWAIndex) {
+           !reference.hasFAI {
             findings.append(GuardianFinding(level: .blocking, title: "Reference folder is read-only",
                 detail: "GenACGT must write index files next to \(reference.fasta.lastPathComponent). Copy the reference to a folder you can write to."))
         }

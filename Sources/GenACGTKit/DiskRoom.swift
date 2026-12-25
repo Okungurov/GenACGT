@@ -13,20 +13,29 @@ public enum DiskRoom {
     /// and the parts and the output are less. 1.8 is the worst kit and an eighth more. 2.4 refused PersonC's rebuild with 385 GB
     /// free (370 GB asked for Temp, 77 more for the BAM on the same disk) where 182 GB was used in all.
     public static let wholeBuildPerGigabase: Double = 1.8e9
-    /// Sorted in bins (`SortBins`, 14 December 2026): the bins (the unsorted BAM's size) and then, as each sorted bin is read
-    /// and removed, the BAM growing in their place. Measured on a 104 Gbp Dante kit on an M5 Pro: 84 GB at the peak against
-    /// 179 GB sorted the old way (0.81 GB per gigabase against 1.72); 1.0 leaves the worst kit known an eighth more.
-    public static let binnedBuildPerGigabase: Double = 1.0e9
+    /// Sorted in bins (`SortBins`), from FASTQ, from a BAM or CRAM streamed in parts, or from its parts unpacked to disk: the bins, then
+    /// the result growing in their place. Whole builds with a CRAM on the same disk took, per gigabase, 1.12 (126 Gbp) and 1.05
+    /// (111 Gbp) streamed, 1.05 (95 Gbp) by parts on disk, 1.12 (85 Gbp) from FASTQ (23 and 24 December 2026): a ninth more than the worst.
+    /// Streamed had 1.35 of its own, from builds that wrote a BAM too (that is in `builtBAMPerGigabase`): a Mac was asked for 170 GB where 141 were used.
+    public static let binnedBuildPerGigabase: Double = 1.25e9
     public static let pickPerGigabase: Double = 0.9e9
-    /// A BAM or CRAM realigned in parts writes no whole unsorted BAM: the parts' FASTQ, then each part's unsorted and sorted BAM as the FASTQ
-    /// goes, and at the end the sorted parts beside the merged BAM. Measured: a whole build of a 46 GB, 104 Gbp BAM on an M5 Pro took 63.7 GB of
-    /// the disk at its peak (0.61 GB per gigabase, docs/measurements/runs.csv, 19 November 2026); a third more for other kits and labs.
-    public static let partsBuildPerGigabase: Double = 0.8e9
-
+    /// A BAM or CRAM realigned in parts without the bins writes no whole unsorted BAM: the parts' FASTQ, then each part's unsorted and sorted BAM as the FASTQ
+    /// goes, and at the end the sorted parts beside the merged BAM. Measured on 23 December 2026 (genacgt-measurements), Temp's peak
+    /// per gigabase: 1.55 for a 111 Gbp kit in 4 parts, 1.31 for a 126 Gbp one in 6, 1.03 for a 95 Gbp one in 6; an eighth more
+    /// than the worst. It was 0.8, from one kit of 19 November (0.61): a Mac with 100 GB free was told the 111 Gbp kit fits.
+    public static let partsBuildPerGigabase: Double = 1.75e9
     /// Bytes of the sorted, marked BAM a whole build leaves in Results per gigabase of reads: on the Temp's disk too it is
-    /// written while the sorted parts are still there. Measured: a 104 Gbp kit's GRCh38 BAM was 46.2 GB (0.44 GB per gigabase;
-    /// an M1 Pro with Temp and Results on its own SSD went from 104 GB free to 13 GB at the end, 19 November 2026).
-    public static let builtBAMPerGigabase: Double = 0.5e9
+    /// written while the sorted parts are still there. It goes by the lab's qualities: 0.44 for a 104 Gbp kit (46.2 GB, 19 November
+    /// 2026), 0.61, 0.82 and 0.83 for the 95, 111 and 126 Gbp ones (23 December 2026); an eighth more than the worst.
+    public static let builtBAMPerGigabase: Double = 0.95e9
+    /// The CRAM 3.1 a build leaves in place of the BAM: 0.30, 0.49 and 0.48 for the same three kits (23 December 2026), 50 to 60%
+    /// of the BAM; an eighth more than the worst.
+    public static let builtCRAMPerGigabase: Double = 0.55e9
+    /// The work and the result on one disk are never both at their most: the bins go as the BAM grows. The disk's own peak was
+    /// 0.68 to 0.70 of the two together in four whole builds (23 December 2026).
+    static let togetherShare = 0.7
+    /// What a run takes at its peak of the one disk its work and its result are on.
+    public static func atPeak(work: Int64, output: Int64) -> Int64 { max(work, output, Int64(Double(work + output) * togetherShare)) }
 
     /// Free space where `url` is, for files a user writes (the nearest folder that exists is asked: Temp may not be made yet).
     public static func free(at url: URL) -> Int64? {

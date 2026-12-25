@@ -49,6 +49,10 @@ public struct ResultsLayout: Sendable, Equatable {
         return kit.isEmpty ? base : kit + "-" + base
     }
     public func folder(for stage: ArtifactStage) -> URL { root.appending(path: folderName(for: stage), directoryHint: .isDirectory) }
+    /// The folder a file of that stage lies in: a build written as a CRAM keeps its build's stage and lies with the CRAMs.
+    public func folder(for stage: ArtifactStage, file: String) -> URL {
+        folder(for: stage.folderName == ArtifactStage.bam37.folderName && URL(fileURLWithPath: file).isCRAM ? .cram : stage)
+    }
 
 
     /// Whether a folder's name is a stage folder of GenACGT's, in either layout: never read as the lab's files.

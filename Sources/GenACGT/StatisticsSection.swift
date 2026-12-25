@@ -14,6 +14,8 @@ struct StatsSource: Identifiable {
     var assembly: String?
     /// A CRAM whose reference is not here yet: never read (samtools would fetch the reference), tried again when it turns up.
     var waitsForReference: Bool { url.isCRAM && reference == nil }
+    /// The lab's whole-genome VCF: haplogroups only, a preliminary call that any BAM or CRAM of the kit replaces.
+    var isGenomeVCF = false
 
     /// The lab's own files first, then what GenACGT made, newest first.
     /// Kept on the workspace until its files change (`SessionWorkspace.statsSources`).
@@ -69,7 +71,13 @@ extension StatsSource {
         if here.isEmpty, workspace.isBigYVCFSession, let vcf = workspace.bigYVCF {
             return StatsSource(url: vcf, build: .grch38)
         }
-        return here.max { HaploRank(of: $0) < HaploRank(of: $1) }
+        return here.max { HaploRank(of: $0) < HaploRank(of: $1) } ?? genomeVCF(workspace)
+    }
+
+    /// The lab's genome VCF in Source, read for haplogroups until the kit has a BAM or CRAM (22 December 2026).
+    static func genomeVCF(_ workspace: SessionWorkspace) -> StatsSource? {
+        guard let vcf = workspace.labGenomeVCF, !workspace.isChipSession, FileManager.default.fileExists(atPath: vcf.url.path) else { return nil }
+        return StatsSource(url: vcf.url, reference: workspace.reference(for: vcf.build)?.fasta, build: vcf.build, isGenomeVCF: true)
     }
 
     /// The file the mtDNA is read from (9 December 2026, the person's rule, as the Y's): the Y's own file (`forHaplogroups`,
@@ -109,6 +117,8 @@ struct HaploRank: Codable, Comparable {
 
     @MainActor
     init(of source: StatsSource) {
+        // Below every BAM and CRAM, a cut never measured (coverage 0) too.
+        if source.isGenomeVCF { self.init(t2t: false, coverage: -1, file: source.url.lastPathComponent, part: true); return }
         self.init(t2t: source.build == .t2t, coverage: source.artifact?.coverage ?? Self.measuredCoverage(source.url) ?? 0,
                   file: source.url.lastPathComponent, part: source.isPartBuild)
     }
@@ -312,8 +322,16 @@ struct StatsLoader: ViewModifier {
             // Haplogroups: their own file (T2T first). Kept results load; a call on an older YFull tree is found again.
             // A file without results is searched by the first analysis (above).
             .task(id: haplo?.id) {
-                await model.haploStore.loadKept(workspace.sessionID, vault: model.vault)
-                guard let haplo, !several else { return }
+                await model.loadKeptHaplogroups(workspace.sessionID)
+                guard !several else { return }
+                guard let haplo else {
+                    // Its files may not be read yet: with one here this task ends, and the file's own begins.
+                    while workspace.isLoading {
+                        do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+                    }
+                    model.placeKeptIfOlder(workspace.sessionID)
+                    return
+                }
                 model.haploStore.load(haplo)
                 if model.haploStore.isStale(haplo, treeVersion: model.yfull.data.version) { model.findHaplogroup(.y) }
             }
@@ -323,6 +341,7 @@ struct StatsLoader: ViewModifier {
             }
             .onChange(of: model.yfull.revision) {
                 if let haplo, !several, model.haploStore.isStale(haplo, treeVersion: model.yfull.data.version) { model.findHaplogroup(.y) }
+                if haplo == nil, !several, !workspace.isLoading { model.placeKeptIfOlder(workspace.sessionID) }
             }
             .onChange(of: haplo.flatMap { model.haploStore.results[$0.id] }) {
                 if let session = model.selectedSession { model.storeKitCard(for: session) }
@@ -345,7 +364,14 @@ struct StatsLoader: ViewModifier {
             }
             .sheet(isPresented: Binding(get: { store.showsTable }, set: { store.showsTable = $0 })) {
                 if let source, let stats = store.stats[source.id] {
-                    ChromosomeTable(title: source.url.lastPathComponent, stats: stats)
+                    ChromosomeTable(title: source.url.lastPathComponent, stats: stats).themed()
+                } else {
+                    VStack(spacing: Space.md) {
+                        Text(source.map { "The statistics of \($0.url.lastPathComponent) are not measured yet." } ?? "This kit has no BAM or CRAM to measure.")
+                            .font(.own(.callout))
+                        Button("Done") { store.showsTable = false }.keyboardShortcut(.defaultAction)
+                    }
+                    .padding(Space.lg).themed()
                 }
             }
     }
@@ -362,7 +388,7 @@ struct ChromosomeTable: View {
         let rows = showsOther ? stats.primary + stats.other : stats.primary
         VStack(spacing: 0) {
             Table(rows) {
-                TableColumn("Chromosome") { Text($0.name).monospaced() }
+                TableColumn("Chromosome") { Text($0.name) }
                     .width(min: 80, ideal: 100)
                 TableColumn("Length") { Text($0.length >= 1_000_000 ? String(format: "%.1f Mbp", Double($0.length) / 1e6) : String(format: "%.1f kbp", Double($0.length) / 1e3)).monospacedDigit() }
                     .width(min: 72, ideal: 88)

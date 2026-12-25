@@ -1,13 +1,14 @@
 import Foundation
 import GenACGTKit
 
-/// Runs one after another (Build BAM's several builds, Export's several jobs): each starts when the one before it succeeded.
+/// Runs one after another (Build CRAM's several builds, Export's several jobs): each starts when the one before it succeeded.
 extension AppModel {
-    /// A step of a chain (`chain`: Build BAM, Export): started after the run before it
+    /// A step of a chain (`chain`: Build CRAM, Export): started after the run before it
     /// succeeded. A step that starts no run within seconds (a refusal, a missing file) stops the chain, on screen, so
     /// nobody waits for nothing; the runs that went are the kit's history.
+    /// The step is the kit's that is open when it is queued, and starts there (`onKit`).
     func chainStep(_ title: String, chain: String, _ start: @escaping (AppModel) -> Void) {
-        runs.enqueue(title) { [weak self] in
+        runs.enqueue(title, session: selectedSessionID) { [weak self] in
             guard let self else { return }
             self.errorMessage = nil
             // The run before wrote its files to the vault; the page reloads them only when it redraws, after this step
@@ -19,6 +20,14 @@ extension AppModel {
                 // An export first gathers its panel's sites (seconds): a step that ran nothing after 30 s did not start.
                 // One that ran and already ended (a Y and MT cut takes seconds) moved the history on.
                 try? await Task.sleep(for: .seconds(30))
+                // A build first downloads the genome or the index it lacks (minutes): it starts by itself once they are in.
+                var waited = false
+                while let self, self.runs.historyVersion == ended, !self.runs.isRunning,
+                      self.indexDownloads.isWorking || self.referenceDownloads.isWorking {
+                    waited = true
+                    try? await Task.sleep(for: .seconds(15))
+                }
+                if waited { try? await Task.sleep(for: .seconds(15)) }
                 guard let self, !self.runs.isRunning, !self.runs.isAdvancing, self.runs.historyVersion == ended else { return }
                 self.chainStopped("\(title) did not start" + (self.errorMessage.map { ": \($0)" } ?? ""), chain: chain)
             }
@@ -72,9 +81,11 @@ extension AppModel {
             guard let manifest = panel.manifest(for: build, chain: chain)?.manifest else {
                 return chainStopped("\(entry.title) does not fit \(build.short)", chain: "Export")
             }
-            startExport(Pipelines.ExportRequest(bam: bam.url, contigs: forensics.contigs, build: build, reference: reference,
-                                                manifest: manifest, manifestName: entry.title, outputs: outputs, sex: nil,
-                                                kit: kit, coverage: bam.coverage))
+            let request = Pipelines.ExportRequest(bam: bam.url, contigs: forensics.contigs, build: build, reference: reference,
+                                                  manifest: manifest, manifestName: entry.title, outputs: outputs, sex: nil,
+                                                  kit: kit, coverage: bam.coverage)
+            // The panel took seconds to read: another kit may be open by now.
+            await onKit(session.id) { startExport(request) }
         }
     }
 

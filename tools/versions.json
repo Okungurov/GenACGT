@@ -9,15 +9,18 @@
       "version": "1.25",
       "checked": "23 November 2026: HG002 chromosome 20 and the unit tests; 5 December 2026: rebuilt with libdeflate 1.26 inside htslib, the 98,028 calls of HG002 chromosome 20 the same (md5); 6 December 2026: rebuilt with libdeflate 1.27"
     },
-    "bwa": {
-      "version": "0.7.19",
-      "checked": "23 November 2026: CHM13 index byte-identical to the archive built with 0.7.17"
-    },
     "minibwa": {
       "version": "r429",
       "output": "0.7-r429-dirty",
       "commit": "18bd00a",
       "checked": "23 November 2026: HG002 chromosome 20 against r421; hs37d5 index byte-identical to r421"
+    },
+    "samtools-rs": {
+      "version": "0.2.3",
+      "output": "bcftools 1.25 (samtools-rs 0.2.3)",
+      "commit": "8423fa9",
+      "use": "every samtools and bcftools command and minibwa map, unless turned off in Developer › Bundled Tools, and every minibwa index; built from source at the commit, or its own release's programs with SAMTOOLS_RS_DIR, as GenACGT's releases are (docs/TOOLS.md)",
+      "checked": "14 December 2026: 0.1.1 on real genomes (HG002 60x on hs37d5 through GenACGT's export, HG002 on T2T, a Dante kit on GRCh38.d1.vd1, chromosomes 20, X, Y and MT of nine labs' kits): every gVCF the same as bcftools'; its 17-24 s of system time a piece (one read of the FASTA a line) fixed in 0.1.2. 15 December 2026, 0.1.3 (its release workflow): gecube/hts-conformance ef59ab0, slice 5 (bcftools mpileup, call and mpileup-call with GenACGT's arguments, gVCF included, on a plain and a bgzipped reference) 820 of 820 the same as bcftools 1.25, and again with SAMTOOLS_RS_ACCEL=all; slices 1-6 111,519 of 111,534, the 15 others known. 17 December 2026, 0.1.5 (its release archive, SHA-256 checked) on an M5 Pro and an M1 Pro: every command GenACGT runs 32 of 32 the same; gVCF pieces of chr20 (SAMTOOLS_RS_ACCEL=all) from Sequencing.com, Nebula and tellmeGen CRAMs the same record for record at 55-64% of bcftools' time (docs/TOOLS.md). 18 December 2026, 0.1.6 (archive SHA-256 7c18258e…): every command GenACGT runs 39 of 40 the same on the M5 (CRAM output, samtools mpileup and coverage, bcftools convert --gvcf2vcf now included; the one difference: CRAM bytes without threads), gVCF pieces of six CRAMs the same, minibwa the same SAM at every --mem and --profile. 19 December 2026, 0.1.7 (archive SHA-256 checked) on the M5: every command GenACGT runs 39 of 39 the same, times as 0.1.6 (the gVCF piece 33.5 s both); minibwa map the same SAM as 0.1.6 and the C minibwa at 6.5-7.3% less CPU (1M pairs of Sequencing.com, tellmeGen, Nebula). 20 December 2026, 0.1.8 (archive SHA-256 checked) on the M5: 39 of 39 the same, CRAM flagstat 6.9 s as samtools (0.1.7 8.1); minibwa map the same SAM and speed as 0.1.7; map --rs-fixmate the same records as map | fixmate -m. 22 December 2026, 0.2.2 (archive SHA-256 8105cedb… checked) on the M5: 45 of 45 the same, now with bcftools consensus, view -M -L and cat -r of a CRAM (chrY, chrM and a range cut out without decoding, the same bytes). 23 December 2026, 0.2.3 (archive SHA-256 071c2715… checked) on the M1 Pro: 45 of 45 the same"
     },
     "htslib": {
       "version": "1.25",
@@ -48,6 +51,12 @@
       "version": "1.1.1",
       "downloaded": "Settings › Health, pip into GenACGT's Python (Kit Cyrius.requirements, every package pinned)",
       "checked": "3 December 2026: installed and run with /usr/bin/python3 3.9.6"
+    },
+    "bwa-mem4": {
+      "version": "4.5.0",
+      "commit": "a7d3129",
+      "use": "Build CRAM's second aligner and the T2T of the haplogroup data, in bwa mem's place; built from source with scripts/patches/bwa-mem4-4.5.0.patch",
+      "checked": "24 and 25 December 2026: the pairs of the haplogroup data of a 27.5x kit (5M) and 1M single reads on T2T, the same records as bwa 0.7.19 byte for byte; a 36x kit's haplogroup data on T2T against bwa mem's whole genome: no marker under 4 reads"
     }
   },
   "indexes": [
@@ -76,28 +85,18 @@
       "checked": "23 November 2026: fresh r429 build of CHM13 matches the archive byte for byte"
     },
     {
-      "archive": "chm13v2.0.fa.bwa.tar.xz",
-      "built_with": "bwa 0.7.17-r1188",
-      "same_bytes_with": [
-        "bwa 0.7.19-r1273"
-      ],
-      "checked": "23 November 2026: fresh 0.7.19 build matches the archive byte for byte"
+      "archive": "GCA_000001405.15_GRCh38_no_alt_analysis_set.fna.bwa-mem4.tar.xz",
+      "built_with": "bwa-mem4 4.5.0",
+      "same_bytes_with": [],
+      "checked": "25 December 2026: .pac, .ann and .amb by bwa-mem4 4.5.0; the .bwt.2bit.64 by tools/bwt2mem4.c from bwa 0.7.19's index, the way that gives T2T's byte for byte"
     },
     {
-      "archive": "chm13v2.0.fa.bwa.slim.tar.xz",
-      "built_with": "bwa 0.7.17-r1188",
+      "archive": "chm13v2.0.fa.bwa-mem4.tar.xz",
+      "built_with": "bwa-mem4 4.5.0",
       "same_bytes_with": [
-        "bwa 0.7.19-r1273"
+        "bwa 0.7.19 index, then tools/bwt2mem4.c"
       ],
-      "checked": "23 November 2026: a fresh 0.7.19 build of CHM13 gives the five files of chm13v2.0.fa.bwa.tar.xz byte for byte; 24 November 2026: this slim archive (.bwt and .sa, the rest made again with bwa fa2pac) downloaded from Zenodo version 2 unpacks to those five files byte for byte (docs/measurements/runs.csv)"
-    },
-    {
-      "archive": "GCA_000001405.15_GRCh38_no_alt_analysis_set.fna.bwa.slim.tar.xz",
-      "built_with": "bwa 0.7.19-r1273",
-      "same_bytes_with": [
-        "bwa 0.7.19-r1273"
-      ],
-      "checked": "24 November 2026: built with the bundled bwa 0.7.19-r1273 itself (docs/INDEXES.md)"
+      "checked": "25 December 2026: the index made by bwt2mem4 from bwa's matches the archived one byte for byte"
     }
   ],
   "follow": [
@@ -132,10 +131,10 @@
       "repo": "ebiggers/libdeflate"
     },
     {
-      "name": "bwa",
-      "ours": "0.7.19",
+      "name": "bwa-mem4",
+      "ours": "4.5.0",
       "source": "github-release",
-      "repo": "lh3/bwa"
+      "repo": "IPNP-BIPN/bwa-mem4"
     },
     {
       "name": "minibwa",
@@ -143,6 +142,12 @@
       "source": "github-commit",
       "repo": "lh3/minibwa",
       "branch": "master"
+    },
+    {
+      "name": "samtools-rs",
+      "ours": "0.2.3",
+      "source": "github-release",
+      "repo": "gecube/samtools-rs"
     },
     {
       "name": "pharmcat",

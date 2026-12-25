@@ -27,15 +27,19 @@ struct LaneCheckRow: View {
         if pairs.count > 1 || workspace.lanes.count > 0 && !pairs.isEmpty {
             let summary = summary
             HStack(spacing: Space.sm) {
-                Image(systemName: icon(summary.verdict)).foregroundStyle(color(summary.verdict))
-                Text("Lanes").font(.subheadline.weight(.semibold))
-                Text(summary.text).font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.tail)
+                if summary.verdict == .poor {
+                    Image(systemName: icon(summary.verdict)).modifier(WarningSign())
+                } else {
+                    Image(systemName: icon(summary.verdict)).foregroundStyle(color(summary.verdict))
+                }
+                Text(Palette.bases(in: "Lanes")).font(.strong(.subheadline))
+                Text(summary.text).font(.own(.caption)).foregroundStyle(.secondary).lineLimit(2).truncationMode(.tail)
                 Spacer(minLength: 0)
                 if running {
                     ProgressView().controlSize(.small)
                 } else if !summary.toCheck.isEmpty {
                     Button("Check All MD5…") { run(summary.toCheck) }
-                        .controlSize(.small)
+                        .smallControls()
                         .help("Read every lane file once and compare it with the lab’s sum: a complete download has every byte")
                 }
             }
@@ -43,8 +47,7 @@ struct LaneCheckRow: View {
             .background(RoundedRectangle(cornerRadius: 8).fill(.background))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
             .clipShape(RoundedRectangle(cornerRadius: 8))
-            .gridProbe("lane-check", area: "session", edge: "set-in")
-            .padding(.leading, Space.xl)
+            .gridProbe("lane-check", area: "session", edge: "lead")  // one left edge with Source (21 December 2026, the person: the set-in step read as crooked)
         }
     }
 

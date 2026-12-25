@@ -1,4 +1,5 @@
 #!/bin/bash
+[ -r "$HOME/.config/genacgt/places.sh" ] && . "$HOME/.config/genacgt/places.sh"   # the person's places (data home, other Macs), outside the repository
 # minibwa against bwa mem on HG002's whole genome, scored against the truth: GIAB's 60x HG002 BAM halved to 30x,
 # realigned to hs37d5 both ways with GenACGT's own commands (collate | fastq | aligner | fixmate | unsorted BAM, sort,
 # markdup, index), its variants called as the genome VCF calls them (20 Mb pieces side by side, mpileup -q 20 -Q 20 |
@@ -7,18 +8,18 @@
 # reads hardest). chr20 alone (aligners_chr20.sh) aligns only the reads GIAB put on chr20; here every read has the
 # whole genome to go to.
 #
-# Usage: tools/validate/hg002_wgs.sh [data folder] [ways…]   (default /Volumes/External/validation/HG002-wgs, both ways)
+# Usage: tools/validate/hg002_wgs.sh [data folder] [ways…]   (default <GENACGT_DATA_HOME>/validation/HG002-wgs, both ways)
 # Needs: hs37d5.fa (bwa's index beside it) and hs37d5.chr.fa (minibwa's .mbw) in REF_DIR; the truth files of
-# hg002_chr20.sh in ~/GenACGT-data/WGS/validation/HG002. Downloads GIAB's BAM (126 GB) and CMRG's files into the data folder.
-# Temp: TEMP_DIR (default ~/GenACGT-data/WGS/temp, the internal SSD). Writes <way>/final.bam, calls, result_*.json, summary.tsv.
+# hg002_chr20.sh in the data home's hg002-chr20 (tools/data.sh path hg002-chr20). Downloads GIAB's BAM (126 GB) and CMRG's files into the data folder.
+# Temp: TEMP_DIR (default ~/1DNA/WGS/temp, the internal SSD). Writes <way>/final.bam, calls, result_*.json, summary.tsv.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-out="${1:-/Volumes/External/validation/HG002-wgs}"; shift || true
+out="${1:-${GENACGT_DATA_HOME:?set it in ~/.config/genacgt/places.sh}/validation/HG002-wgs}"; shift || true
 ways=("${@:-minibwa bwa}"); ways=(${ways[@]})
 bin="${GENACGT_BIN_DIR:-/Applications/GenACGT.app/Contents/Resources/BundledResources/bin}"
-refdir="${REF_DIR:-$HOME/GenACGT-data/WGS/ref/genomes}"
-truthdir="$HOME/GenACGT-data/WGS/validation/HG002"
-temp="${TEMP_DIR:-$HOME/GenACGT-data/WGS/temp}"
+refdir="${REF_DIR:-$HOME/1DNA/WGS/ref}"
+truthdir="$("$(cd "$(dirname "$0")" && pwd)/../data.sh" path hg002-chr20)"
+temp="${TEMP_DIR:-$HOME/1DNA/WGS/temp}"
 S="$bin/samtools"; B="$bin/bcftools"
 cores=$(sysctl -n hw.ncpu); threads="${THREADS:-$((cores - 1))}"; sort_threads=12; sort_mem="${SORT_MEM:-1200M}"
 giab=https://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab

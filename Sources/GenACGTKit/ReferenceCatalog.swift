@@ -72,7 +72,7 @@ public enum ReferenceCatalog {
     public static var main: [ReferenceDownload] { all.filter { suggested.contains($0.fileName) } }
 
     /// Every genome GenACGT can download: the catalog's, then each known reference with a source (hs38DH, UCSC hg38, the
-    /// GDC's, T2T's Y-masked copies…), so Settings › References lists them all, ready to download, before a lab's file asks.
+    /// GDC's, T2T's Y-masked copies…), so Settings › Genomes lists them all, ready to download, before a lab's file asks.
     public static var downloadable: [ReferenceDownload] {
         var seen = Set(all.map(\.fileName))
         return all + KnownReferences.shared.compactMap(\.download).filter { seen.insert($0.fileName).inserted }

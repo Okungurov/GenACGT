@@ -8,7 +8,7 @@ extension AppModel {
     // MARK: Runs
 
     var toolSet: ToolSet? {
-        switch ToolSet.from(tools.tools, environment: tools.environment) {
+        switch ToolSet.from(tools.tools, environment: tools.environment, carried: tools.port) {
         case .success(let set): return set
         case .failure(let error):
             errorMessage = error.localizedDescription
@@ -23,18 +23,22 @@ extension AppModel {
     }
 
     /// Context every run needs; nil (with an alert) when something is missing.
-    func runContextForSources(work: Int64 = 0, output: Int64 = 0, what: String? = nil) -> (WGSSession, SessionWorkspace, RunFolders, ToolSet)? { runContext(work: work, output: output, what: what) }
+    func runContextForSources(work: Int64 = 0, output: Int64 = 0, what: String? = nil, goingOn cut: CarryOn.Cut? = nil) -> (WGSSession, SessionWorkspace, RunFolders, ToolSet)? {
+        runContext(work: work, output: output, what: what, goingOn: cut)
+    }
 
     /// - Parameter work: bytes the run writes into Temp (`DiskRoom`): checked against the room there before it starts.
     /// - Parameter output: bytes its result writes into Results, counted too when Results is on Temp's disk.
-    private func runContext(work: Int64 = 0, output: Int64 = 0, what: String? = nil) -> (WGSSession, SessionWorkspace, RunFolders, ToolSet)? {
+    /// - Parameter cut: the build goes on from this one, in its folder (`roomToGoOn`).
+    private func runContext(work: Int64 = 0, output: Int64 = 0, what: String? = nil, goingOn cut: CarryOn.Cut? = nil) -> (WGSSession, SessionWorkspace, RunFolders, ToolSet)? {
         guard !runs.isRunning, let session = selectedSession, let workspace else { return nil }
         guard let folders = workspace.folders(for: session) else {
             // No Results folder, and the Reads folder is read-only: ask where to save, starting at the reads.
             askForResultsFolder(session)
             return nil
         }
-        guard let tools = toolSet, let roomy = roomForWork(work, output: output, in: folders, session: session, what: what) else { return nil }
+        guard let tools = toolSet, let roomy = cut.map({ roomToGoOn($0, work: work, output: output, in: folders, what: what) })
+                ?? roomForWork(work, output: output, in: folders, session: session, what: what) else { return nil }
         return (session, workspace, roomy, tools)
     }
 
@@ -46,7 +50,7 @@ extension AppModel {
     func roomForWork(_ work: Int64, output: Int64 = 0, in folders: RunFolders, session: WGSSession, what: String? = nil) -> RunFolders? {
         guard let chosen = fitWork(work, output: output, in: folders, session: session, what: what) else { return nil }
         // What the run will take on its work's disk, for the bottom bar: a frame of that size, filled as it is written.
-        let need = DiskRoom.sameDisk(chosen.scratch, chosen.results) ? work + output : work
+        let need = DiskRoom.sameDisk(chosen.scratch, chosen.results) ? DiskRoom.atPeak(work: work, output: output) : work
         if need > 0, let free = DiskRoom.free(at: chosen.scratch) {
             workReservation = WorkReservation(folder: chosen.scratch, bytes: need, freeAtStart: free)
         }
@@ -55,11 +59,11 @@ extension AppModel {
 
     private func fitWork(_ work: Int64, output: Int64, in folders: RunFolders, session: WGSSession, what: String?) -> RunFolders? {
         let oneDisk = DiskRoom.sameDisk(folders.scratch, folders.results)
-        let need = oneDisk ? work + output : work
+        let need = oneDisk ? DiskRoom.atPeak(work: work, output: output) : work
         guard need > 0, let free = DiskRoom.free(at: folders.scratch), free < need else { return folders }
         let size = { (bytes: Int64) in bytes.formatted(.byteCount(style: .file)) }
         let there = oneDisk ? nil : DiskRoom.free(at: folders.results)
-        if let there, there >= work + output {
+        if let there, there >= DiskRoom.atPeak(work: work, output: output) {
             // Temp is the Mac's own SSD and the work would go to a USB disk or flash drive: several times slower (a FASTQ unpack at
             // 25 MB/s against a few hundred), so the person decides, never a silent move. An NVMe disk on Thunderbolt writes at
             // internal speeds and is used with no question (27 November 2026: the M1's 2TB on Thunderbolt was called slower).
@@ -73,7 +77,7 @@ extension AppModel {
                     + "the run can take several times longer. Freeing space on the Mac’s disk first makes it fast."
                 alert.addButton(withTitle: "Use the Slower Disk")
                 alert.addButton(withTitle: "Cancel")
-                guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+                guard answersFirstButton(alert) else { return nil }
             }
             runs.noteNextRun("Temp is short of room: the run needs about \(size(need)) for its work and Temp (\(folders.scratch.path)) has \(size(free)) free, "
                              + "so its work goes beside Results this time (\(size(there)) free there).")
@@ -93,7 +97,7 @@ extension AppModel {
                     + ": the run can take several times longer."
                 alert.addButton(withTitle: "Use the Slower Disk")
                 alert.addButton(withTitle: "Cancel")
-                guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+                guard answersFirstButton(alert) else { return nil }
             }
             runs.noteNextRun("Temp is short of room: the run needs about \(size(work)) for its work and Temp (\(folders.scratch.path)) has \(size(free)) free, "
                              + "so its work goes into the Reference folder's disk this time (\(reference.path), \(size(room)) free).")
@@ -137,26 +141,38 @@ extension AppModel {
         return min(6, max(4, hardware.profile.totalCores / 3))
     }
 
+    /// No read of the sample is paired: the build then puts no mates together (`AlignRequest.singleReads`).
+    func hasSingleReads(_ source: Pipelines.AlignSource) -> Bool {
+        if case .bam(let url, _) = source { pairedShare(of: url) == 0 } else { false }
+    }
+
     /// The share of a BAM's or CRAM's primary reads that are paired: its statistics' read sample, else what `readPairedShares` read
     /// of the file when the session loaded. GenACGT's own BAM of a FASTQ kit (PersonC's) has no statistics, since the first analysis
-    /// reads the lab's files, and was unpacked in one pipe for it. Reads no file: Build BAM's sheet asks it while drawing (its Temp
+    /// reads the lab's files, and was unpacked in one pipe for it. Reads no file: Build CRAM's sheet asks it while drawing (its Temp
     /// line), and a Process waited for there hung the window on a slow disk (and a view must start none).
     func pairedShare(of url: URL) -> Double? {
         statsStore.stats[url.path]?.sample?.pairedShare ?? pairedShares[url.path]
     }
 
     /// Reads the paired share of the session's BAMs that have no statistics, off the main thread: the first 2,000 primary reads
-    /// of each (a fraction of a second). A CRAM is not read here (it would fetch its reference).
+    /// of each (a fraction of a second). A CRAM is read only with its reference here or embedded (else it would fetch it).
     func readPairedShares(_ workspace: SessionWorkspace, session: WGSSession) async {
         guard let samtools = toolSet?.samtools else { return }
         let environment = toolSet?.environment ?? [:]
-        let files = alignedSources(workspace, session: session).map(\.url).filter { url in
-            !url.isCRAM && statsStore.stats[url.path]?.sample == nil && pairedShares[url.path] == nil && !pairedShareReads.contains(url.path)
+        // A CRAM only when its reference is here already (or embedded), read with it: then nothing is fetched. Leaving every CRAM out
+        // made a CRAM built before its statistics were read unpack in one pipe (19 December 2026: tellmeGen's 38.6x CRAM took
+        // 1 h 58 min at 6 cores and swapped 8 GB, where Wegen's and Nebula's, whose statistics had come, took 37-49 min in six parts).
+        let sources = alignedSources(workspace, session: session).filter { source in
+            let url = source.url
+            return (!url.isCRAM || !source.waitsForReference) && statsStore.stats[url.path]?.sample == nil
+                && pairedShares[url.path] == nil && !pairedShareReads.contains(url.path)
         }
-        for url in files {
+        for source in sources {
+            let url = source.url
+            let referenceArgs = url.isCRAM ? (source.reference.map { ["-T", $0.path] } ?? []) : []
             pairedShareReads.insert(url.path)
             let share = await Task.detached(priority: .utility) {
-                let head = ForensicsReader.output(samtools, ["view", "-F", "0x900", url.path], environment: environment, limit: 4 << 20, lines: 2000)
+                let head = ForensicsReader.output(samtools, ["view", "-F", "0x900"] + referenceArgs + [url.path], environment: environment, limit: 4 << 20, lines: 2000)
                 return AlignmentStats.sample(samLines: head.text).map(\.pairedShare)
             }.value
             pairedShareReads.remove(url.path)
@@ -200,16 +216,19 @@ extension AppModel {
         }
     }
 
-    /// Temp a whole-genome build of these reads writes (`DiskRoom.wholeBuildPerGigabase`; a BAM or CRAM unpacked in parts, `partsBuildPerGigabase`).
+    /// Temp a whole-genome build of these reads writes: in bins, else in parts (a BAM or CRAM), else with one unsorted BAM (`DiskRoom`).
     func wholeBuildWork(_ source: Pipelines.AlignSource?) -> Int64 {
-        let perGigabase = source.map { unpackParts(of: $0) > 1 } == true ? DiskRoom.partsBuildPerGigabase
-            : SortBins.locate() != nil ? DiskRoom.binnedBuildPerGigabase : DiskRoom.wholeBuildPerGigabase
+        let inParts = source.map { unpackParts(of: $0) > 1 } == true
+        let inBins = SortBins.locate() != nil && (!inParts || SortBins.streamsParts() || SortBins.binsForParts())
+        let perGigabase = inBins ? DiskRoom.binnedBuildPerGigabase : inParts ? DiskRoom.partsBuildPerGigabase : DiskRoom.wholeBuildPerGigabase
         return gigabases(source).map { Int64($0 * perGigabase) } ?? 0
     }
 
-    /// The BAM a whole-genome build of these reads leaves in Results (`DiskRoom.builtBAMPerGigabase`).
-    func wholeBuildOutput(_ source: Pipelines.AlignSource?) -> Int64 {
-        gigabases(source).map { Int64($0 * DiskRoom.builtBAMPerGigabase) } ?? 0
+    /// The CRAM a whole-genome build of these reads leaves in Results (`DiskRoom.builtCRAMPerGigabase`), or its BAM
+    /// (`DiskRoom.builtBAMPerGigabase`).
+    func wholeBuildOutput(_ source: Pipelines.AlignSource?, asBAM: Bool = false) -> Int64 {
+        let perGigabase = Self.buildsCRAM && !asBAM ? DiskRoom.builtCRAMPerGigabase : DiskRoom.builtBAMPerGigabase
+        return gigabases(source).map { Int64($0 * perGigabase) } ?? 0
     }
 
 
@@ -225,7 +244,8 @@ extension AppModel {
         // The aligner's index stays in memory the whole time: count it as fixed memory for the RAM guard.
         let fasta = UInt64(InputScanner.size(reference.fasta))
         let indexBytes: UInt64 = switch engine {
-        case .bwaMem: reference.bwaIndexBytes > 0 ? reference.bwaIndexBytes : fasta * 2
+        // bwa-mem4 at its peak on T2T: 8.7 to 9.8 GB in all, its batch with it (24 December 2026).
+        case .bwaMem: fasta * 5 / 2
         // The index file itself when it is here (its .mbw is what minibwa holds: 6.97 GB for GRCh38, 7.1 GB resident on the M1);
         // three times the FASTA only before it is built. Three times was 9.4 GB and left a 16 GB Mac one thread (1 December 2026).
         case .minibwa:
@@ -285,7 +305,7 @@ extension AppModel {
     }
 
     /// The reads the candidates are picked from: the lab's FASTQ (joined lanes when made), else the lab's BAM or CRAM
-    /// (realigned, a CRAM read with its reference), else GenACGT's own whole-genome BAM.
+    /// (realigned, a CRAM read with its reference), else GenACGT's own whole genome, a BAM or a CRAM.
     func candidateReads(_ workspace: SessionWorkspace) -> (source: Pipelines.AlignSource, reference: URL?)? {
         let lanes = fastqLanes(workspace)
         if !lanes.isEmpty { return (.fastq(lanes), nil) }
@@ -294,20 +314,21 @@ extension AppModel {
             if !file.isCRAM { return (.bam(file, size: lab.input.size), nil) }
             if let fasta = workspace.reference(matching: lab.forensics)?.fasta { return (.bam(file, size: lab.input.size), fasta) }
         }
-        if let bam = workspace.latest(.bam37) ?? workspace.latest(.bamLab) { return (.bam(bam.url, size: InputScanner.size(bam.url)), nil) }
-        return nil
+        guard let session = selectedSession, session.id == workspace.sessionID else { return nil }
+        let whole = alignedSources(workspace, session: session).filter { !AssemblyPart.isPart($0.assembly) && !$0.waitsForReference }
+        return (whole.first { !$0.isT2T } ?? whole.first).map { (.bam($0.url, size: InputScanner.size($0.url)), $0.url.isCRAM ? $0.reference : nil) }
     }
 
-    /// The kit's whole-genome T2T BAM, sorted and indexed (not a candidates' or a Y and MT cut's build).
-    func wholeT2TBAM(_ workspace: SessionWorkspace) -> URL? {
-        workspace.liveArtifacts(.bamT2T).lazy.filter { $0.assembly == "T2T" }.map { URL(fileURLWithPath: $0.path) }
-            .first { FileManager.default.fileExists(atPath: $0.path) && FileManager.default.fileExists(atPath: $0.path + ".bai") }
+    /// The kit's whole-genome T2T build, a BAM or a CRAM, sorted and indexed (not a candidates' or a Y and MT cut's build).
+    func wholeT2T(_ workspace: SessionWorkspace) -> URL? {
+        (workspace.liveArtifacts(.bamT2T) + workspace.liveArtifacts(.cram)).lazy.filter { $0.assembly == "T2T" }.map(\.url)
+            .first { FileManager.default.fileExists(atPath: $0.path) && FileManager.default.fileExists(atPath: $0.path + ($0.isCRAM ? ".crai" : ".bai")) }
     }
 
-    /// FASTQ-hg: the pairs minibwa puts on T2T's Y, MT, and X-transposed region, for bwa mem's T2T build and YFull.
+    /// FASTQ-hg: the pairs minibwa puts on T2T's Y, MT, and X-transposed region, for bwa-mem4's T2T build and YFull.
     func startExtract() {
-        // From a T2T BAM only the candidates' collate parts are written (a few GB); else the whole alignment, unsorted.
-        let work = workspace.flatMap { wholeT2TBAM($0) }.map { _ in Int64(5) << 30 }
+        // From a T2T build only the candidates' collate parts are written (a few GB); else the whole alignment, unsorted.
+        let work = workspace.flatMap { wholeT2T($0) }.map { _ in Int64(5) << 30 }
             ?? workspace.flatMap { candidateReads($0) }.flatMap { gigabases($0.source) }.map { Int64($0 * DiskRoom.pickPerGigabase) } ?? 0
         guard let (session, workspace, folders, tools) = runContext(work: work) else { return }
         guard tools.minibwa != nil else {
@@ -318,9 +339,11 @@ extension AppModel {
             errorMessage = "Put the T2T FASTA (chm13v2.0.fa) into the Reference Genome folder: the candidates are picked on it."
             return
         }
-        // A whole-genome T2T BAM of the kit (sorted, indexed) already holds the pick's alignment: taken from it in minutes.
-        if let bam = wholeT2TBAM(workspace) {
-            runs.start(Pipelines.extractCandidates(fromT2T: bam, kit: kit(for: session), coverage: kitCard(for: session).coverage,
+        // A whole-genome T2T build of the kit (sorted, indexed) already holds the pick's alignment: taken from it in minutes.
+        if let bam = wholeT2T(workspace) {
+            // A CRAM is read with the FASTA here, unless it carries its own (every build does).
+            let genome = bam.isCRAM && workspace.cramEmbeds[bam.path] != true ? t2t.fasta : nil
+            runs.start(Pipelines.extractCandidates(fromT2T: bam, reference: genome, kit: kit(for: session), coverage: kitCard(for: session).coverage,
                                                    folders: folders, plan: hardware.plan, tools: tools), session: session.id)
             return
         }
@@ -341,7 +364,7 @@ extension AppModel {
     }
 
     /// BAM-T2T: from FASTQ-hg, or the whole genome from FASTQ or, without FASTQ, by realigning the lab's BAM. The T2T
-    /// for YFull (the candidates, or `forYFull`) is bwa mem's (`AlignerChoice.yfullEngine`); a whole build otherwise
+    /// for YFull (the candidates, or `forYFull`) is bwa-mem4's (`AlignerChoice.yfullEngine`); a whole build otherwise
     /// runs the aligner chosen for T2T.
     func startAlignT2T(from source: T2TSource, forYFull: Bool = false) {
         let work: Int64 = switch source {
@@ -350,12 +373,33 @@ extension AppModel {
         case .candidates: (workspace?.latest(.fastqHG)).map { $0.fastqLane(name: "").input.size * 3 } ?? 0
         }
         let output: Int64 = source == .fullGenome ? workspace.map { wholeBuildOutput(buildSource($0)) } ?? 0 : 0
-        guard let (session, workspace, folders, tools) = runContext(work: work, output: output,
-                                                                    what: source == .candidates ? "aligning the haplogroup candidates with bwa mem" : "the whole-genome T2T build") else { return }
         let engine = source == .candidates || forYFull ? AlignerChoice.yfullEngine : engine(for: .t2t)
+        // Its index first, when the mirror has it; one that does not come says why in Settings › Genomes.
+        if engine == .bwaMem, let t2t = workspace?.reference(for: .t2t), !t2t.hasMem4Index,
+           let entry = indexDownloads.entry(for: t2t, engine: engine), entry.isPublished, let session = selectedSession {
+            indexDownloads.start(entry, for: t2t.fasta) { [weak self] outcome in
+                guard outcome == .installed else { return }
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.refreshWorkspace()
+                    await self.goOn(in: session.id) { self.startAlignT2T(from: source, forYFull: forYFull) }
+                }
+            }
+            return
+        }
+        // A whole genome cut off, it goes on from what it had aligned (`startBuild`).
+        let words: CarryOn.Words? = source == .candidates ? nil : selectedSession.flatMap { session in
+            workspace.flatMap { wholeInput($0, session: session) }.map { CarryOn.Words(session: session.id, target: BuildTarget.t2t.name, input: $0.id, engine: engine.rawValue, format: "cram") }
+        }
+        let cut = runs.isRunning ? nil : words.flatMap(takeUpCutOff)
+        guard let (session, workspace, folders, tools) = runContext(work: work, output: output,
+                                                                    what: source == .candidates ? "aligning the haplogroup candidates with bwa-mem4" : "the whole-genome T2T build",
+                                                                    goingOn: cut) else { return }
         if blocked(workspace.findings(for: .alignT2T, session: session, engine: engine)) { return }
         guard let reference = workspace.reference(for: .t2t) else { return }
         let alignSource: Pipelines.AlignSource
+        // A CRAM is read with the reference it was written on.
+        var sourceReference: URL?
         switch source {
         case .candidates:
             guard let fastq = workspace.latest(.fastqHG) else {
@@ -368,7 +412,15 @@ extension AppModel {
             if !lanes.isEmpty {
                 alignSource = .fastq(lanes)
             } else if let lab = workspace.labBAM {
-                alignSource = .bam(lab.input.files[0], size: lab.input.size)
+                let file = lab.input.files[0]
+                if file.isCRAM {
+                    guard let fasta = workspace.reference(matching: lab.forensics)?.fasta else {
+                        errorMessage = "\(file.lastPathComponent) is read with the reference it was written on: put that FASTA in the Reference Genome folder."
+                        return
+                    }
+                    sourceReference = fasta
+                }
+                alignSource = .bam(file, size: lab.input.size)
             } else {
                 errorMessage = "The whole-genome T2T build needs FASTQ or a BAM from the lab."
                 return
@@ -376,7 +428,7 @@ extension AppModel {
         }
         var request = Pipelines.AlignRequest(source: alignSource, reference: reference, engine: engine, markDuplicates: markDuplicates,
                                              stage: .bamT2T, assembly: source == .candidates ? "T2T" + AssemblyPart.candidates : "T2T", kit: kit(for: session),
-                                             headerLines: kitCardLines(for: session))
+                                             headerLines: kitCardLines(for: session), sourceReference: sourceReference)
         // The candidates are a small set of reads: they sort in the aligner's pipe (the person's rule; every other build aligns
         // into an unsorted BAM).
         request.sortsInAlignerPipe = source == .candidates
@@ -384,16 +436,20 @@ extension AppModel {
         request.sourcePlatform = sourcePlatform(of: alignSource, in: workspace)
         applyLabProvenance(to: &request, session: session, workspace: workspace)
         request.unpackParts = unpackParts(of: alignSource)
+        request.singleReads = hasSingleReads(alignSource)
         request.unplacedShare = unplacedShare(of: alignSource)
         request.sortBesideAligner = hardware.profile.sortsBesideAligner
+        // A whole genome is a CRAM, as Build's is; the candidates' small file, which the cut is made from, stays a BAM.
+        request.writesCRAM = source == .fullGenome
+        (request.carries, request.carryOn) = (words, cut)
         runs.start(Pipelines.align(request, folders: folders, plan: alignmentPlan(engine: engine, reference: reference),
                                    sortPlan: hardware.plan, tools: tools), session: session.id)
     }
 
-    /// Whether the T2T for YFull is built from every read with bwa mem rather than from minibwa's candidates: when bwa mem
-    /// reads the whole kit in about an hour or less on this Mac, or the reads are single-end (no mate brings a read onto Y:
-    /// on MyHeritage's 2x Ultima kit minibwa's pick lost 1.2% of the marker reads, the whole genome took bwa mem 18 minutes).
-    /// Paired 30x kits (Sequencing.com's: six hours) take the candidates (docs/CANDIDATES.md).
+    /// Whether the T2T for YFull is built from every read with bwa-mem4 rather than from minibwa's candidates: when bwa-mem4
+    /// reads the whole kit in about 20 minutes or less on this Mac, or the reads are single-end (no mate brings a read onto Y:
+    /// on MyHeritage's 2x Ultima kit minibwa's pick lost 1.2% of the marker reads).
+    /// Paired 30x kits take the candidates (docs/CANDIDATES.md).
     func yfullFromWholeGenome(_ workspace: SessionWorkspace) -> Bool {
         let lanes = fastqLanes(workspace)
         if lanes.contains(where: { $0.input.kind == .fastqSingle }) { return true }
@@ -407,7 +463,7 @@ extension AppModel {
     func yfullT2TSteps(_ workspace: SessionWorkspace) -> [(title: String, start: (AppModel) -> Void)] {
         yfullFromWholeGenome(workspace)
             ? [("Build T2T from every read", { $0.startAlignT2T(from: .fullGenome, forYFull: true) })]
-            : [("YFull step 1 of 2: find the Y and MT reads", { $0.startExtract() }), ("YFull step 2 of 2: align them to T2T", { $0.startAlignT2T(from: .candidates) })]
+            : [("Haplogroup data, step 1 of 2: find the Y and MT reads", { $0.startExtract() }), ("Haplogroup data, step 2 of 2: align them to T2T", { $0.startAlignT2T(from: .candidates) })]
     }
 
     /// No BAM or CRAM yet, only FASTQ: the T2T for YFull (`yfullT2TSteps`), then the Y and MT cut from it. Each step
@@ -416,9 +472,10 @@ extension AppModel {
         guard let workspace, !runs.isRunning else { return }
         runs.clearQueue()
         var steps = yfullT2TSteps(workspace)
-        steps.append(("Cut Y and MT for YFull", { $0.startYFullFromMenu() }))
+        steps.append(("Cut Haplogroup Data (Y and MT)", { $0.startYFullFromMenu() }))
         let first = steps.removeFirst()
-        for step in steps { runs.enqueue(step.title) { [weak self] in if let self { step.start(self) } } }
+        // Watched (`chainStep`): a step that starts nothing says so and ends the chain, instead of holding the queue.
+        for step in steps { chainStep(step.title, chain: "Haplogroups", step.start) }
         first.start(self)
         if !runs.isRunning { runs.clearQueue() }
     }
@@ -437,7 +494,8 @@ extension AppModel {
             ?? ResourcePlanner.alignmentPlan(profile: hardware.profile, memory: hardware.memory, indexBytes: 0).threads
         return SpeedBook.estimate(gigabases: gbp, engine: engine, target: SpeedBook.target(target), source: kind, threads: threads,
                                   profile: hardware.profile, local: SpeedBook.read(RunController.localSpeedBook),
-                                  bundled: RunController.bundledSpeedBook.map(SpeedBook.read) ?? [])
+                                  bundled: RunController.bundledSpeedBook.map(SpeedBook.read) ?? [],
+                                  generation: toolSet.map { SpeedBook.generation(tools: $0) })
     }
 
     /// What a fast build or a whole-genome T2T build would read.
@@ -579,7 +637,7 @@ extension AppModel {
     /// Nil when the session has no BAM at all.
     var cramBAM: (artifact: ArtifactRecord?, lab: URL?)? {
         guard let workspace else { return nil }
-        if let built = workspace.latest(.bam37) { return (built, nil) }
+        if let built = workspace.latestBAM(.bam37) { return (built, nil) }
         let bams = workspace.alignedInputs.filter { $0.files[0].pathExtension.lowercased() == "bam" }
         if let lab = bams.first(where: { workspace.bamForensics($0)?.identity.build == .grch37 }) ?? bams.first {
             return (nil, lab.files[0])
@@ -636,7 +694,7 @@ extension AppModel {
             askForResultsFolder(session)
             return
         }
-        guard let tools = toolSet else { refuse("GenACGT’s tools aren’t found: reinstall, or see Settings › Tools."); return }
+        guard let tools = toolSet else { refuse("GenACGT’s tools aren’t found: reinstall, or see Developer › Bundled Tools."); return }
         let forensics = workspace.bamForensics(input)
         let build = forensics?.identity.build ?? .grch37
         // The reference whose chromosome names the BAM uses (1 or chr1), not just the build's.
@@ -661,6 +719,7 @@ extension AppModel {
 
     /// CRAM: archive a BAM with its reference embedded.
     func startCRAM(_ artifact: ArtifactRecord, replacing: Bool = false) {
+        guard !artifact.url.isCRAM else { errorMessage = "\(artifact.url.lastPathComponent) is a CRAM already."; return }
         guard let (session, workspace, folders, tools) = runContext() else { return }
         // The reference the BAM's own header matches (a fast build may be GRCh38), else the one its assembly names.
         let named = workspace.references.first { Self.assemblyLabel($0) == artifact.assembly || $0.assembly?.rawValue == artifact.assembly }
@@ -680,8 +739,8 @@ extension AppModel {
                    })
     }
 
-    /// S-019: starts an export the sheet has checked. A panel VCF first gathers its Y and mitochondrial sites (yleaf's
-    /// and YFull's markers, gzip and a chain, off the main thread).
+    /// S-019: starts an export the sheet has checked. A panel VCF first gathers its Y and mitochondrial sites (YFull's
+    /// markers, gzip and a chain, off the main thread).
     func startExport(_ request: Pipelines.ExportRequest) {
         guard let (session, _, folders, tools) = runContext() else { return }
         var request = request
@@ -704,19 +763,18 @@ extension AppModel {
         }
     }
 
-    /// yleaf's Y markers for the build, YFull's (when downloaded), and the mitochondrion: the panel VCF's sites beyond the chip's.
+    /// YFull's Y markers (the downloaded list, else the one GenACGT comes with) and the mitochondrion: the panel VCF's sites beyond the chip's.
     nonisolated static func panelSites(build: GenomeBuild?, mitochondrionLength: Int?, data: URL?, yfull: YFullData?) -> [(chrom: String, position: Int)] {
-        let name = build == .grch38 ? "WGS_hg38.txt" : "WGS_hg19.txt"
         // Positions only: the markers' names and haplogroups (YFull's 415,000) are not needed here.
-        let yleaf = data.flatMap { Gzip.text(of: $0.appending(path: "yleaf/\(name).gz")) }.map(YMarkerFile.parse).map { $0.map(\.position) } ?? []
+        let shipped = data.map { YFullData(folder: $0.appending(path: "yfull", directoryHint: .isDirectory)) }
         var yfullPositions: [Int] = []
         var chain: ChainFile?
-        if let yfull, yfull.isReady, let positions = YFullMarkers.positions(yfull.markersURL) {
+        if let yfull = [yfull, shipped].compactMap(\.self).first(where: \.isReady), let positions = YFullMarkers.positions(yfull.markersURL) {
             yfullPositions = positions
             // YFull's positions are all on Y: chrY's chains alone.
             if build == .grch37 { chain = ChainFile.load(yfull.hg19ChainURL, only: ["Y"]) }
         }
-        return VCFPanel.extraSites(build: build, mitochondrionLength: mitochondrionLength, yleafPositions: yleaf,
+        return VCFPanel.extraSites(build: build, mitochondrionLength: mitochondrionLength,
                                    yfullPositions: yfullPositions, chainHg38ToHg19: chain)
     }
 }

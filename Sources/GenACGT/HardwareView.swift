@@ -11,14 +11,14 @@ struct HardwareView: View {
         let profile = hardware.profile
         let plan = hardware.plan
         Form {
-            Section("This Mac") {
+            Section(own: "This Mac") {
                 LabeledContent("Chip", value: profile.chip)
                 LabeledContent("Cores", value: profile.coreSummary)
                 LabeledContent("Memory", value: bytes(profile.physicalMemory))
                 LabeledContent("Aligner") {
-                    Text("minibwa; for YFull: bwa mem")
+                    Text("minibwa; haplogroup data: bwa-mem4")
                 }
-                .help("Every build runs minibwa unless another aligner is chosen in Build BAM. The T2T that YFull’s file is cut from is bwa mem’s.")
+                .help("Every build runs minibwa unless another aligner is chosen in Build CRAM. The T2T that haplogroup data is cut from is bwa-mem4’s.")
             }
 
             Section {
@@ -37,12 +37,12 @@ struct HardwareView: View {
                     .monospacedDigit()
                     .help("Passed to samtools sort -m.")
             } header: {
-                Text("Performance")
-            } footer: {
+                Heading("Performance")
+            } note: {
                 PlanLimits(plan: plan)
             }
 
-            Section("Memory Now") {
+            Section(own: "Memory Now") {
                 if let memory = hardware.memory {
                     LabeledContent("In use") {
                         HStack(spacing: Space.sm) {
@@ -68,8 +68,9 @@ struct HardwareView: View {
             }
             Section {
                 Toggle("Keep Running With the Lid Closed", isOn: Binding(get: { LidSleepState.shared.isOn }, set: { LidSleepState.shared.set($0) }))
-            } footer: {
-                Text("Keeps this Mac awake with its lid shut, so a build goes on. macOS asks for the administrator password each time this changes. Also in the Performance menu.")
+            } note: {
+                MoreText("A build goes on with the lid shut. macOS asks for the administrator password.",
+                     more: "Keeps this Mac awake with its lid shut, so a build goes on. macOS asks for the administrator password each time this changes. Also in the Performance menu.")
             }
             SpeedTestSection()
             SpeedBookSection()
@@ -119,10 +120,9 @@ private struct PlanLimits: View {
         } else {
             VStack(alignment: .leading, spacing: Space.xs) {
                 ForEach(Array(plan.limits.enumerated()), id: \.offset) { _, limit in
-                    Label(text(limit), systemImage: "exclamationmark.triangle")
+                    Label(text(limit), systemImage: "exclamationmark.triangle").warning(.body)
                 }
             }
-            .foregroundStyle(Palette.warning)
         }
     }
 
@@ -156,9 +156,10 @@ private struct SpeedBookSection: View {
                     .disabled(local.isEmpty)
             }
         } header: {
-            Text("Speed Book")
-        } footer: {
-            Text("Build times come from measured runs: this Mac’s own first, then the verified runs shipped with the app for the same chip, else a rough figure. Every build counts its gigabases, aligner, GRCh37 or T2T, FASTQ or BAM/CRAM, and threads. Nothing leaves this Mac. To ship your runs, export the book into BundledResources/speedbook/speedbook.json and build the app.")
+            Heading("Speed Book")
+        } note: {
+            MoreText("Build times come from measured runs, this Mac’s own first. Nothing leaves this Mac.",
+                     more: "Build times come from measured runs: this Mac’s own first, then the verified runs shipped with the app for the same chip, else a rough figure. Every build counts its gigabases, aligner, GRCh37 or T2T, FASTQ or BAM/CRAM, and threads. Nothing leaves this Mac. To ship your runs, export the book into BundledResources/speedbook/speedbook.json and build the app.")
         }
     }
 
@@ -166,7 +167,7 @@ private struct SpeedBookSection: View {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "speedbook.json"
         panel.allowedContentTypes = [.json]
-        panel.message = "Every measured build, for BundledResources/speedbook/speedbook.json"
+        panel.message = said("Every measured build, for BundledResources/speedbook/speedbook.json")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do { try SpeedBook.write(runs, to: url) } catch { model.errorMessage = error.localizedDescription }
     }
@@ -184,12 +185,12 @@ private struct SpeedTestSection: View {
         Section {
             if let stage = test.stage {
                 LabeledContent("Measuring") {
-                    ProgressView(value: stage.start) { Text(stage.rawValue) }
+                    VStack(alignment: .leading, spacing: Space.xs) { Text(stage.rawValue); DNAProgressBar(stage.start) }
                         .frame(maxWidth: 240)
                 }
             } else if let score {
                 LabeledContent("Measured", value: score.date.formatted(date: .abbreviated, time: .shortened) + (own ? "" : " (shipped with the app)"))
-                LabeledContent("Aligning", value: "minibwa \(rate(score.minibwaSeconds, score)), bwa mem \(rate(score.bwaSeconds, score))")
+                LabeledContent("Aligning", value: "minibwa \(rate(score.minibwaSeconds, score))")
                 LabeledContent("Per core against an M1", value: ChipSpeed.factor(chip).formatted(.number.precision(.fractionLength(2))) + "×")
                 if let write = score.diskWriteMBps, let read = score.diskReadMBps {
                     LabeledContent("Temp’s disk", value: "writes \(Int(write.rounded())) MB/s, reads \(Int(read.rounded())) MB/s")
@@ -197,17 +198,20 @@ private struct SpeedTestSection: View {
             } else {
                 LabeledContent("Measured", value: "Not yet")
             }
+            LabeledContent("minibwa runs on", value: MinibwaSettings.here.title)
             if let failure = test.failure, !test.isRunning {
                 Label(failure + " It is measured again when this Mac is free.", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(Palette.warning)
+                    .warning(.body)
             }
             Button(score == nil ? "Measure Now" : "Measure Again") { model.startSpeedTest() }
                 .disabled(test.isRunning || model.runs.isBusy)
-                .help("About a minute on every core: the bundled aligners on a small made-up genome, then Temp’s disk (Control-Shift-Command-M)")
+                .help(test.isRunning ? "Off while the speed test runs" : model.runs.isBusy ? "Off while a run goes: both would share the cores, and the speed would be wrong"
+                      : "About a minute on every core: the bundled aligners on a small made-up genome, with and without the GPU, then Temp’s disk (Control-Shift-Command-M)")
         } header: {
-            Text("This Mac’s Speed")
-        } footer: {
-            Text("Build times measured on other Macs are carried here by each Mac’s speed test, and each run here then corrects them. The test does not see memory: a build that needs more than this Mac has slows more than it says, until a build here shows by how much.")
+            Heading("This Mac’s Speed")
+        } note: {
+            MoreText("Carries build times measured on other Macs over to this one.",
+                     more: "Build times measured on other Macs are carried here by each Mac’s speed test, and each run here then corrects them. The test does not see memory: a build that needs more than this Mac has slows more than it says, until a build here shows by how much.")
         }
     }
 

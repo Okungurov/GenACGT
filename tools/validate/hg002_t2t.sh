@@ -1,4 +1,5 @@
 #!/bin/bash
+[ -r "$HOME/.config/genacgt/places.sh" ] && . "$HOME/.config/genacgt/places.sh"   # the person's places (data home, other Macs), outside the repository
 # minibwa against bwa mem on T2T-CHM13v2.0, on HG002, to settle which builds GenACGT's T2T. HG002 is the cleanest sample
 # there is for this: T2T-CHM13v2.0's chrY IS HG002's Y (the T2T consortium assembled it from this man), so on chrY the
 # reference is nearly the truth: but for a few hundred places the finished assembly corrected, every variant called
@@ -17,11 +18,11 @@
 # GRCh38→CHM13 chain (BundledResources/haplogroups). Downloads the benchmark (about 200 MB).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-out="${1:-/Volumes/External/validation/HG002-t2t}"; src="${2:-/Volumes/External/validation/HG002-wgs/minibwa/final.bam}"; shift 2 2>/dev/null || true
+out="${1:-${GENACGT_DATA_HOME:?set it in ~/.config/genacgt/places.sh}/validation/HG002-t2t}"; src="${2:-${GENACGT_DATA_HOME:?set it in ~/.config/genacgt/places.sh}/validation/HG002-wgs/minibwa/final.bam}"; shift 2 2>/dev/null || true
 ways=("${@:-minibwa bwa}"); ways=(${ways[@]})
 bin="${GENACGT_BIN_DIR:-/Applications/GenACGT.app/Contents/Resources/BundledResources/bin}"
-ref="${REF_DIR:-$HOME/GenACGT-data/WGS/ref/genomes}/chm13v2.0.fa"
-temp="${TEMP_DIR:-$HOME/GenACGT-data/WGS/temp}"
+ref="${REF_DIR:-$HOME/1DNA/WGS/ref}/chm13v2.0.fa"
+temp="${TEMP_DIR:-$HOME/1DNA/WGS/temp}"
 markers="$HOME/Library/Application Support/GenACGT/yfull/markers_hg38.tsv"
 chain="$here/../../BundledResources/haplogroups/grch38-chm13v2.chain.gz"
 S="$bin/samtools"; B="$bin/bcftools"

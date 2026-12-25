@@ -87,7 +87,7 @@ public enum ForensicsReader {
     public static func output(_ tool: URL, _ arguments: [String], environment: [String: String], limit: Int, lines: Int? = nil,
                               failureAnswers: Bool = false) -> (text: String, status: Int32) {
         let process = Process()
-        process.executableURL = tool
+        process.executableURL = SamtoolsRS.runnable(tool, arguments)
         process.arguments = arguments
         if !environment.isEmpty { process.environment = environment }
         let out = Pipe(), err = Pipe()
@@ -136,7 +136,7 @@ public enum ForensicsReader {
     public static func forEachLine(_ tool: URL, _ arguments: [String], environment: [String: String], lines: Int? = nil,
                                    bytes: Int = .max, body: (Substring) -> Void) -> Int32 {
         let process = Process()
-        process.executableURL = tool
+        process.executableURL = SamtoolsRS.runnable(tool, arguments)
         process.arguments = arguments
         if !environment.isEmpty { process.environment = environment }
         let out = Pipe(), err = Pipe()

@@ -88,7 +88,7 @@ public struct KitCard: Sendable, Equatable, Codable {
             case "typed": self = .typed
             case "session": self = .session
             case _ where source.contains("mixed sample"): self = .split
-            case _ where source.contains("(chip") || source == "the chip's build" || source.hasPrefix("yleaf on") && source.hasSuffix("'s Y SNPs"):
+            case _ where source.contains("(chip") || source == "the chip's build" || source.hasSuffix("'s Y SNPs"):
                 self = .chip
             case _ where ["YFull tree v", "YFull MTree v", "haplogrep", "yleaf", "the build of", "YFull"].contains(where: source.hasPrefix):
                 self = .haplogroup
@@ -110,7 +110,7 @@ public struct KitCard: Sendable, Equatable, Codable {
 
     public enum Key: String, Sendable, Codable, CaseIterable {
         case person, lab, kitID, sample, testDate, instrument, instrumentID, runNumber, flowcells, runs, lanes, platform,
-             library, readLength, readPairs, q30, coverage, sex, yCoverage, yHaplogroup, yChip, mtHaplogroup, mtChip, haploBuild, indexSequence, sourceFormat, sourceBuild, labAligner, reference, size, testType, health, haploFrom, cutOut, labReport, material, extraction, libraryKit, captureKit, mtBuild
+             library, readLength, readPairs, q30, coverage, sex, yCoverage, yHaplogroup, yChip, mtHaplogroup, mtChip, haploBuild, indexSequence, sourceFormat, sourceBuild, labAligner, realignedBy, reference, size, testType, health, haploFrom, cutOut, labReport, material, extraction, libraryKit, captureKit, mtBuild
 
         public var title: String {
             switch self {
@@ -142,6 +142,7 @@ public struct KitCard: Sendable, Equatable, Codable {
             case .sourceFormat: "Lab sent"
             case .sourceBuild: "Lab's build"
             case .labAligner: "Lab's aligner"
+            case .realignedBy: "Realigned before"
             case .reference: "Reference"
             case .size: "Size"
             case .testType: "Test"
@@ -164,11 +165,12 @@ public struct KitCard: Sendable, Equatable, Codable {
 
     public subscript(_ key: Key) -> String? { facts.first { $0.key == key }?.value }
 
-    /// A haplogroup as the kit shows it: what a chip test reports, then the deepest branch, "E-V13>E-Y328283", "K1c1>K1c1e2*";
-    /// the deepest alone when the chip reaches it too, or when no chip's name is kept. Y with `.yChip`, mtDNA with `.mtChip`.
+    /// A haplogroup as the kit shows it: what a chip test reports, then the deepest branch, "E-V13>E-Y328283";
+    /// the deepest alone when the chip reaches it too, or when no chip's name is kept. The Y only: mtDNA shows its deepest branch alone
+    /// (22 December 2026, the person's choice: one name on every kit).
     public func haplogroupShown(_ key: Key) -> String? {
         guard let deepest = self[key] else { return nil }
-        return Self.chipAndDeepest(chip: self[key == .mtHaplogroup ? .mtChip : .yChip], deepest: deepest)
+        return key == .mtHaplogroup ? deepest : Self.chipAndDeepest(chip: self[.yChip], deepest: deepest)
     }
 
     /// "chip>deepest", or the deepest alone when the chip's branch is the same: unsure ("H26a1?") or its paragroup ("H26a1*") too.
@@ -179,7 +181,7 @@ public struct KitCard: Sendable, Equatable, Codable {
     }
     /// A genome read under this mean depth is a low-pass genome (MyHeritage's WGS: about 2x).
     public static let lowPassCoverage = 5.0
-    /// Derived Y markers (yleaf, confident) that make a Y and MT cut a man's when its Y is read under 1x.
+    /// Derived markers on the Y's path (a confident call) that make a Y and MT cut a man's when its Y is read under 1x.
     public static let cutMaleDerivedMarkers = 100
     public static let lowPassTest = "Whole genome · low pass"
     /// Reads enriched by hybridisation capture (an ancient-DNA lab's 1240K panel, plus the Y and the mitochondrion): they sit on
@@ -258,13 +260,20 @@ public struct KitCard: Sendable, Equatable, Codable {
         facts.append(Fact(key: key, value: value, source: source, origin: origin))
     }
 
+    /// A chip's name goes only with the call it was read with: this card's call from another file, or another branch, leaves
+    /// it behind (H2a1c of an earlier CRAM stood before the new file's H2a1ah, a sibling branch).
     public mutating func merge(_ other: KitCard) {
-        for fact in other.facts where self[fact.key] == nil { facts.append(fact) }
+        let own = self
+        for fact in other.facts where own[fact.key] == nil {
+            if let deepest = [Key.mtChip: Key.mtHaplogroup, .yChip: .yHaplogroup][fact.key], let call = own.fact(deepest),
+               call.origin == .haplogroup, call.value != other[deepest] || (fact.file != nil && fact.file != call.file) { continue }
+            if self[fact.key] == nil { facts.append(fact) }
+        }
     }
 
     /// A kit's haplogroups from one file's calls, the same on the open page and in a background recheck: a mixed sample
-    /// taken apart is man 1's (his Y, the mtDNA given to him by share); otherwise YFull's branch (yleaf's without the
-    /// tree), the chip's level, and the mtDNA on YFull's MTree (haplogrep's without it). `name` is what people read
+    /// taken apart is man 1's (his Y, the mtDNA given to him by share); otherwise YFull's branch,
+    /// the chip's level, and the mtDNA on YFull's MTree (haplogrep's without it). `name` is what people read
     /// ("x.bam (kept; the file is gone)"), `file` the file itself.
     public mutating func takeHaplogroups(_ found: HaplogroupResults, file: String, name: String? = nil, build: String?,
                                          split: PersonSplit.Result?, splitFile: String? = nil) {
@@ -277,13 +286,10 @@ public struct KitCard: Sendable, Equatable, Codable {
         } else if let yfull = found.yfull {
             replace(.yHaplogroup, yfull.branch + (yfull.isConfident ? "" : "?"), source: "YFull tree v\(yfull.treeVersion) on \(shown)",
                     origin: .haplogroup, file: file, tree: yfull.treeVersion)
-        } else if let y = found.y {
-            replace(.yHaplogroup, y.short + (y.isConfident ? "" : "?"), source: String(format: "yleaf on %@: %@, QC %.2f", shown, y.haplogroup, y.quality),
-                    origin: .haplogroup, file: file)
         }
         // What a chip test (23andMe v5) would report: shown before the deepest branch, "E-V13>E-Y328283".
         if split == nil, let chip = found.yChip {
-            replace(.yChip, chip.short, source: "yleaf on \(found.chip ?? "a chip")’s Y SNPs only", origin: .haplogroup, file: file)
+            replace(.yChip, chip.branch, source: "YFull tree on \(found.chip ?? "a chip")’s Y SNPs only", origin: .haplogroup, file: file)
         }
         if let build { replace(.haploBuild, build, source: "the build of \(shown)", origin: .haplogroup, file: file) }
         if let man = split?.men.first, let mt = man.mt {
@@ -318,7 +324,7 @@ public struct KitCard: Sendable, Equatable, Codable {
     }
 
     /// What a chip test (23andMe v5) would report for the mitochondrion, on PhyloTree 17, from the call kept
-    /// with `file` (`HaplogroupResults.mtChipOnPath`): shown before the call, "K1c1>K1c1e2*". None kept: none shown.
+    /// with `file` (`HaplogroupResults.mtChipOnPath`); a fact of the card, not part of the name shown.
     public mutating func takeMTChip(_ found: HaplogroupResults, file: String) {
         if let chip = found.mtChipOnPath, let quality = found.mtChip?.quality {
             replace(.mtChip, chip, source: String(format: "PhyloTree 17 on %@’s MT positions only, quality %.2f", found.chip ?? "a chip", quality),
@@ -405,7 +411,7 @@ public struct KitCard: Sendable, Equatable, Codable {
                                   // A lab's name in its file names ("…-WGS-Sequencing_com-11-07-26.1.fq.gz").
                                   "sequencing", "com", "sequencingcom",
                                   // An aligner in a file name (YSEQ's "00000_bwa-mem_hg38_sorted.bam").
-                                  "bwa", "mem", "minibwa",
+                                  "bwa", "mem", "mem4", "minibwa",
                                   // A library barcode in MGI's file names ("…_L01_UDB-401_1.fq.gz": Universal Dual Barcode 401).
                                   "udb", "udi", "dnb"]
         for name in names {
@@ -851,7 +857,23 @@ public struct KitCard: Sendable, Equatable, Codable {
         card.add(.labAligner, forensics.aligner?.label, source: "@PG")
         if let reads = forensics.reads { card.add(.readLength, "\(reads.maxLength) bp", source: "reads") }
         if let date = runDate(in: input.files[0]) { card.add(.testDate, date.value, source: date.source) }
+        takeEarlierHands(forensics.labHeader, into: &card)
         return card
+    }
+
+    /// What a tool between the lab and GenACGT did, said as its own (22 December 2026, the person: a Wegen kit realigned
+    /// by WGS Extract showed WGS Extract's bwa mem as "the lab's aligner" and the session's name as its kit ID, while the
+    /// lab's FASTQ names, in WGS Extract's command, held the kit's number): the earlier aligner goes into Realigned before,
+    /// not Lab's aligner, and the lab's FASTQ names give the kit ID in place of a name GenACGT took from the session.
+    public static func takeEarlierHands(_ carried: [String], into card: inout KitCard) {
+        guard let earlier = LabProvenance.earlierAligner(carried) else { return }
+        card.facts.removeAll { $0.key == .labAligner && earlier.label.contains($0.value) }
+        card.add(.realignedBy, earlier.label, source: "\(earlier.hand.rawValue)'s @PG, carried in the file's header", origin: .other)
+        guard let kit = LabProvenance.kitID(fromFASTQNames: earlier.fastq) else { return }
+        // A kit ID that is only the session's name (no digit, from GenACGT's own fields) yields to the lab's number.
+        card.facts.removeAll { $0.key == .kitID && $0.origin == .session && !$0.value.contains(where: \.isNumber) }
+        card.add(.kitID, kit, source: "the lab's FASTQ names in \(earlier.hand.rawValue)'s @PG (\(earlier.fastq.joined(separator: ", ")))")
+        card.add(.lab, lab(forKitID: kit), source: "kit ID pattern")
     }
 
     /// A sequencing date from an Illumina run folder (230512_A00123_0456_BHXXXXXX), a date in a

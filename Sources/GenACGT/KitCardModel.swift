@@ -48,6 +48,15 @@ extension AppModel {
         cacheOverride(id, key: Self.haploSourceKey, value: text)
     }
 
+    /// The share of bases at Q30 or better, counted over every read while GenACGT built the genome from them.
+    private static let countedQ30Key = "counted.q30"
+
+    func keepCountedQ30(_ share: Double, for id: UUID) {
+        let text = String(format: "%.1f%%", 100 * share)
+        try? vault.setOverride(id, key: Self.countedQ30Key, value: text)
+        cacheOverride(id, key: Self.countedQ30Key, value: text)
+    }
+
     /// The kit card: facts corrected by hand first, then typed Lab and Kit ID, then what the files say.
     /// found: the files' card when the caller has it already (the header reads it once for all its fields).
     func kitCard(for session: WGSSession, found: KitCard? = nil) -> KitCard {
@@ -56,6 +65,8 @@ extension AppModel {
         card.add(.lab, session.lab, source: "typed")
         card.add(.kitID, session.kitID, source: "typed")
         card.merge(found ?? foundCard(for: session))
+        // The lab's own number stands first where it gives one.
+        card.add(.q30, session.overrides[Self.countedQ30Key], source: "counted over every read in GenACGT’s build")
         // A closed session: what was found while it was open (coverage, Y coverage, haplogroups) comes from the database.
         if workspace?.sessionID != session.id, let stored = session.kitCard { card.merge(stored.withoutPlaceholders) }
         // A kit with the lab's own report: a file's date is the download's, not the sequencing day (the stored card may hold one).
@@ -132,6 +143,9 @@ extension AppModel {
                 let yours = input.map { isPersonal($0, in: workspace, session: session) } ?? madeHere
                 card.replace(.haploFrom, yours ? "Yours" : "Original", source: shown.file, origin: .haplogroup, file: shown.file)
             }
+            if let vcf = StatsSource.genomeVCF(workspace), let sex = vcfSex(of: vcf.url) {
+                card.add(.sex, sex, source: "X’s heterozygous SNPs in the lab’s VCF (\(vcf.url.lastPathComponent))")
+            }
             // A chip test: what its raw data says (no reads, so no coverage or BAM statistics).
             if workspace.isChipSession, let chip = workspace.chip {
                 let name = chip.file.url.lastPathComponent
@@ -149,7 +163,8 @@ extension AppModel {
                     card.replace(.haploBuild, chip.file.build ?? "GRCh37", source: "the chip's build", origin: .chip, file: name)
                 }
                 if let y = chip.summary.y {
-                    card.replace(.yHaplogroup, y.short + (y.isConfident ? "" : "?"), source: "yleaf on \(name)'s Y SNPs", origin: .chip, file: name)
+                    card.replace(.yHaplogroup, y.branch + (y.isConfident ? "" : "?"), source: "\(y.treeVersion.isEmpty ? "ISOGG’s tree" : "YFull tree v" + y.treeVersion) on \(name)'s Y SNPs",
+                                 origin: .chip, file: name, tree: y.treeVersion.isEmpty ? nil : y.treeVersion)
                     // A chip without mtDNA SNPs (MyHeritage's) still read its Y on its build.
                     card.add(.haploBuild, chip.file.build ?? "GRCh37", source: "the chip's build", origin: .chip)
                 }
@@ -196,7 +211,7 @@ extension AppModel {
                     // A Y capture (Genopoisk's Strelka) reads Y many times deeper than the rest: a Y test, not a low-pass genome.
                     if !card.isCapture, let genome = measured.first(where: \.coversGenome), let y = genome.yDepth,
                        let depth = genome.meanDepth, depth > 0, y / depth >= KitCard.yCaptureRatio {
-                        // A kit whose ID tells no lab (Strelka_7) still says Strelka in its library (@RG LB): that is Genopoisk's.
+                        // A kit whose ID tells no lab (Strelka00) still says Strelka in its library (@RG LB): that is Genopoisk's.
                         if card[.lab] == nil, let lab = LabCatalog.shared.lab(forYCaptureLibrary: card[.library]) {
                             card.add(.lab, lab, source: "the library name in @RG LB (\(card[.library] ?? ""))")
                         }
@@ -221,12 +236,12 @@ extension AppModel {
             if !whole.contains(where: \.coversGenome), let y = all.first?.yDepth, y >= 1 {
                 card.add(.sex, ChromosomalSex.male.title, source: String(format: "chrY read at %.1fx in a Y and MT cut", y))
             }
-            // A thinner Y still makes a man when it holds a Y lineage: yleaf's confident call on many derived markers
-            // (a 0.5x cut: 454 derived of 25,772 read, quality 1.0). A woman's stray Y reads give one or two.
+            // A thinner Y still makes a man when it holds a Y lineage: a confident call with many derived markers
+            // on its path. A woman's stray Y reads give a few that disagree.
             if !whole.contains(where: \.coversGenome), all.contains(where: \.isYMTCut),
-               let y = shownResults?.results.y, y.isConfident, y.derivedMarkers >= KitCard.cutMaleDerivedMarkers {
+               let y = shownResults?.results.yfull, y.isConfident, let derived = y.pathDerived, derived >= KitCard.cutMaleDerivedMarkers {
                 card.add(.sex, ChromosomalSex.male.title,
-                         source: "a Y lineage in a Y and MT cut: \(y.derivedMarkers) derived Y markers, \(y.short)", origin: .haplogroup)
+                         source: "a Y lineage in a Y and MT cut: \(derived) derived Y markers down to \(y.branch)", origin: .haplogroup)
             }
             let measured = whole.filter(\.coversGenome)
             if let stats = measured.first(where: \.isFull) ?? measured.first {
@@ -247,11 +262,6 @@ extension AppModel {
                 if !stats.cutOut.isEmpty {
                     card.replace(.cutOut, KitCard.cutOutText(stats.cutOut), source: "statistics: no read on \(KitCard.cutOutText(stats.cutOut)) in the genome")
                 }
-            }
-            // Under 5x a genome is a low-pass one (MyHeritage's, 2x on Ultima); its T2T for YFull is the whole genome
-            // (`yfullFromWholeGenome`).
-            if card[.testType] == "Whole genome", let coverage = card.coverage, coverage < KitCard.lowPassCoverage {
-                card.replace(.testType, KitCard.lowPassTest, source: String(format: "the lab's reads at %.1fx, under %.0fx", coverage, KitCard.lowPassCoverage))
             }
             // Source Health in one line, kept with the card so it outlives the files. A sample marked mixed (by the
             // check or by hand) is unusable whatever its numbers say.
@@ -282,6 +292,13 @@ extension AppModel {
             // has shown (haplogroups, coverage, Y coverage) stays when the files go to cold storage.
             card.merge(kept)
         }
+        // Under 5x a genome is a low-pass one (MyHeritage's, 2x on Ultima); its T2T for YFull is the whole genome
+        // (`yfullFromWholeGenome`). Asked after the merge: a coverage only the stored card knows (counted once from the FASTQ
+        // files) made the same kit lpWGS on one opening and WGS on the next (23 December 2026).
+        if let test = card.fact(.testType), test.value == "Whole genome", test.origin != .typed,
+           let coverage = card.coverage, coverage < KitCard.lowPassCoverage {
+            card.replace(.testType, KitCard.lowPassTest, source: String(format: "the lab's reads at %.1fx, under %.0fx", coverage, KitCard.lowPassCoverage))
+        }
         // A woman has no Y: reads on it are mismapped, and a haplogroup read from them (P-M1254? from one marker) is noise.
         if card.isFemale {
             card.facts.removeAll { [.yHaplogroup, .yChip, .yCoverage].contains($0.key) }
@@ -307,6 +324,7 @@ extension AppModel {
                 try vault.setOverride(id, key: key.rawValue, value: clean)
                 sessions = try vault.allSessions()
             }
+            if key == .person { people.compare(id, model: self) }
         }
     }
 

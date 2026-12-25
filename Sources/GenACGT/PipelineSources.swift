@@ -88,7 +88,7 @@ extension AppModel {
                     ?? workspace.references.first { Self.assemblyLabel($0) == artifact.assembly || $0.assembly?.rawValue == artifact.assembly }?.fasta
                 result.append(AlignedSource(url: artifact.url, size: artifact.size, forensics: forensics,
                                             reference: reference, coverage: artifact.coverage, assembly: artifact.assembly,
-                                            origin: stage.shortTitle, embedsReference: workspace.cramEmbeds[artifact.url.path] == true))
+                                            origin: artifact.shortTitle, embedsReference: workspace.cramEmbeds[artifact.url.path] == true))
             }
         }
         for input in workspace.alignedInputs where !result.contains(where: { $0.url == input.files[0] }) {
@@ -121,7 +121,7 @@ extension AppModel {
     }
 
     /// Run › YFull › Haplogroup Cut: the file YFull takes is cut from T2T only (26 November 2026, the person's rule: a cut
-    /// of another build reads a shorter Y line). The candidates aligned with bwa mem first (T2T-hg), else a whole T2T.
+    /// of another build reads a shorter Y line). The candidates aligned with bwa-mem4 first (T2T-hg), else a whole T2T.
     var haplogroupCutSource: AlignedSource? {
         let t2t = yfullSources.filter(\.isT2T)
         return t2t.first { $0.assembly.hasSuffix("-hg") } ?? t2t.first { !AssemblyPart.isPart($0.assembly) } ?? t2t.first
@@ -129,7 +129,7 @@ extension AppModel {
 
     func startHaplogroupCut() {
         guard let source = haplogroupCutSource else {
-            errorMessage = "There is no T2T BAM to cut from yet. Pick Haplogroup from T2T, then Align Haplogroup with bwa mem (Run › Haplogroups)."
+            errorMessage = "There is no T2T BAM to cut from yet. Pick Haplogroup from T2T, then Align Haplogroup with bwa-mem4 (Run › Haplogroups)."
             return
         }
         startYFull(source)
@@ -170,7 +170,7 @@ extension AppModel {
                 + "They are deleted when the run starts and written again from \(source.url.lastPathComponent), which frees their room for the run."
             alert.addButton(withTitle: "Replace")
             alert.addButton(withTitle: "Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            guard answersFirstButton(alert) else { return }
         }
         let need = source.size * (source.url.isCRAM ? 3 : 2)
         let sameDisk = DiskRoom.sameDisk(folders0.scratch, earlier.first ?? folders0.results)
@@ -227,13 +227,17 @@ extension AppModel {
 }
 
 /// Where a build reads its reads from. Any source can feed any target:
-/// FASTQ straight to T2T with bwa mem, a CRAM realigned to GRCh37, candidates to T2T.
+/// FASTQ straight to T2T with bwa-mem4, a CRAM realigned to GRCh37, candidates to T2T.
 struct BuildInput: Identifiable {
     var id: String
     var title: String
     var source: Pipelines.AlignSource
     /// The FASTA a CRAM source needs.
     var reference: URL?
+    /// The CRAM carries its reference (`AlignedSource.embedsReference`): it is read with no FASTA.
+    var embedsReference = false
+    /// A CRAM that can't be read yet: its FASTA is not here and it carries none.
+    var needsReference: Bool { if case .bam(let url, _) = source { url.isCRAM && reference == nil && !embedsReference } else { false } }
     var isCandidates = false
     /// Why a person might choose it, or why not: shown under the choice.
     var note: String?
@@ -241,19 +245,21 @@ struct BuildInput: Identifiable {
 }
 
 extension AppModel {
-    /// grch37/grch38/t2t: that build, with the aligner chosen for it (minibwa when none was).
     /// A build that waits for its genome or its aligner's index, kept in defaults builds.waiting so a quit meanwhile does
     /// not lose it (25 November 2026: a restart while GRCh38 came left the person waiting on nothing). The kit's next
     /// opening starts it again (`resumeWaitingBuild`), which goes on waiting or starts it.
     static let waitingBuildKey = "builds.waiting"
 
-    func noteWaitingBuild(_ target: BuildTarget, from input: BuildInput, engine: AlignerEngine?, session: UUID) {
+    func noteWaitingBuild(_ target: BuildTarget, from input: BuildInput, engine: AlignerEngine?, asBAM: Bool, session: UUID) {
         guard !Store.isOverridden else { return }
-        let name: String = switch target { case .grch37: "grch37"; case .grch38: "grch38"; case .t2t: "t2t"; case .own(let path): "own:" + path }
-        UserDefaults.standard.set(["session": session.uuidString, "target": name, "input": input.id, "engine": engine?.rawValue ?? ""], forKey: Self.waitingBuildKey)
+        UserDefaults.standard.set(["session": session.uuidString, "target": target.name, "input": input.id, "engine": engine?.rawValue ?? "", "format": asBAM ? "bam" : "cram"], forKey: Self.waitingBuildKey)
     }
 
-    func clearWaitingBuild() { UserDefaults.standard.removeObject(forKey: Self.waitingBuildKey) }
+    /// That kit's build waits no more. Another kit's note stays: one place holds the last build that waited.
+    func clearWaitingBuild(of session: UUID) {
+        guard (UserDefaults.standard.dictionary(forKey: Self.waitingBuildKey) as? [String: String])?["session"] == session.uuidString else { return }
+        UserDefaults.standard.removeObject(forKey: Self.waitingBuildKey)
+    }
 
     /// The build that waited when GenACGT quit, started again once its kit is open: it waits for what is still coming, or
     /// runs. Once per launch; an input no longer in Source drops it.
@@ -264,20 +270,14 @@ extension AppModel {
         // A run going (the kit's index, a statistics read) is waited out: asked again after the next analysis step.
         guard !runs.isBusy else { IndexDownloader.trace("waiting build \(name): a run is going, asked again later"); return }
         resumedWaitingBuild = true
-        let target: BuildTarget? = switch name {
-        case "grch37": .grch37
-        case "grch38": .grch38
-        case "t2t": .t2t
-        default: name.hasPrefix("own:") ? .own(String(name.dropFirst(4))) : nil
-        }
-        guard let target, let id = saved["input"], let input = Self.sameInput(id, in: buildInputs(workspace, session: session)) else {
+        guard let target = BuildTarget(name: name), let id = saved["input"], let input = Self.sameInput(id, in: buildInputs(workspace, session: session)) else {
             IndexDownloader.trace("waiting build \(name): its source \(saved["input"] ?? "?") is not in Source, dropped")
-            clearWaitingBuild()
+            clearWaitingBuild(of: session.id)
             return
         }
         AppModel.log.notice("Starting again the build that waited: \(name, privacy: .public)")
         IndexDownloader.trace("waiting build \(name): started again")
-        startBuild(target, from: input, engine: saved["engine"].flatMap { AlignerEngine(rawValue: $0) })
+        startBuild(target, from: input, engine: saved["engine"].flatMap { AlignerEngine(rawValue: $0) }, asBAM: saved["format"] == "bam")
     }
 
     /// A build input found again by its id, or, for a BAM or CRAM (whose id is its path), by its file name when the file
@@ -303,9 +303,35 @@ extension AppModel {
         var runName: String {
             switch self { case .grch37: "GRCh37"; case .grch38: "GRCh38"; case .t2t: "T2T"; case .own: "own reference" }
         }
-        /// A FASTA the person put in the Reference folder themselves, by its path: Build BAM offers it beside GRCh37, GRCh38,
+        /// A FASTA the person put in the Reference folder themselves, by its path: Build CRAM offers it beside GRCh37, GRCh38,
         /// and T2T when none of those rows uses it (a second GRCh38, a build GenACGT doesn't know).
         case own(String)
+
+        /// As a waiting build and a cut-off one keep it.
+        var name: String {
+            switch self { case .grch37: "grch37"; case .grch38: "grch38"; case .t2t: "t2t"; case .own(let path): "own:" + path }
+        }
+        init?(name: String) {
+            switch name {
+            case "grch37": self = .grch37
+            case "grch38": self = .grch38
+            case "t2t": self = .t2t
+            default:
+                guard name.hasPrefix("own:") else { return nil }
+                self = .own(String(name.dropFirst(4)))
+            }
+        }
+    }
+
+    /// The aligner a whole build to this target runs: the one named, when this Mac can run it, else GenACGT's pick.
+    private func aligner(for target: BuildTarget, named chosen: AlignerEngine?) -> AlignerEngine {
+        let build: GenomeBuild? = switch target {
+        case .grch37: .grch37
+        case .grch38: .grch38
+        case .t2t: .t2t
+        case .own(let path): workspace?.references.first { $0.fasta.path == path }?.assembly
+        }
+        return chosen.flatMap { pick in alignerOptions(for: build).first { $0.engine == pick && $0.isAvailable }?.engine } ?? engine(for: build)
     }
 
     /// Every source of reads in the session: FASTQ (whole genome), FASTQ-hg (candidates), then each BAM and CRAM.
@@ -318,43 +344,48 @@ extension AppModel {
             // The lab sent several lanes and a joined pair was made: both are offered, the lanes first.
             let lanesSize = labLanes.map(\.input.size).reduce(0, +)
             result.append(BuildInput(id: "fastq", title: "Lab’s \(labLanes.count) lanes · \(lanesSize.formatted(.byteCount(style: .file))) · recommended", source: .fastq(labLanes),
-                                     note: "Recommended: the lanes are read as they are, nothing is written first, and each lane keeps its own read group (flow cell and lane) in the BAM, which tells the sequencing runs apart.",
+                                     note: "Recommended: read as they are, and each lane keeps its own read group in the BAM.",
                                      isRecommended: true))
             let pair = joined.fastqLane(name: joined.url.lastPathComponent)
             result.append(BuildInput(id: "fastq-joined", title: "Joined pair · \(pair.input.size.formatted(.byteCount(style: .file)))", source: .fastq([pair]),
-                                     note: "One R1 and one R2, the lanes end to end: the same reads, but no read groups by lane in the BAM. Choose it to build from exactly the pair you hand on."))
+                                     note: "The same reads, with no read groups by lane in the BAM."))
         } else if !lanes.isEmpty {
             let size = lanes.map(\.input.size).reduce(0, +)
             let made = workspace.latest(.fastq) != nil
             result.append(BuildInput(id: "fastq", title: "\(made ? "FASTQ" : "Lab’s FASTQ") · whole genome · \(size.formatted(.byteCount(style: .file)))" + (hasBAM ? " · recommended" : ""),
                                      source: .fastq(lanes),
-                                     note: hasBAM ? "Recommended: aligning the reads starts from the sequencer’s output. The lab’s BAM or CRAM below was aligned by the lab, and realigning it first has to unpack its reads again." : nil,
+                                     note: hasBAM ? "Recommended: the sequencer’s own output, with nothing to unpack first." : nil,
                                      isRecommended: true))
         }
         if let fastq = workspace.latest(.fastqHG) {
             let lane = fastq.fastqLane(name: "FASTQ-hg")
-            result.append(BuildInput(id: "candidates", title: "FASTQ-hg · candidates for YFull", source: .fastq([lane]), isCandidates: true))
+            result.append(BuildInput(id: "candidates", title: "FASTQ-hg · candidates for haplogroup data", source: .fastq([lane]), isCandidates: true))
         }
         for aligned in alignedSources(workspace, session: session) {
             result.append(BuildInput(id: aligned.id, title: "\(aligned.title) · realign", source: .bam(aligned.url, size: aligned.size),
-                                     reference: aligned.url.isCRAM ? aligned.reference : nil,
+                                     reference: aligned.url.isCRAM ? aligned.reference : nil, embedsReference: aligned.embedsReference,
                                      note: lanes.isEmpty
-                                         ? "Realigns what the lab aligned. Its reads are unpacked first, four parts side by side (pairing them is the slow part), then aligned. If you will make more than one build (GRCh37, GRCh38, T2T), choose Make FASTQ… first and build from that FASTQ: the unpacking is paid for once."
-                                         : "Realigns what the lab aligned: its reads are unpacked first (a CRAM needs its reference), which makes a build slower than from FASTQ."))
+                                         ? "The lab’s reads are unpacked first, then aligned again. For more than one build, choose Make FASTQ… first and build from that: the unpacking is paid for once."
+                                         : "The lab’s reads are unpacked first, then aligned again: slower than from FASTQ."))
         }
         return result
     }
 
-    /// A whole-genome BAM from the kit's FASTQ (else the lab's whole-genome file): what coverage, sex, and exports need.
-    /// Coverage's "Needs BAM" menu and Run › Build GRCh37 / GRCh38 / T2T.
-    func buildWholeGenome(_ target: BuildTarget) {
-        guard let workspace, let session = selectedSession, !runs.isRunning else { return }
+    /// What a whole genome is built from when no one chose: the kit's FASTQ, else the lab's whole-genome file.
+    func wholeInput(_ workspace: SessionWorkspace, session: WGSSession) -> BuildInput? {
         let inputs = buildInputs(workspace, session: session).filter { !$0.isCandidates }
-        guard let input = inputs.first(where: { $0.id == "fastq" }) ?? inputs.first else {
+        return inputs.first { $0.id == "fastq" } ?? inputs.first
+    }
+
+    /// A whole genome built from the kit's FASTQ (else the lab's whole-genome file): what coverage, sex, and exports need.
+    /// Coverage's "Needs BAM" menu and Run › Build GRCh37 / GRCh38 / T2T.
+    func buildWholeGenome(_ target: BuildTarget, asBAM: Bool = false) {
+        guard let workspace, let session = selectedSession, !runs.isRunning else { return }
+        guard let input = wholeInput(workspace, session: session) else {
             errorMessage = "There are no FASTQ files or whole-genome BAM in Source to build from."
             return
         }
-        startBuild(target, from: input)
+        startBuild(target, from: input, asBAM: asBAM)
     }
 
     /// "~30 min" for a whole-genome build to this target on this Mac (its own runs first, then shipped ones, else rough numbers).
@@ -366,11 +397,18 @@ extension AppModel {
         return minutes < 90 ? "~\(max(1, (minutes + 4) / 5 * 5)) min" : String(format: "~%.1f h", estimate.seconds / 3600).replacingOccurrences(of: ".0 h", with: " h")
     }
 
-    /// Builds the target from the chosen source with the aligner chosen for that build (`engine(for:)`: Build BAM's
-    /// choice, else GenACGT's pick: minibwa), or with `engine` when Build BAM names one.
-    func startBuild(_ target: BuildTarget, from input: BuildInput, engine chosen: AlignerEngine? = nil, buildIndexHere: Bool = false) {
-        guard let (session, workspace, folders, tools) = runContextForSources(work: wholeBuildWork(input.source), output: wholeBuildOutput(input.source),
-                                                                              what: "the whole-genome \(target.runName) build") else {
+    /// Whether this copy writes a build as a CRAM straight away, with no BAM first (it has `genacgt-bins`).
+    nonisolated static let buildsCRAM = SortBins.locate() != nil
+
+    /// Builds the target from the chosen source with the aligner chosen for that build (`engine(for:)`: the Build sheet's
+    /// choice, else GenACGT's pick: minibwa), or with `engine` when the sheet names one. The build is a CRAM, or a BAM with
+    /// `asBAM` (⌥ held at the sheet's button; the person's choice, 23 December 2026).
+    func startBuild(_ target: BuildTarget, from input: BuildInput, engine chosen: AlignerEngine? = nil, asBAM: Bool = false, buildIndexHere: Bool = false) {
+        // The same build cut off before goes on from what it had aligned (`CarryOn`).
+        let words = selectedSession.map { CarryOn.Words(session: $0.id, target: target.name, input: input.id, engine: aligner(for: target, named: chosen).rawValue, format: asBAM ? "bam" : "cram") }
+        let cut = input.isCandidates || runs.isRunning ? nil : words.flatMap(takeUpCutOff)
+        guard let (session, workspace, folders, tools) = runContextForSources(work: wholeBuildWork(input.source), output: wholeBuildOutput(input.source, asBAM: asBAM),
+                                                                              what: "the whole-genome \(target.runName) build", goingOn: cut) else {
             IndexDownloader.trace("build: refused before it started (no room, or no kit open)")
             return
         }
@@ -379,15 +417,15 @@ extension AppModel {
         case .grch37, .grch38:
             let build: GenomeBuild = target == .grch37 ? .grch37 : .grch38
             guard let chosen = mainReference(for: build, engine: chosen ?? engine(for: build)) else {
-                noteWaitingBuild(target, from: input, engine: chosen, session: session.id)
-                offerReferenceDownload(build, why: "Building \(build.short)", startNow: true) { [weak self] in guard let self else { return }; self.startBuild(target, from: self.currentInput(input), engine: chosen) }
+                noteWaitingBuild(target, from: input, engine: chosen, asBAM: asBAM, session: session.id)
+                offerReferenceDownload(build, why: "Building \(build.short)", startNow: true) { [weak self] in guard let self else { return }; self.startBuild(target, from: self.currentInput(input), engine: chosen, asBAM: asBAM) }
                 return
             }
             reference = chosen
         case .t2t:
             guard let t2t = mainReference(for: .t2t, engine: chosen ?? engine(for: .t2t)) else {
-                noteWaitingBuild(target, from: input, engine: chosen, session: session.id)
-                offerReferenceDownload(.t2t, why: "Building T2T", startNow: true) { [weak self] in guard let self else { return }; self.startBuild(target, from: self.currentInput(input), engine: chosen) }
+                noteWaitingBuild(target, from: input, engine: chosen, asBAM: asBAM, session: session.id)
+                offerReferenceDownload(.t2t, why: "Building T2T", startNow: true) { [weak self] in guard let self else { return }; self.startBuild(target, from: self.currentInput(input), engine: chosen, asBAM: asBAM) }
                 return
             }
             reference = t2t
@@ -398,31 +436,30 @@ extension AppModel {
             }
             reference = own
         }
-        if case .bam(let url, _) = input.source, url.isCRAM, input.reference == nil {
+        if case .bam(let url, _) = input.source, input.needsReference {
             // The CRAM's own reference: its header's build, from the sources the page lists.
             guard let source = alignedSources(workspace, session: session).first(where: { $0.url == url }) else {
                 IndexDownloader.trace("build \(target.runName): its source \(url.path) is not in Source")
-                errorMessage = "\(url.lastPathComponent) is no longer where the build was asked for. Choose Build BAM… again."
-                clearWaitingBuild()
+                errorMessage = "\(url.lastPathComponent) is no longer where the build was asked for. Choose \(MakeSheet.bam.task)… again."
+                clearWaitingBuild(of: session.id)
                 return
             }
-            offerReference(for: source) { [weak self] _ in guard let self else { return }; self.startBuild(target, from: self.currentInput(input), engine: chosen) }
+            offerReference(for: source) { [weak self] _ in guard let self else { return }; self.startBuild(target, from: self.currentInput(input), engine: chosen, asBAM: asBAM) }
             return
         }
-        let build: GenomeBuild? = target == .t2t ? .t2t : reference.assembly
         // The person's own FASTA builds as its build (T2T to BAM-T2T); one of a build GenACGT doesn't know is named Own.
         var ownFASTA: URL? = nil
         if case .own = target { ownFASTA = reference.fasta }
         let isT2T = target == .t2t || (ownFASTA != nil && reference.assembly == .t2t)
         // A named aligner still has to be one this Mac can run for this build.
-        let engine = chosen.flatMap { pick in alignerOptions.first { $0.engine == pick && $0.isAvailable }?.engine } ?? engine(for: build)
+        let engine = aligner(for: target, named: chosen)
         guard tools.has(engine) else {
             errorMessage = "\(engine.title) is not bundled with this copy of GenACGT."
             return
         }
-        // The aligner's index not built yet, and GenACGT's list has it for this very FASTA: downloaded in minutes, in place
-        // of half an hour or more of building; the build then starts. Declined, or failed, the run builds it as before.
-        let hasIndex = engine == .minibwa ? reference.hasMinibwaIndex : reference.hasBWAIndex
+        // The aligner's index not built yet, and GenACGT's list has it for this very FASTA: downloaded in minutes; the build then
+        // starts. A minibwa index that did not come is built by the run.
+        let hasIndex = engine == .minibwa ? reference.hasMinibwaIndex : reference.hasMem4Index
         if !buildIndexHere, !hasIndex, let entry = indexDownloads.entry(for: reference, engine: engine), entry.isPublished {
             // The build asked for it: it is downloaded at once (minutes, in place of half an hour or more of building here),
             // and the build starts when it is in place. A failed download says why in References; the run then builds it.
@@ -432,16 +469,17 @@ extension AppModel {
                 Task { @MainActor in
                     guard let self else { return }
                     self.refreshWorkspace()
-                    try? await Task.sleep(for: .seconds(1))
-                    self.startBuild(target, from: input, engine: chosen, buildIndexHere: outcome == .failed)
+                    await self.goOn(in: session.id) {
+                        self.startBuild(target, from: self.currentInput(input), engine: chosen, asBAM: asBAM, buildIndexHere: outcome == .failed)
+                    }
                 }
             }
-            // Its progress shows in Active (and on the reference's row in Settings › References); the build waits, a quit too.
-            noteWaitingBuild(target, from: input, engine: chosen, session: session.id)
+            // Its progress shows in Active (and on the reference's row in Settings › Genomes); the build waits, a quit too.
+            noteWaitingBuild(target, from: input, engine: chosen, asBAM: asBAM, session: session.id)
             return
         }
         // Everything is here: the build starts, nothing waits any more.
-        clearWaitingBuild()
+        clearWaitingBuild(of: session.id)
         let kind: RunKind = isT2T ? .alignT2T : .align
         if blocked(workspace.findings(for: kind, session: session, engine: engine, reference: reference, hasSource: true)) { return }
         let assembly = isT2T ? (input.isCandidates ? "T2T" + AssemblyPart.candidates : "T2T")
@@ -454,13 +492,19 @@ extension AppModel {
         request.sourcePlatform = sourcePlatform(of: input.source, in: workspace)
         applyLabProvenance(to: &request, session: session, workspace: workspace)
         request.unpackParts = unpackParts(of: input.source)
+        request.singleReads = hasSingleReads(input.source)
         request.unplacedShare = unplacedShare(of: input.source)
         request.sortBesideAligner = hardware.profile.sortsBesideAligner
+        request.writesCRAM = !asBAM && !input.isCandidates
+        if !input.isCandidates { (request.carries, request.carryOn) = (words, cut) }
         var plan = Pipelines.align(request, folders: folders, plan: buildPlan(engine: engine, reference: reference),
                                    sortPlan: hardware.plan, tools: tools)
         if let ownFASTA {
             let what = KnownReferences.identify(reference.contigs ?? [])?.title ?? (assembly == Self.ownAssembly ? "a build GenACGT doesn’t know" : assembly)
             plan.notes.append("Built on your own reference \(ownFASTA.lastPathComponent) (\(what)), put in the Reference Genome folder by you.")
+        }
+        if let cut {
+            plan.notes.append("Goes on with the build begun \(cut.record.started.formatted(date: .abbreviated, time: .shortened)) and cut off: \(Self.progress(of: cut).lowercased()).")
         }
         runs.start(plan, session: session.id)
     }
@@ -520,8 +564,8 @@ extension AppModel {
 extension AppModel {
     static let addressesKey = "automation.addresses"
 
-    /// genacgt://build?session=<name>&target=grch37|grch38|t2t&from=<part of a file's name>: starts a whole-genome build
-    /// of that kit from that file, as Build BAM does (the queue, the RAM guard, the phone messages). Only when the person
+    /// genacgt://build?session=<name>&target=grch37|grch38|t2t&from=<part of a file's name>&format=bam: starts a whole-genome build
+    /// of that kit from that file, as the Build sheet does (a CRAM without format=bam; the queue, the RAM guard, the phone messages). Only when the person
     /// turned addresses on (defaults automation.addresses, off by default: a link on a page must not start work), only a
     /// build, only for a kit already here, and never while a run goes. Used from a terminal or Shortcuts when away. The run
     /// says so on itself (its history line and its log: `RunController.startsFromAddress`).
@@ -542,7 +586,7 @@ extension AppModel {
             // The page reads the kit's files first.
             guard await kitPageRead(session), let workspace, let current = selectedSession else { return }
             let inputs = buildInputs(workspace, session: current).filter { !$0.isCandidates }
-            // No from: the first source, the one Build BAM recommends. A FASTQ source is named by its files too.
+            // No from: the first source, the one Build CRAM recommends. A FASTQ source is named by its files too.
             let input = from.map { part in inputs.first { input in
                 switch input.source {
                 case .bam(let url, _): return url.lastPathComponent.contains(part) || input.title.contains(part) || input.id.contains(part)
@@ -556,7 +600,7 @@ extension AppModel {
                 return
             }
             runs.startsFromAddress("build \(target) from \(input.title)")
-            startBuild(target, from: input)
+            startBuild(target, from: input, engine: value("engine").flatMap(AlignerEngine.init(rawValue:)), asBAM: value("format")?.lowercased() == "bam")
         }
     }
 }
@@ -577,8 +621,6 @@ extension AppModel {
         return workspace?.sessionID == session.id
     }
 
-    /// genacgt://export?session=<name>&build=grch37|grch38&outputs=23andme,gedmatch,panel,vcf,gvcf&from=<part of the BAM's name>
-    /// (the export sheet's run without the sheet, on the 23andMe v5 panel). Same rules as a build address.
     /// genacgt://open?session=<name>&sheet=fastq|bam|export: opens that kit and, if asked, a Make sheet (to look at one
     /// from a terminal; it starts no run).
     fileprivate func runOpenAddress(value: (String) -> String?) {
@@ -609,18 +651,20 @@ extension AppModel {
         }
     }
 
-    /// genacgt://yfull?session=<name>: the Y and MT cut for YFull, as Make › Export's YFull does.
+    /// genacgt://yfull?session=<name>: the Y and MT cut, as Make › Export's Haplogroup Data does.
     fileprivate func runYFullAddress(value: (String) -> String?) {
         guard let name = value("session"), let session = session(named: name),
               !runs.isBusy else { return }
         selection = .session(session.id)
         Task {
             guard await kitPageRead(session) else { return }
-            runs.startsFromAddress("the Y and MT cut for YFull")
+            runs.startsFromAddress("the haplogroup data cut")
             startYFullFromMenu()
         }
     }
 
+    /// genacgt://export?session=<name>&build=grch37|grch38&outputs=23andme,gedmatch,panel,vcf,gvcf&from=<part of the BAM's name>
+    /// (the export sheet's run without the sheet, on the 23andMe v5 panel). Same rules as a build address.
     fileprivate func runExportAddress(value: (String) -> String?) {
         let kinds: [String: Pipelines.ExportOutput] = ["23andme": .twentyThreeAndMeV5, "gedmatch": .gedmatch, "panel": .panelVCF,
                                                        "vcf": .genomeVCF, "gvcf": .genomeGVCF]

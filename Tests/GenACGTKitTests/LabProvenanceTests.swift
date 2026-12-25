@@ -4,9 +4,9 @@ import Testing
 @Suite struct LabProvenanceTests {
     /// The lab's header goes word for word into GenACGT's: @RG, @PG, @CO (not GenACGT's own card).
     @Test func theLabsHeaderIsCarriedWordForWord() {
-        let lab = "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chrY\tLN:62460029\n@RG\tID:1\tSM:WGSE\tLB:lb\n@PG\tID:bwa\tPN:bwa\tVN:0.7.17\n@CO\tGenACGT-KitCard:{}\n"
+        let lab = "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chrY\tLN:62460029\n@RG\tID:L1\tSM:kit\tLB:lb\n@PG\tID:bwa\tPN:bwa\tVN:0.7.17\n@CO\tGenACGT-KitCard:{}\n"
         let lines = LabProvenance.labHeaderLines(fromHeader: lab)
-        #expect(lines == ["@CO\tGenACGT-LabHeader: @RG ID:1 SM:WGSE LB:lb", "@CO\tGenACGT-LabHeader: @PG ID:bwa PN:bwa VN:0.7.17"])
+        #expect(lines == ["@CO\tGenACGT-LabHeader: @RG ID:L1 SM:kit LB:lb", "@CO\tGenACGT-LabHeader: @PG ID:bwa PN:bwa VN:0.7.17"])
         // A build of a build keeps the lab's lines, not GenACGT's read group.
         let made = "@RG\tID:kit.GRCh38\tSM:kit\n" + lines.joined(separator: "\n") + "\n"
         #expect(LabProvenance.labHeaderLines(fromHeader: made) == lines)

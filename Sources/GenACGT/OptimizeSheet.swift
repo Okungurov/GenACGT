@@ -167,6 +167,7 @@ extension AppModel {
                         try vault.updateArtifactPaths(record.id, path: path, companions: companions)
                     }
                 }
+                try vault.mergeRepeatedArtifacts()
             }
         }
         if !went.isEmpty {
@@ -223,6 +224,8 @@ extension AppModel {
                     try vault.updateArtifactPaths(record.id, path: path, companions: companions)
                 }
             }
+            try vault.mergeRepeatedArtifacts()
+            try vault.repointResults(from: old, to: new)
         }
         if let kept = session.overrides[Self.healthFileKey], let bar = kept.firstIndex(of: "|") {
             let value = String(kept[..<bar]) + "|" + Self.rebased(String(kept[kept.index(after: bar)...]), from: old, to: new)
@@ -324,8 +327,8 @@ extension AppModel {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
-        panel.prompt = "Move Kit Here"
-        panel.message = "Choose where the whole kit goes: its folder \(source.lastPathComponent) as it is, the lab’s files and GenACGT’s folders. Its results stay in GenACGT."
+        panel.prompt = said("Move Kit Here")
+        panel.message = said("Choose where the whole kit goes: its folder \(source.lastPathComponent) as it is, the lab’s files and GenACGT’s folders. Its results stay in GenACGT.")
         guard panel.runModal() == .OK, let folder = panel.url else { return }
         Task { await moveWholeKit(to: folder) }
     }
@@ -382,9 +385,14 @@ struct OptimizeSheet: View {
             return nil
         }
         guard let first = starts.first else { return }
+        model.errorMessage = nil
+        refusal = nil
         first.1()
-        for (title, start) in starts.dropFirst() { model.runs.enqueue("Archive \(title) as CRAM", start) }
-        dismiss()
+        guard started() else { return }
+        // Watched (`chainStep`): one that starts nothing says so and ends the chain, instead of holding the queue.
+        for (title, start) in starts.dropFirst() {
+            model.chainStep("Archive \(title) as CRAM", chain: "Optimize Disk Space") { _ in start() }
+        }
     }
 
     /// Make CRAM for one row: a GenACGT BAM from its record, a lab BAM from its file.
@@ -392,11 +400,15 @@ struct OptimizeSheet: View {
         model.errorMessage = nil
         refusal = nil
         if let artifact = item.artifact { model.startCRAM(artifact) } else if let bam = item.files.first { model.startCRAM(lab: bam) }
-        // A started run closes the sheet; a refusal stays here, at once, and is taken off the alert it would wait under.
-        if model.runs.isRunning { dismiss() } else {
-            refusal = model.errorMessage ?? "The CRAM did not start."
-            model.errorMessage = nil
-        }
+        _ = started()
+    }
+
+    /// A started run closes the sheet; a refusal stays here, at once, and is taken off the alert it would wait under.
+    private func started() -> Bool {
+        if model.runs.isRunning { dismiss(); return true }
+        refusal = model.errorMessage ?? "The CRAM did not start."
+        model.errorMessage = nil
+        return false
     }
 
     private var smallerAsCRAM: [StorageAdvisor.Item] { items.filter { $0.kind == .toCRAM }.sorted { $0.saves > $1.saves } }
@@ -427,21 +439,23 @@ struct OptimizeSheet: View {
                                     Spacer()
                                     Text(item.bytes.formatted(.byteCount(style: .file))).monospacedDigit().foregroundStyle(.secondary)
                                 }
-                                Text(item.reason).font(.caption).foregroundStyle(.secondary)
+                                Text(item.reason).font(.own(.caption)).foregroundStyle(.secondary)
                                 if let pending = Self.notReadYet(item) {
-                                    Label(pending, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(Palette.warning)
+                                    Label(pending, systemImage: "exclamationmark.triangle").warning(.caption)
                                 }
                                 if let remake = item.remake {
-                                    Label(remake, systemImage: "arrow.counterclockwise").font(.caption).foregroundStyle(.tint)
+                                    Label(remake, systemImage: "arrow.clockwise").font(.own(.caption)).foregroundStyle(.tint)
                                 }
                             }
                         }
                         .toggleStyle(.checkbox)
                     }
                 } header: {
-                    Text("Can Be Freed")
-                } footer: {
-                    Text("These can be made again from files that stay. GenACGT keeps their record, how they were made, and the run history.\nSelected: \(selectedBytes.formatted(.byteCount(style: .file))) to free.")
+                    Heading("Can Be Freed")
+                } note: {
+                    if !freeable.isEmpty {
+                        Text("These can be made again from files that stay. GenACGT keeps their record, how they were made, and the run history.")
+                    }
                 }
                 Section {
                     ForEach(staying + smallerAsCRAM) { item in
@@ -452,24 +466,22 @@ struct OptimizeSheet: View {
                                     Spacer()
                                     Text(item.bytes.formatted(.byteCount(style: .file))).monospacedDigit().foregroundStyle(.secondary)
                                 }
-                                Text(item.reason).font(.caption).foregroundStyle(.secondary)
+                                Text(item.reason).font(.own(.caption)).foregroundStyle(.secondary)
                                 if item.kind == .original, chosen.contains(item.id) {
                                     Label("The lab’s original: it can’t be made again.", systemImage: "exclamationmark.triangle")
-                                        .font(.caption).foregroundStyle(Palette.warning)
+                                        .warning(.caption)
                                 }
                             }
                         }
                         .toggleStyle(.checkbox)
                     }
                 } header: {
-                    Text("Stays")
-                } footer: {
+                    Heading("Stays")
+                } note: {
                     Text("Tick any of these to let it go too.")
                 }
-                Section {
-                        if smallerAsCRAM.isEmpty {
-                            Text("No BAM here with its index and no CRAM yet. A BAM made by GenACGT shows here when its file is on this Mac.").foregroundStyle(.secondary)
-                        }
+                if !smallerAsCRAM.isEmpty {
+                    Section {
                         ForEach(smallerAsCRAM) { item in
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack {
@@ -477,10 +489,10 @@ struct OptimizeSheet: View {
                                     Spacer()
                                     Text("saves about \(item.saves.formatted(.byteCount(style: .file)))").monospacedDigit().foregroundStyle(.secondary)
                                 }
-                                Text(item.reason).font(.caption).foregroundStyle(.secondary)
+                                Text(item.reason).font(.own(.caption)).foregroundStyle(.secondary)
                                 HStack {
                                     if let remake = item.remake {
-                                        Label(remake, systemImage: "arrow.counterclockwise").font(.caption).foregroundStyle(.tint)
+                                        Label(remake, systemImage: "arrow.clockwise").font(.own(.caption)).foregroundStyle(.tint)
                                     }
                                     Spacer()
                                     Button("Make CRAM") { makeCRAM(item) }
@@ -493,30 +505,33 @@ struct OptimizeSheet: View {
                                 .disabled(model.runs.isBusy)
                         }
                     } header: {
-                        Text("Smaller as CRAM")
-                    } footer: {
+                        Heading("Smaller as CRAM")
+                    } note: {
                         let saves = smallerAsCRAM.map(\.saves).reduce(0, +)
-                        Text(smallerAsCRAM.isEmpty ? "" : "Together: about \(saves.formatted(.byteCount(style: .file))) saved, \(CRAMSpeed.estimate(bytes: smallerAsCRAM.map(\.bytes).reduce(0, +))), \(CRAMSpeed.measured ? "measured on this Mac" : "an estimate until one is made here"). Largest saving first. A BAM goes only after its CRAM is checked, from Optimize again.")
-                    }
-                if let refusal {
-                    Section {
-                        Label(refusal, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.warning).font(.callout)
+                        Text("Together: about \(saves.formatted(.byteCount(style: .file))) saved, \(said(CRAMSpeed.estimate(bytes: smallerAsCRAM.map(\.bytes).reduce(0, +)))), \(CRAMSpeed.measured ? "measured on this Mac" : "an estimate until one is made here"). Largest saving first. A BAM goes only after its CRAM is checked, from Optimize again." as String)
                     }
                 }
-                Section {
-                    LabeledContent("\(keepsakes.count) small files",
-                                   value: "\(keepsakes.map(\.stored).reduce(0, +).formatted(.byteCount(style: .file))) in the database")
-                } header: {
-                    Text("Kept in the Sessions Database")
-                } footer: {
-                    Text(keepsakes.prefix(6).map(\.name).joined(separator: ", ") + (keepsakes.count > 6 ? ", …" : "") + "\nKit card, haplogroups, statistics, microarray files, and run logs are copied in, so they stay with the session even when the files go.")
+                if let refusal {
+                    Section {
+                        Label(refusal, systemImage: "exclamationmark.triangle").warning()
+                    }
+                }
+                if !keepsakes.isEmpty {
+                    Section {
+                        LabeledContent("\(keepsakes.count) small file\(keepsakes.count == 1 ? "" : "s")" as String,
+                                       value: "\(keepsakes.map(\.stored).reduce(0, +).formatted(.byteCount(style: .file))) in the database")
+                    } header: {
+                        Heading("Kept in the Sessions Database")
+                    } note: {
+                        Text(keepsakes.prefix(6).map(\.name).joined(separator: ", ") + (keepsakes.count > 6 ? ", …" : "") + "\nKit card, haplogroups, statistics, microarray files, and run logs are copied in, so they stay with the session even when the files go.")
+                    }
                 }
             }
             .formStyle(.grouped)
             .fitsContent(max: 620)
             Divider()
             HStack {
-                Text("\(selectedBytes.formatted(.byteCount(style: .file))) chosen").foregroundStyle(.secondary).monospacedDigit()
+                Text(selectedBytes == 0 ? "Nothing chosen" : "\(selectedBytes.formatted(.byteCount(style: .file))) chosen").foregroundStyle(.secondary).monospacedDigit()
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
@@ -530,7 +545,7 @@ struct OptimizeSheet: View {
                     .disabled(chosen.isEmpty || model.runs.isBusy)
                 Button("Move to Archive…") { archive() }
                     .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(OwnButton(prominent: true))
                     .disabled(chosen.isEmpty || model.runs.isBusy)
                     .help(model.runs.isBusy ? "Wait for the run to finish: it may be reading or writing these files"
                                             : "Move the chosen files to another folder or disk, kept in the session so GenACGT knows where they are")
@@ -545,7 +560,7 @@ struct OptimizeSheet: View {
             items = await model.storagePlan(workspace, session: session)
             chosen = Set(items.filter { $0.canGo && $0.suggested }.map(\.id))
         }
-        .confirmationDialog("Move \(chosen.count) item\(chosen.count == 1 ? "" : "s") to the Trash?", isPresented: $confirm, titleVisibility: .visible) {
+        .confirmationDialog(said("Move \(chosen.count) item\(chosen.count == 1 ? "" : "s") to the Trash?"), isPresented: $confirm, titleVisibility: .visible) {
             Button("Move to Trash", role: .destructive) {
                 let chosen = chosenItems
                 Task { await model.free(chosen, archive: nil) }
@@ -563,8 +578,8 @@ struct OptimizeSheet: View {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
-        panel.prompt = "Move Here"
-        panel.message = "Choose where to keep the chosen files (an external disk, say). GenACGT remembers where they went."
+        panel.prompt = said("Move Here")
+        panel.message = said("Choose where to keep the chosen files (an external disk, say). GenACGT remembers where they went.")
         guard panel.runModal() == .OK, let folder = panel.url else { return }
         let chosen = chosenItems
         Task { await model.free(chosen, archive: folder) }

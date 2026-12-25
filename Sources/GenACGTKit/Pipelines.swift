@@ -4,32 +4,55 @@ import Foundation
 public struct ToolSet: Sendable {
     public var samtools: URL
     public var bcftools: URL
-    public var bwa: URL
+    /// bwa-mem4 (`BWAMem4`): the program behind `AlignerEngine.bwaMem`.
+    public var mem4: URL
     public var minibwa: URL?
     public var environment: [String: String]
     /// genacgt-bins (`SortBins`): a build sorts by position in bins when it is here and the switch is on; nil, as before.
     public var bins: URL?
+    /// samtools-rs while it runs the commands (`samtools` and `bcftools` are then its own); nil: turned off, or not carried.
+    public var port: SamtoolsRS.Port?
+    /// samtools-rs' minibwa (`SamtoolsRS.minibwa`) and whether its switch is on: for `minibwa map` (`mapper`). It
+    /// builds the index either way (`IndexTime`).
+    public var minibwaRS: URL?
+    public var useMinibwaRS: Bool = false
 
-    public init(samtools: URL, bcftools: URL, bwa: URL, minibwa: URL? = nil, environment: [String: String], bins: URL? = nil) {
+    /// The program `minibwa map` runs: the port when it is here and turned on, else minibwa's own.
+    public var mapper: URL? { useMinibwaRS ? (minibwaRS ?? minibwa) : minibwa }
+
+    public init(samtools: URL, bcftools: URL, mem4: URL, minibwa: URL? = nil, environment: [String: String], bins: URL? = nil,
+                port: SamtoolsRS.Port? = nil) {
         self.samtools = samtools
         self.bcftools = bcftools
-        self.bwa = bwa
+        self.mem4 = mem4
         self.minibwa = minibwa
         self.environment = environment
         self.bins = bins
+        self.port = port
     }
 
-    /// The tools from a catalog scan, or the names that are missing.
-    public static func from(_ tools: [BundledTool], environment: [String: String]) -> Result<ToolSet, PipelineError> {
-        let names = ["samtools", "bcftools", "bwa"]
+    /// The stock tools of a catalog scan, or the names it lacks; `carried`, the port of the same copy (the scan leaves its
+    /// folder out), takes samtools' and bcftools' place while `on`.
+    public static func from(_ tools: [BundledTool], environment: [String: String], carried: SamtoolsRS.Port? = nil,
+                            on: Bool = SamtoolsRS.isOn()) -> Result<ToolSet, PipelineError> {
+        let names = ["samtools", "bcftools", BWAMem4.toolName]
         let found = names.map { BinaryCatalog.tool(named: $0, in: tools)?.url }
         let missing = zip(names, found).filter { $0.1 == nil }.map(\.0)
         guard missing.isEmpty, let s = found[0], let b = found[1], let w = found[2] else {
             return .failure(.message("Missing bundled tools: \(missing.joined(separator: ", ")). Run scripts/bundle_binaries.sh."))
         }
-        return .success(ToolSet(samtools: s, bcftools: b, bwa: w,
+        let port = on ? carried : nil
+        return .success(ToolSet(samtools: port?.samtools ?? s, bcftools: port?.bcftools ?? b, mem4: w,
                                 minibwa: BinaryCatalog.tool(named: "minibwa", in: tools)?.url,
-                                environment: environment, bins: SortBins.locate()))
+                                environment: SamtoolsRS.environment(environment, port: port), bins: SortBins.locate(), port: port)
+            .with(minibwaRS: carried?.minibwa, on: SamtoolsRS.minibwaIsOn()))
+    }
+
+    func with(minibwaRS: URL?, on: Bool) -> ToolSet {
+        var tools = self
+        tools.minibwaRS = minibwaRS
+        tools.useMinibwaRS = on && minibwaRS != nil
+        return tools
     }
 
     public func has(_ engine: AlignerEngine) -> Bool {
@@ -40,26 +63,27 @@ public struct ToolSet: Sendable {
     }
 }
 
-/// Short-read aligners GenACGT runs. GenACGT has a pick (`AlignerChoice.pick`); Build BAM lets the person choose another
+/// Short-read aligners GenACGT runs. GenACGT has a pick (`AlignerChoice.pick`); Build CRAM lets the person choose another
 /// that can run here (`AlignerChoice`).
 public enum AlignerEngine: String, Sendable, CaseIterable, Codable {
-    /// minibwa (Heng Li, 2026): bwa-mem's successor, about 2.5× faster on this Mac. GenACGT's pick for hg19, GRCh37, GRCh38.
+    /// minibwa (Heng Li, 2026): bwa mem's successor, GenACGT's pick for every whole build.
     case minibwa
-    /// bwa mem: GenACGT's pick for T2T, any build when chosen (and every build when minibwa is not bundled).
+    /// bwa-mem4 (`BWAMem4`): bwa mem's own records; haplogroup data's aligner, and any build's when chosen. Its raw value is
+    /// from the time bwa itself ran (until 25 December 2026): settings, speeds and catalogs keep it.
     case bwaMem
 
     public var title: String {
         switch self {
         case .minibwa: "minibwa"
-        case .bwaMem: "bwa mem"
+        case .bwaMem: BWAMem4.toolName
         }
     }
 
-    /// Relative speed against bwa mem (minibwa preprint: about 3.5×).
+    /// Relative speed against bwa itself; bwa-mem4 took 9% longer than minibwa (30x on the M5 Pro, 24 December 2026).
     public var speedFactor: Double {
         switch self {
         case .minibwa: 2.5
-        case .bwaMem: 1
+        case .bwaMem: 2.3
         }
     }
 }
@@ -83,11 +107,14 @@ public struct RunFolders: Sendable {
 
     /// <results>/GenACGT-<FASTQ, BAM, CRAM, Microarray, YFull>: one folder per kind of file, so it is clear what each one is for.
     public func folder(for stage: ArtifactStage) -> URL { ResultsLayout(root: results, plainNames: plainNames, kit: kit).folder(for: stage) }
+    /// The same for one file: a build's CRAM lies in the CRAM folder (`ResultsLayout.folder(for:file:)`).
+    public func folder(for stage: ArtifactStage, file: String) -> URL { ResultsLayout(root: results, plainNames: plainNames, kit: kit).folder(for: stage, file: file) }
 
     /// A file in its kind's folder, which is made when missing.
     public func file(_ stage: ArtifactStage, _ name: String) -> URL {
-        try? FileManager.default.createDirectory(at: folder(for: stage), withIntermediateDirectories: true)
-        return folder(for: stage).appending(path: name)
+        let folder = folder(for: stage, file: name)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appending(path: name)
     }
 
     public init(results: URL, scratch: URL, plainNames: Bool = false, kit: String = "") {
@@ -131,14 +158,24 @@ public enum Pipelines {
 
     /// `partial`: the run's half-written output (x_partial.bam beside the results), with its index. A run that succeeded
     /// moved it into place; one that failed or was cancelled left it, where Source read it as the kit's file (15 December
-    /// 2026), so it goes here too.
-    static func cleanup(_ work: URL, partial: URL? = nil) -> PipelineStep {
+    /// 2026), so it goes here too, and the CRAM written beside it (x_partial.cram).
+    /// `journal`: a build that failed or was stopped keeps what it has aligned, to go on from it (`CarryOn`); one the person
+    /// cancelled does not.
+    static func cleanup(_ work: URL, partial: URL? = nil, journal: CarryOnJournal? = nil) -> PipelineStep {
         var step = PipelineStep("Remove temporary files", .task { context in
             let fm = FileManager.default
-            try? fm.removeItem(at: work)
-            context.log("removed \(work.path)")
+            let wasCut = switch context.ending { case .failed, .stopped: true; default: false }
+            if wasCut, let journal, journal.holdsWork {
+                _ = try? journal.current.tidy(work)
+                context.log("kept \(work.path): \(journal.current.done.count) of \(journal.current.units) parts are aligned, and the build can go on from there")
+            } else {
+                try? fm.removeItem(at: work)
+                context.log("removed \(work.path)")
+            }
             if let partial {
-                for url in [partial] + [".bai", ".crai", ".csi"].map({ URL(fileURLWithPath: partial.path + $0) })
+                let cram = partial.deletingPathExtension().appendingPathExtension("cram")
+                let files = partial == cram ? [partial] : [partial, cram]
+                for url in files.flatMap({ file in [file] + [".bai", ".crai", ".csi"].map { URL(fileURLWithPath: file.path + $0) } })
                 where (try? url.checkResourceIsReachable()) == true || (try? fm.destinationOfSymbolicLink(atPath: url.path)) != nil {
                     try? fm.removeItem(at: url)
                     context.log("removed \(url.lastPathComponent), left unfinished")
@@ -174,6 +211,20 @@ public enum Pipelines {
         return (fields[1].dropFirst(3).description, fields.joined(separator: "\\t"))
     }
 
+    /// The lanes' read groups, no two with one ID. One lane of a flow cell comes in several files when the library had more than one
+    /// barcode (BGI's and Biocampus's MGI deliveries) or the lab cut it in chunks: those are numbered, "E250000001.1.1", "E250000001.1.2".
+    /// Until 25 December 2026 they kept one ID, and such a build went without the bins and could not go on after a crash.
+    static func readGroups(_ lanes: [FASTQLane], sample: String) -> [(id: String, line: String)] {
+        var groups = lanes.enumerated().map { readGroup(lane: $0.element, index: $0.offset, sample: sample) }
+        for same in Dictionary(grouping: groups.indices, by: { groups[$0].id }).values where same.count > 1 {
+            for (n, i) in same.enumerated() {
+                let id = "\(groups[i].id).\(n + 1)"
+                groups[i] = (id, groups[i].line.replacingOccurrences(of: "\\tID:\(groups[i].id)\\t", with: "\\tID:\(id)\\t"))
+            }
+        }
+        return groups
+    }
+
     /// Relative step costs per GB of input, measured roughly on Apple silicon.
     enum Cost {
         /// bwa mem's thread-seconds per GB of reads; divided by the threads, a step's weight is about its seconds on an M1 Pro.
@@ -204,43 +255,76 @@ public enum Pipelines {
         let step = PipelineStep.run("Index \(file.lastPathComponent) (\(isCRAM ? ".crai" : ".bai"))",
                                     ToolCommand(tools.samtools, ["index", "-@", String(plan.threads), "-o", index.path, file.path]),
                                     weight: Cost.indexPerGB * gigabytes(size))
-        return PipelinePlan(kind: .index, title: "Index \(file.lastPathComponent)", steps: [step], outputs: [],
-                            environment: tools.environment, workingDirectory: file.deletingLastPathComponent(),
-                            logURL: logURL(folders, .index, runID))
+        var indexing = PipelinePlan(kind: .index, title: "Index \(file.lastPathComponent)", steps: [step], outputs: [],
+                                    environment: tools.environment, workingDirectory: file.deletingLastPathComponent(),
+                                    logURL: logURL(folders, .index, runID))
+        // Half an index beside the file would read as its index.
+        indexing.partials = [index]
+        return indexing
     }
 
-    /// Settings › References: builds the chosen index of one reference now (.fai, bwa, or minibwa), not before a run.
+    /// Settings › Genomes: builds the chosen index of one reference now (.fai or minibwa), not before a run.
     public static func indexReference(_ reference: ReferenceStatus, engine: AlignerEngine?, folders: RunFolders, tools: ToolSet,
                                       runID: UUID = UUID()) -> PipelinePlan {
         var status = reference
         if engine != nil { status.hasFAI = true }
         let steps = referenceSteps(status, tools: tools, engine: engine)
-        let what = engine.map { $0 == .minibwa ? "minibwa" : "bwa" } ?? ".fai"
+        let what = engine?.title ?? ".fai"
         return PipelinePlan(kind: .index, title: "Build the \(what) index of \(reference.fasta.lastPathComponent)",
                             steps: [createFolders(folders, work: workFolder(folders, runID))] + steps + [cleanup(workFolder(folders, runID))],
                             outputs: [], environment: tools.environment, workingDirectory: reference.fasta.deletingLastPathComponent(),
                             logURL: logURL(folders, .index, runID))
     }
 
-    static func referenceSteps(_ reference: ReferenceStatus, tools: ToolSet, engine: AlignerEngine?) -> [PipelineStep] {
+    /// Pre-flight (19 December 2026): the reads' measured profile (`ReadProfileDetector`, the first 100,000 records or pairs)
+    /// into the run's log, with the Metal kernel width and markdup's optical mode it would choose. Read only, and nothing
+    /// is changed by it yet: the aligner, its options and markdup run as before. A profile that can't be made is a log line,
+    /// never a failed run.
+    static func readProfileStep(_ input: SequencingInput) -> PipelineStep {
+        PipelineStep("Profile the reads", .task { context in
+            guard let r1 = input.files.first else { return }
+            do {
+                let p = try ReadProfileDetector.profile(r1: r1, r2: input.files.count > 1 ? input.files[1] : nil)
+                context.log("Read profile: \(p.layout.rawValue), \(p.readClass.rawValue), R1 \(p.r1.min)–\(p.r1.max) bp (median \(p.r1.median)), "
+                    + "Q30 \(p.qualityFlags.q30Pct)%, \(p.qualityFlags.distinctQ) quality values, poly-G tails \(p.qualityFlags.polyGTailPct)%; "
+                    + "kernel \(p.gpuKernelWidth.rawValue), optical duplicates \(p.markdupOpticalMode.rawValue), platform hint \(p.platformHint.rawValue)"
+                    + (p.flags.isEmpty ? "" : "; flags: " + p.flags.joined(separator: ", ")))
+                context.log("Read profile JSON: \(p.json(pretty: false))")
+            } catch {
+                context.log("Read profile not made: \(error)")
+            }
+        }, weight: 0)
+    }
+
+    static func referenceSteps(_ reference: ReferenceStatus, tools: ToolSet, engine: AlignerEngine?,
+                               memory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> [PipelineStep] {
         var steps: [PipelineStep] = []
         let size = Double(InputScanner.size(reference.fasta)) / 3.1e9
         if !reference.hasFAI {
             steps.append(.run("Index the reference (samtools faidx)", ToolCommand(tools.samtools, ["faidx", reference.fasta.path]),
                               weight: Cost.faidxHuman * size))
         }
-        let memory = ProcessInfo.processInfo.physicalMemory
         switch engine {
-        case .bwaMem where !reference.hasBWAIndex:
-            steps.append(.run("Build the BWA index (\(IndexTime.text(.bwaMem, memory: memory, inBlocks: false)) for a human genome)",
-                              ToolCommand(tools.bwa, ["index", reference.fasta.path]),
-                              weight: IndexTime.seconds(.bwaMem, memory: memory, inBlocks: false) * size))
+        case .bwaMem where !reference.hasMem4Index && BWAMem4.indexesHere(reference.fasta):
+            let fasta = reference.fasta, mem4 = tools.mem4
+            steps.append(PipelineStep("Build the bwa-mem4 index", .task { context in
+                // A run planned before this one may have built it. What is left of a cut-off one, or bwa's own .pac, has to go:
+                // bwa-mem4 writes over nothing.
+                if BWAMem4.hasIndex(fasta) { return }
+                let fm = FileManager.default
+                for suffix in BWAMem4.indexSuffixes + BWAMem4.sideSuffixes where fm.fileExists(atPath: fasta.path + suffix) {
+                    try fm.removeItem(atPath: fasta.path + suffix)
+                }
+                try await context.run([CommandChain([ToolCommand(mem4, ["index", fasta.path])])], parallel: 1)
+                try? fm.removeItem(atPath: fasta.path + ".0123")
+            }, weight: IndexTime.seconds(.bwaMem, memory: memory, inBlocks: false) * size))
         case .minibwa where !reference.hasMinibwaIndex:
             if let minibwa = tools.minibwa {
-                // Once per reference. Below 64 GB the default builder swaps for an hour or more; -l builds in blocks.
-                let blocks = IndexTime.minibwaInBlocks(memory: memory, minibwa: minibwa)
-                steps.append(PipelineStep.run("Build the minibwa index (\(IndexTime.minibwaText(minibwa: minibwa, memory: memory)))",
-                                              ToolCommand(minibwa, ["index"] + (blocks ? ["-l"] : []) + [reference.fasta.path, reference.fasta.path]),
+                // Once per reference, by samtools-rs' minibwa where it is here, whatever its switch says: below 64 GB the
+                // default builder swaps for an hour or more, and only the port has -l, in blocks. The files are the same.
+                let blocks = IndexTime.minibwaInBlocks(memory: memory, port: tools.minibwaRS)
+                steps.append(PipelineStep.run("Build the minibwa index (\(IndexTime.minibwaText(port: tools.minibwaRS, memory: memory)))",
+                                              ToolCommand(tools.minibwaRS ?? minibwa, ["index"] + (blocks ? ["-l"] : []) + [reference.fasta.path, reference.fasta.path]),
                                               weight: IndexTime.seconds(.minibwa, memory: memory, inBlocks: blocks) * size).allowingSwap())
             }
         default: break
@@ -263,10 +347,11 @@ public enum Pipelines {
         switch engine {
         case .minibwa:
             // minibwa pairs two files, or consecutive same-name reads from one stream.
-            return ToolCommand(tools.minibwa ?? tools.bwa, ["map", "-t", threads, "-Y"] + minibwaBatch() + ["-R", readGroup] + headerArgs
+            return ToolCommand(tools.mapper ?? tools.mem4, ["map", "-t", threads, "-Y"] + minibwaBatch() + ["-R", readGroup] + headerArgs
                                + [reference.fasta.path] + inputs)
         case .bwaMem:
-            return ToolCommand(tools.bwa, ["mem", "-t", threads, "-K", "100000000", "-Y", "-R", readGroup] + headerArgs
+            // The same batches (-K) give the same records, whatever the threads.
+            return ToolCommand(tools.mem4, ["mem", BWAMem4.fixmateOption, "-t", threads, "-K", "100000000", "-Y", "-R", readGroup] + headerArgs
                                + (interleaved ? ["-p"] : []) + [reference.fasta.path] + inputs)
         }
     }
@@ -274,20 +359,34 @@ public enum Pipelines {
     // MARK: Naming and coverage
 
     /// Measures mean coverage, renames the outputs to [Lab]_[KitID]_[Assembly]_[Coverage].[ext],
-    /// and records them next to the log.
+    /// and records them next to the log. `records`: how many a CRAM written with no BAM must hold (`SortBins.finishCRAM`):
+    /// the whole file is checked for its end and its count before it is named, and fails the build.
     static func finalizeBAM(_ temp: URL, isCRAM: Bool = false, stage: ArtifactStage, assembly: String, kit: KitIdentity,
-                            folders: RunFolders, work: URL, tools: ToolSet, log: URL) -> PipelineStep {
+                            folders: RunFolders, work: URL, tools: ToolSet, log: URL, alsoCRAM: URL? = nil, records: URL? = nil,
+                            quals: [URL] = []) -> PipelineStep {
         PipelineStep("Measure coverage and name the files", .task { context in
             let idxstats = work.appending(path: "final-idxstats.txt")
-            try await context.run([CommandChain([ToolCommand(tools.samtools, ["idxstats", temp.path])], stdout: idxstats)], parallel: 1)
+            // A BAM's counts are in its index; a CRAM's in every container's header, so they are read with threads.
+            let threads = isCRAM ? ["-@", String(ProcessInfo.processInfo.activeProcessorCount)] : []
+            if records != nil { try await context.run([CommandChain([ToolCommand(tools.samtools, ["quickcheck", "-v", temp.path])])], parallel: 1) }
+            try await context.run([CommandChain([ToolCommand(tools.samtools, ["idxstats"] + threads + [temp.path])], stdout: idxstats)], parallel: 1)
+            if let records {
+                let held = ((try? String(contentsOf: idxstats, encoding: .utf8)) ?? "").split(separator: "\n").reduce(0) { sum, line in
+                    sum + line.split(separator: "\t").dropFirst(2).prefix(2).reduce(0) { $0 + (Int($1) ?? 0) }
+                }
+                guard let expected = recordCount(records), held == expected else {
+                    throw PipelineError.message("The CRAM holds \(held) records of the \(recordCount(records) ?? 0) that went into it.")
+                }
+                context.log("The CRAM is whole: \(held.formatted(.number.locale(Locale(identifier: "en_US")))) records, as many as went into it")
+            }
             let reads = ForensicsReader.output(tools.samtools, ["view", temp.path], environment: tools.environment,
                                                limit: 2 << 20, lines: 2000).text
-            let sample = InstrumentDetector.sample(samLines: reads)
-            let readLength = sample.map { Double($0.minLength + $0.maxLength) / 2 } ?? 150
+            let readLength = CoverageEstimator.readLength(samLines: reads)
             let coverage = CoverageEstimator.mean(idxstats: (try? String(contentsOf: idxstats, encoding: .utf8)) ?? "", readLength: readLength)
             let ext = isCRAM ? "cram" : "bam"
-            let name = ArtifactNaming.fileName(kit: kit, assembly: assembly, coverage: coverage, ext: ext)
-            let final = folders.file(stage, name)
+            let named = folders.file(stage, ArtifactNaming.fileName(kit: kit, assembly: assembly, coverage: coverage, ext: ext))
+            let final = isCRAM ? besideLabCopy(named) : named, name = final.lastPathComponent
+            if final != named { context.log("\(named.lastPathComponent) is the lab’s original reads and stays: the build is \(name)") }
             let fm = FileManager.default
             var companions: [String] = []
             func move(_ from: URL, _ to: URL) throws {
@@ -306,9 +405,33 @@ public enum Pipelines {
             for suffix in [".flagstat.txt", ".markdup.txt"] {
                 try? fm.removeItem(at: URL(fileURLWithPath: temp.deletingPathExtension().path + suffix))
             }
-            context.log("mean coverage \(ArtifactNaming.coverageText(coverage)) (read length \(Int(readLength))) -> \(name)")
-            try record(ProducedArtifact(stage: stage, assembly: assembly, path: final.path, companions: companions, coverage: coverage), log: log)
+            context.log("mean coverage \(ArtifactNaming.coverageText(coverage)) (read length \(Int(readLength.rounded()))) -> \(name)")
+            // Every unit's count, or none: a share of some of the reads would pass for the whole kit's.
+            let counted = quals.compactMap { try? String(contentsOf: $0, encoding: .utf8) }.compactMap(BaseQuality.init)
+            let q30 = counted.count == quals.count ? counted.reduce(BaseQuality(), +).share() : nil
+            if let q30 { context.log("Q30 or better: \((100 * q30).formatted(.number.precision(.fractionLength(1)).locale(Locale(identifier: "en_US"))))% of the bases") }
+            try record(ProducedArtifact(stage: stage, assembly: assembly, path: final.path, companions: companions, coverage: coverage, q30: q30), log: log)
+            // The CRAM written in the same pass: named as the BAM, into the CRAM folder, recorded; the app checks it against the BAM.
+            if let alsoCRAM {
+                if fm.fileExists(atPath: alsoCRAM.path) {
+                    let cram = besideLabCopy(folders.file(.cram, ArtifactNaming.fileName(kit: kit, assembly: assembly, coverage: coverage, ext: "cram")))
+                    try? fm.createDirectory(at: cram.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try move(alsoCRAM, cram)
+                    let crai = URL(fileURLWithPath: cram.path + ".crai")
+                    try move(URL(fileURLWithPath: alsoCRAM.path + ".crai"), crai)
+                    context.log("The CRAM archive was written in the same pass: \(cram.lastPathComponent)")
+                    try record(ProducedArtifact(stage: .cram, assembly: assembly, path: cram.path,
+                                                companions: fm.fileExists(atPath: crai.path) ? [crai.path] : [], coverage: coverage), log: log)
+                } else {
+                    context.log("The CRAM archive could not be written (the lines above say why); the BAM is whole. Export › CRAM archive makes it.")
+                }
+            }
         }, weight: 1)
+    }
+
+    /// The record count of a file `genacgt-bins` wrote with `--sums` or `--out` ("count sum").
+    static func recordCount(_ file: URL) -> Int? {
+        (try? String(contentsOf: file, encoding: .utf8))?.split(whereSeparator: \.isWhitespace).first.flatMap { Int($0) }
     }
 
     /// Appends to the run's artifact list.
@@ -419,6 +542,22 @@ public enum Pipelines {
         (total, max(1, min(total, 8)))
     }
 
+    /// Threads that decode the source beside the parts' collates, GENACGT_DECODE_THREADS=N for a test of it.
+    static func decodeThreads(_ total: Int, environment: [String: String] = ProcessInfo.processInfo.environment) -> Int {
+        if let asked = environment["GENACGT_DECODE_THREADS"].flatMap(Int.init), asked > 0 { return asked }
+        return max(2, min(6, total / 3))
+    }
+
+    /// Threads that decode the source and those that pack its reads into the parts' files beside them (`bins parts --files`): every core between
+    /// them. A lab CRAM's chr1 on 18 cores: 6 and 6 took 8.1 s, 10 and 8 6.6, 18 and 12 8.8 (24 December 2026).
+    static func readThreads(_ total: Int) -> (decode: Int, pack: Int) {
+        let pack = max(2, total * 4 / 9)
+        return (max(2, total - pack), pack)
+    }
+    /// Threads that read a part back beside its aligner (`bins pairs`): 2 on an M5 Pro, 1 on an M1 Pro. One gives 500 MB of FASTQ a second on the
+    /// M5 Pro, two 980; the aligner takes some 300. Each has a sheaf of its own in memory: 89 MB with one, 148 with two (24 December 2026).
+    static func pairsThreads(_ total: Int) -> Int { max(1, min(6, total / 8)) }
+
     /// Temporary files `samtools collate` makes per part. The second pass holds one of them in memory (about 9 times its size, 2.4 GB of 270 MB on
     /// a 46 GB BAM), so its memory follows the file's size over the number of files, not the number of parts: 64 up to a 46 GB BAM, more beyond
     /// (the descriptors of one process allow about 250).
@@ -479,6 +618,18 @@ public enum Pipelines {
         }
     }
 
+    /// How far one reader is through the source, and where in the genome.
+    static func readingProbe(_ source: URL, size: Int64) -> @Sendable ([Int32]) -> RunProgress? {
+        let map = BAMReadPositionOnce(source), path = source.path, size = Double(max(1, size))
+        return { pids in
+            guard let at = OpenFiles.readPosition(of: path, in: pids) else { return nil }
+            let genome = map.value?.progress([at], assembly: map.value.flatMap { BuildDetector.identify($0.contigs).build?.rawValue })
+            let share = min(1, Double(at) / size)
+            return RunProgress(fraction: min(0.99, share), detail: "reading the source: \(Int((share * 100).rounded()))%"
+                               + (genome?.currentText.map { " · reading \($0)" } ?? ""), genome: genome)
+        }
+    }
+
     /// The most temporary files seen at once: what the merge has to go through.
     final class MostSeen: @unchecked Sendable {
         private let lock = NSLock()
@@ -519,9 +670,10 @@ public enum Pipelines {
 
     /// After an unpack in parts: a pair whose mate fields disagree went to two parts, and each part's fastq wrote its read alone. Their names
     /// are the ones found in two parts' lone reads; those pairs are read once more from the source by name (`view -N`, a lookup, no
-    /// expression), paired, and added to the last part's files (gzip members join). A read whose mate is not in the file stays out, as before.
-    /// No name in two parts: nothing is read.
-    static func rejoinSplitPairs(singles: [URL], source: URL, reference: URL?, last: (URL, URL), work: URL, tools: ToolSet) -> PipelineStep {
+    /// expression), paired, and added to the last part's files (gzip members join). No name in two parts: nothing is read.
+    /// A read whose mate is not in the file goes to `lone` (a FASTQ of the whole genome holds every read); with none, it stays out (a build).
+    static func rejoinSplitPairs(singles: [URL], source: URL, reference: URL?, last: (URL, URL), lone: URL? = nil, work: URL,
+                                 tools: ToolSet) -> PipelineStep {
         PipelineStep("Find pairs split between the parts", .task { context in
             let names = work.appending(path: "split-pairs.txt")
             let fm = FileManager.default
@@ -532,7 +684,9 @@ public enum Pipelines {
                 try splitPairNames(present).joined(separator: "\n").appending("\n").write(to: names, atomically: true, encoding: .utf8)
             }
             defer { for file in present { try? fm.removeItem(at: file) }; try? fm.removeItem(at: names) }
-            let count = ((try? String(contentsOf: names, encoding: .utf8)) ?? "").split(separator: "\n").count
+            let split = ((try? String(contentsOf: names, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+            let count = split.count
+            if let lone { try await keepLoneReads(present, except: Set(split), in: lone, work: work, context: context) }
             guard count > 0 else { context.log("no pair was split between the parts"); return }
             context.log("\(count) pairs were split between the parts (their mate fields disagree): read again by name")
             let extra = (work.appending(path: "rejoined_R1.fastq.gz"), work.appending(path: "rejoined_R2.fastq.gz"))
@@ -562,6 +716,107 @@ public enum Pipelines {
             }
             for from in [extra.0, extra.1] { try? fm.removeItem(at: from) }
         }, weight: 0)
+    }
+
+    /// The reads of the FASTQ files `singles` whose names are not in `pairs`, in one gzip file (made only when there are any), and their
+    /// number in the log. Until 23 December 2026 an unpack in parts left them out without a word.
+    static func keepLoneReads(_ singles: [URL], except pairs: Set<String>, in lone: URL, work: URL, context: StepContext) async throws {
+        let plain = work.appending(path: "lone-reads.fastq")
+        defer { try? FileManager.default.removeItem(at: plain) }
+        // An earlier run's, as its R1 and R2 are written over.
+        try? FileManager.default.removeItem(at: lone)
+        let count = try writeLoneReads(singles, except: pairs, to: plain)
+        guard count > 0 else { return }
+        try await context.run([CommandChain([ToolCommand(URL(fileURLWithPath: "/usr/bin/gzip"), ["-c", plain.path])], stdout: lone)], parallel: 1)
+        context.log("\(count.formatted()) reads whose mate is not in the file went to \(lone.lastPathComponent)")
+    }
+
+    /// The records of `singles` whose names are not in `pairs`, into the plain FASTQ `file`; how many.
+    static func writeLoneReads(_ singles: [URL], except pairs: Set<String>, to file: URL) throws -> Int {
+        guard FileManager.default.createFile(atPath: file.path, contents: nil) else {
+            throw PipelineError.message("Could not write \(file.lastPathComponent).")
+        }
+        let handle = try FileHandle(forWritingTo: file)
+        defer { try? handle.close() }
+        var buffer = Data(), failure: Error?, count = 0
+        func flush() {
+            guard failure == nil, !buffer.isEmpty else { return }
+            do { try handle.write(contentsOf: buffer) } catch { failure = error }
+            buffer.removeAll(keepingCapacity: true)
+        }
+        for single in singles {
+            var line = 0, keeps = false
+            let whole = GzipPrefix.forEachLine(in: single) { text in
+                if line % 4 == 0 {
+                    let end = text.firstIndex(where: { $0 == 0x20 || $0 == 0x09 }) ?? text.endIndex
+                    keeps = text.count > 1 && (pairs.isEmpty || end <= 1
+                        || !pairs.contains(String(decoding: UnsafeBufferPointer(rebasing: text[1..<end]), as: UTF8.self)))
+                    if keeps { count += 1 }
+                }
+                line += 1
+                guard keeps else { return }
+                buffer.append(contentsOf: text)
+                buffer.append(0x0A)
+                if buffer.count >= 4 << 20 { flush() }
+            }
+            guard whole else { throw PipelineError.message("Could not read \(single.lastPathComponent).") }
+        }
+        flush()
+        if let failure { throw failure }
+        return count
+    }
+
+    /// One gzip file added at the end of another (gzip members join); `whole` is made when it is not there, and goes back to its size
+    /// before when the disk fills up on the way.
+    static func append(_ file: URL, to whole: URL) throws {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: whole.path) { _ = fm.createFile(atPath: whole.path, contents: nil) }
+        let from = try FileHandle(forReadingFrom: file), to = try FileHandle(forWritingTo: whole)
+        defer { try? from.close(); try? to.close() }
+        let before = try to.seekToEnd()
+        do {
+            while let bytes = try from.read(upToCount: 8 << 20), !bytes.isEmpty { try to.write(contentsOf: bytes) }
+        } catch {
+            try? to.truncate(atOffset: before)
+            throw error
+        }
+    }
+
+    /// `rejoinSplitPairs` for the streamed parts (B2): the split pairs, interleaved, into `fifo`, which the last part's aligner reads
+    /// after its own reads (`cat`). With none, the FIFO is opened and closed, so `cat` ends.
+    static func rejoinSplitPairs(singles: [URL], source: URL, reference: URL?, into fifo: URL, work: URL, tools: ToolSet,
+                                 bins: URL, context: StepContext) async throws {
+        let fm = FileManager.default
+        let present = singles.filter { fm.fileExists(atPath: $0.path) }
+        let names = present.isEmpty ? [] : splitPairNames(present)
+        /// The FIFO opened and closed once its reader (`cat`, after the last part's reads) has it open: asked again each half second,
+        /// never a blocking open, which would wait for ever if the aligner had stopped; the step's cancelling ends the wait.
+        func release() async throws {
+            while true {
+                let fd = open(fifo.path, O_WRONLY | O_NONBLOCK)
+                if fd >= 0 { close(fd); return }
+                guard errno == ENXIO else { throw PipelineError.message("Could not open the pipe \(fifo.lastPathComponent) (errno \(errno)).") }
+                try await Task.sleep(for: .milliseconds(500))
+            }
+        }
+        guard !names.isEmpty else {
+            context.log("no pair was split between the parts")
+            try await release()
+            return
+        }
+        context.log("\(names.count) pairs were split between the parts (their mate fields disagree): read again by name")
+        let list = work.appending(path: "split-pairs.txt")
+        do { try names.joined(separator: "\n").appending("\n").write(to: list, atomically: true, encoding: .utf8) } catch {
+            try? await release()
+            throw error
+        }
+        defer { try? fm.removeItem(at: list) }
+        try await context.run([CommandChain([
+            ToolCommand(tools.samtools, ["view", "-u", "-N", list.path] + (reference.map { ["-T", $0.path] } ?? []) + [source.path]),
+            ToolCommand(tools.samtools, ["collate", "-u", "-O", "-", work.appending(path: "collate-rejoined").path]),
+            ToolCommand(tools.samtools, ["fastq", "-n", "-F", "0x900", "-0", "/dev/null", "-s", "/dev/null", "-"]),
+            ToolCommand(bins, ["drain", fifo.path, "--hold", "64"]),
+        ])], parallel: 1)
     }
 
     // MARK: Alignment (FASTQ or BAM -> sorted, indexed BAM)
@@ -606,6 +861,9 @@ public enum Pipelines {
         /// the reads whose names end in some characters, so a pair stays together; `collate` pairs the reads of its part on
         /// its own core, which one pipe could not do fast enough for the aligner (it waited for its input two thirds of the time).
         public var unpackParts = 1
+        /// The source's read sample holds no pair (Ultima's reads, MyHeritage's low-pass CRAM): they go into the aligner as the file has
+        /// them, and `collate`, which writes every read into Temp once more to put mates together, does not run (25 December 2026).
+        public var singleReads = false
         /// The share of the source's reads with no position (`AlignmentStats.unplacedUnmapped`): they all go to part 1 (`unpackEdges`).
         public var unplacedShare = 0.0
         /// Parts: each part's sort runs beside the next part's alignment (a Mac with no efficiency cores, `HardwareProfile.sortsBesideAligner`),
@@ -613,6 +871,21 @@ public enum Pipelines {
         /// 338 s against 160 alone, and a whole part 32:33 against 21:35; on an M5 Pro (18 performance cores) 15% more, and the whole build
         /// 50:42 against 52:00 with the sorts after (docs/PERFORMANCE.md).
         public var sortBesideAligner = true
+        /// Parts streamed with no FASTQ on disk (`SortBins.streamPartsKey`): nil follows the defaults; true each part into its
+        /// own aligner, one after another. Set by tests, so the shared defaults of the test process stay untouched.
+        public var streamsParts: Bool?
+        /// Write the CRAM archive in the same pass as the BAM (19 December 2026, the person's choice: a tick in Build BAM):
+        /// samtools-rs' markdup with `--rs-also-output`, when the port carries it; the app checks it against the BAM after.
+        public var alsoCRAM = false
+        /// Keep a CRAM and no BAM (23 December 2026, the person's wish): written straight from the sorted reads, checked against
+        /// them, with no BAM on disk at any time (`SortBins.finishCRAM`). Needs the bins tool (`writesCRAMAlone`), else a BAM.
+        public var writesCRAM = false
+        /// Whether the build can keep a CRAM alone: the check that stands in for the BAM is the bins tool's.
+        public func writesCRAMAlone(_ tools: ToolSet) -> Bool { writesCRAM && tools.bins != nil && !sortsInAlignerPipe }
+        /// What the app needs to ask for this build again: with it the build keeps a record of what it has aligned (`CarryOn`).
+        public var carries: CarryOn.Words?
+        /// Go on from this cut-off build: its work folder is taken over, its units left out.
+        public var carryOn: CarryOn.Cut?
 
         public init(source: AlignSource, reference: ReferenceStatus, engine: AlignerEngine, markDuplicates: Bool,
                     stage: ArtifactStage, assembly: String, kit: KitIdentity, headerLines: [String] = [],
@@ -632,15 +905,25 @@ public enum Pipelines {
     /// - Parameters:
     ///   - plan: threads and memory while the aligner runs (its index counted as fixed memory)
     ///   - sortPlan: threads and memory for a sort that runs alone (unsorted-first mode)
-    public static func align(_ request: AlignRequest, folders: RunFolders, plan: ResourcePlan, sortPlan: ResourcePlan? = nil,
+    public static func align(_ asked: AlignRequest, folders: RunFolders, plan: ResourcePlan, sortPlan: ResourcePlan? = nil,
                              tools: ToolSet, runID: UUID = UUID()) -> PipelinePlan {
+        let cut = asked.carryOn
+        // A build that goes on is cut into the same parts as the first time, whatever this Mac would choose now.
+        let request: AlignRequest = {
+            guard let cut else { return asked }
+            var request = asked
+            request.unpackParts = cut.record.edges.map { $0.count - 1 } ?? 1
+            request.streamsParts = cut.record.edges != nil
+            return request
+        }()
         let sample = KitIdentity.clean(request.kit.kitID).isEmpty ? "sample" : KitIdentity.clean(request.kit.kitID)
         let shares = Self.pipeThreads(plan.threads)
         let threads = String(shares.aligner)
         let sortThreads = String(shares.collate)
-        let work = workFolder(folders, runID)
+        let work = cut?.folder ?? workFolder(folders, runID)
         let log = logURL(folders, request.stage == .bamT2T ? .alignT2T : .align, runID)
-        let temp = folders.results.appending(path: "\(request.kit.prefix)\(request.assembly)_partial.bam")
+        let toCRAM = request.writesCRAMAlone(tools)
+        let temp = folders.results.appending(path: "\(request.kit.prefix)\(request.assembly)_partial.\(toCRAM ? "cram" : "bam")")
         let alignCost = Cost.alignPerGB / request.engine.speedFactor
         let header = request.headerLines.isEmpty && request.labHeaderSource == nil && request.labHeaderLines.isEmpty
             ? nil : work.appending(path: "header.txt")
@@ -648,8 +931,19 @@ public enum Pipelines {
         let labSource = request.labHeaderSource
         let keptLab = request.labHeaderLines
         var steps: [PipelineStep] = [createFolders(folders, work: work)]
+        let taken = cut.map { CarryOnJournal(work: work, record: $0.record) }
+        if let cut, let taken {
+            let same = CarryOn.Same(request, tools: tools)
+            steps.append(PipelineStep("Look at what was aligned before the build was cut off", .task { context in
+                if let reason = cut.record.same.difference(from: same) { throw PipelineError.message("The build can’t go on: \(reason).") }
+                // Not whole: nothing to go on from, and the clean-up takes the folder away.
+                do { try cut.record.tidy(work) } catch { taken.drop(); throw error }
+                context.log("\(cut.record.done.count) of \(cut.record.units) parts were aligned before; the build goes on from there")
+            }, weight: 0))
+        }
         if let header {
             steps.append(PipelineStep("Write the kit card into the BAM header", .task { context in
+                if cut != nil, FileManager.default.fileExists(atPath: header.path) { return }
                 // The lab's own header, word for word, so a realign that writes its own read group loses nothing of it.
                 var lines = headerLines
                 var carried: [String] = []
@@ -671,22 +965,28 @@ public enum Pipelines {
                 try lines.joined(separator: "\n").appending("\n").write(to: header, atomically: true, encoding: .utf8)
             }, weight: 0))
         }
+        if case .fastq(let lanes) = request.source, let first = lanes.first, first.input.kind == .fastqPair || first.input.kind == .fastqSingle {
+            steps.append(readProfileStep(first.input))
+        }
         steps += referenceSteps(request.reference, tools: tools, engine: request.engine)
         let alone = sortPlan ?? plan
         let aloneThreads = String(max(1, min(alone.threads, 12)))
         // Sorted in bins (`SortBins`, 14 December 2026): the aligner's records go into bins by position, each sorted whole in
         // memory after the aligning, the sorted bins in order into markdup. No unsorted BAM and sort's parts side by side.
-        // Lanes whose read groups share an ID are joined by samtools merge, which renames one and rewrites its reads' RG tags:
-        // the bins would keep them as they are, so such lanes sort as before.
-        let sharedLaneIDs: Bool = {
-            guard case .fastq(let lanes) = request.source, lanes.count > 1 else { return false }
-            let ids = lanes.enumerated().map { readGroup(lane: $0.element, index: $0.offset, sample: sample).id }
-            return Set(ids).count < ids.count
+        // A BAM or CRAM realigned in parts unpacked to disk fills the bins too (`SortBins.binsForParts`).
+        // Streamed (B2, 21 December 2026) each part goes into its own aligner with no FASTQ on disk, so the build keeps its bins
+        // and per-bin marking; the parts on disk only when the bins tool is missing or turned off, or the Mac is not measured.
+        let streamParts: Bool = {
+            if case .bam = request.source { return request.unpackParts > 1 && tools.bins != nil && !request.sortsInAlignerPipe && (request.streamsParts ?? SortBins.streamsParts()) }
+            return false
         }()
-        // A BAM or CRAM realigned in parts sorts each part beside the next one's aligning and keeps less on disk (0.61 GB per
-        // gigabase against the bins' 0.81): it sorts as before until the bins are measured there.
-        let inParts: Bool = { if case .bam = request.source { return request.unpackParts > 1 } else { return false } }()
-        let binsTool = request.sortsInAlignerPipe || sharedLaneIDs || inParts ? nil : tools.bins
+        let inParts: Bool = { if case .bam = request.source { return request.unpackParts > 1 && !streamParts } else { return false } }()
+        let binsTool = request.sortsInAlignerPipe || (inParts && !SortBins.binsForParts()) ? nil : tools.bins
+        // Duplicates marked in each bin side by side (SortBins.marksPerBin); the CRAM then comes from the finished BAM in
+        // stretches side by side (`cramByContigs`, 21 December 2026), not from one markdup's --rs-also-output.
+        // A CRAM alone is always packed a bin at a time (`SortBins.finishCRAM`), its duplicates marked there too.
+        let markPerBin = binsTool != nil && request.markDuplicates && (cut.map { $0.record.halo > 0 } ?? (SortBins.marksPerBin() || toCRAM))
+        let halo = markPerBin ? cut?.record.halo ?? SortBins.halo : 0
         let binFiles = SortBins.Files(work: work)
         let expectedUnsortedGB: Double = {
             switch request.source {
@@ -694,31 +994,70 @@ public enum Pipelines {
             case .bam(let url, let size): return gigabytes(size) * (url.isCRAM ? 4 : 1.8)
             }
         }()
-        let layout = SortBins.Layout.plan(alone, expectedGB: expectedUnsortedGB)
+        let layout: SortBins.Layout = {
+            var layout = SortBins.Layout.plan(alone, expectedGB: expectedUnsortedGB)
+            if let cut { layout.bins = cut.record.bins }
+            return layout
+        }()
         var binUnits = 0
+        let edges = streamParts ? cut?.record.edges ?? unpackEdges(request.unpackParts, unplacedShare: request.unplacedShare) : nil
+        /// The record of what is aligned, so that the build can go on after a crash: whole builds in bins only.
+        let journal: CarryOnJournal? = {
+            if let taken { return taken }
+            guard let words = request.carries, binsTool != nil, !inParts, !AssemblyPart.isCandidates(request.assembly) else { return nil }
+            let units: Int = if let edges { edges.count - 1 } else if case .fastq(let lanes) = request.source { lanes.count } else { 1 }
+            return CarryOnJournal(work: work, record: CarryOn(words: words, same: CarryOn.Same(request, tools: tools), units: units, edges: edges,
+                                                              bins: layout.bins, halo: halo, started: .now, updated: .now))
+        }()
+        let done = Set(cut?.record.done.map(\.index) ?? [])
+        /// How many bases of each quality a unit had, counted as its records went into the bins.
+        @Sendable func quals(_ unit: Int) -> URL { work.appending(path: "quals\(unit).txt") }
 
         /// aligner | fixmate into an unsorted BAM: the aligning never sorts (5 December 2026, the person's rule: the aligner has
         /// the Mac to itself, the sort its whole memory after). `sortsAfter`: the lane is sorted on its own straight after (lanes
         /// merged later); else its unsorted BAM is the only one and the finishing step sorts it into markdup in one pipe.
+        /// `unpaired`: a shorter way for reads without mates, tried first; a paired read it meets goes into `strays`, and then `head` does the work.
         func alignSteps(title: String, head: [ToolCommand], out laneBAM: URL, index: Int, gb: Double, weight: Double, reads: Int?,
-                        sortsAfter: Bool) -> [PipelineStep] {
+                        sortsAfter: Bool, unpaired: (feed: ToolCommand, strays: URL)? = nil) -> [PipelineStep] {
             let fixmate = ToolCommand(tools.samtools, ["fixmate", "-m", "-u", "-", "-"])
+            // samtools-rs' minibwa does fixmate itself (0.1.8): one process for both, else the chain.
+            let head = head.last.flatMap(SamtoolsRS.fusingFixmate).map { Array(head.dropLast()) + [$0] } ?? head
+            let fused = BWAMem4.fixesMates(head.last)
+            func withFixmate(_ rest: [ToolCommand]) -> [ToolCommand] { head + (fused ? [] : [fixmate]) + rest }
             if request.sortsInAlignerPipe {
-                return [PipelineStep(title, .chains([CommandChain(head + [fixmate,
+                return [PipelineStep(title, .chains([CommandChain(withFixmate([
                     ToolCommand(tools.samtools, ["sort", "-@", sortThreads, "-m", plan.sortMemoryArgument, "-l", "1",
                                                  "-T", work.appending(path: "sort\(index)").path, "-o", laneBAM.path, "-"]),
-                ])], parallel: 1), weight: weight, expectedReads: reads)]
+                ]))], parallel: 1), weight: weight, expectedReads: reads)]
             }
             if let binsTool {
                 binUnits += 1
-                return [PipelineStep(title, .chains([CommandChain(head + [fixmate,
-                    SortBins.split(binsTool, files: binFiles, unit: index, layout: layout, threads: Int(sortThreads) ?? 4),
-                ])], parallel: 1), weight: weight - Cost.sortPerGB * gb, expectedReads: reads)]
+                if done.contains(index) { return [] }
+                let chain = CommandChain(withFixmate([
+                    SortBins.split(binsTool, files: binFiles, unit: index, layout: layout, threads: Int(sortThreads) ?? 4, halo: halo, quals: quals(index)),
+                ]))
+                // The aligner and all after it, fed by one command in place of `collate | fastq`.
+                let direct = unpaired.map { CommandChain([$0.feed] + chain.commands.dropFirst(2)) }, strays = unpaired?.strays
+                let work: StepWork = journal == nil && direct == nil ? .chains([chain], parallel: 1) : .task { context in
+                    var aligned = false
+                    if let direct, let strays {
+                        try await context.run([direct], parallel: 1)
+                        aligned = InputScanner.size(strays) == 0
+                        try? FileManager.default.removeItem(at: strays)
+                        if !aligned {
+                            context.log("note: the file holds read pairs, though its first reads have no mates: aligned again with the pairs put together")
+                            binFiles.remove(unit: index)
+                        }
+                    }
+                    if !aligned { try await context.run([chain], parallel: 1) }
+                    try journal?.finished(unit: index, extra: [quals(index)])
+                }
+                return [PipelineStep(title, work, weight: weight - Cost.sortPerGB * gb, expectedReads: reads)]
             }
             let unsorted = work.appending(path: "unsorted\(index).bam")
-            let align = PipelineStep(title + " (unsorted BAM)", .chains([CommandChain(head + [fixmate,
+            let align = PipelineStep(title + " (unsorted BAM)", .chains([CommandChain(withFixmate([
                 ToolCommand(tools.samtools, ["view", "-b", "-1", "-o", unsorted.path, "-"]),
-            ])], parallel: 1), weight: weight - Cost.sortPerGB * gb, expectedReads: reads)
+            ]))], parallel: 1), weight: weight - Cost.sortPerGB * gb, expectedReads: reads)
             guard sortsAfter else { return [align] }
             var sort = PipelineStep("Sort by position", .task { context in
                 let emptying = Pipelines.emptyOnceSorted(unsorted, output: laneBAM, context: context)
@@ -742,8 +1081,9 @@ public enum Pipelines {
         var inputGB = 0.0
         switch request.source {
         case .fastq(let lanes):
+            let groups = readGroups(lanes, sample: sample)
             for (index, lane) in lanes.enumerated() {
-                var group = readGroup(lane: lane, index: index, sample: sample)
+                var group = groups[index]
                 group.line = LabProvenance.adding(request.readGroupFields, to: group.line)
                 let laneBAM = work.appending(path: "lane\(index + 1).bam")
                 laneBAMs.append(laneBAM)
@@ -762,6 +1102,80 @@ public enum Pipelines {
                                     sortsAfter: lanes.count > 1)
             }
             if lanes.count == 1, !request.sortsInAlignerPipe { onlyUnsorted = work.appending(path: "unsorted1.bam") }
+        case .bam(let bam, let size) where streamParts:
+            // A lab's file read once into parts on disk (`bins parts --files`: names, bases in 2 bits, qualities, a pair in one file), then each
+            // part's pairs through a pipe into its own aligner (`bins pairs`), one part after another. The pairs come in the order `collate`
+            // and `fastq` gave them (the same number of files, the same hash), minibwa's batches are the same, so are the records. Those two
+            // passed them on one core each and the aligner stood waiting: 10 of an M5 Pro's 18 cores at work (24 December 2026). Aligners side
+            // by side do not fit: 6.7 GB each, --mmap too (four on the 24 GB M5: 10 GB of swap). The pairs split between parts follow the last
+            // part's reads into its aligner.
+            let edges = edges ?? []
+            let parts = edges.count - 1
+            /// The parts not aligned yet: all of them, or the last ones of a build that goes on.
+            let left = (0..<parts).filter { !done.contains($0 + 1) }
+            binUnits = parts
+            inputGB = gigabytes(size) * 1.3
+            guard !left.isEmpty else { break }
+            let bins = tools.bins!
+            let group = LabProvenance.adding(request.readGroupFields, to: "@RG\\tID:\(sample).\(request.assembly)\\tSM:\(sample)\\tLB:\(sample)\(platformField(request.sourcePlatform))")
+            let stores = (0..<parts).map { work.appending(path: "part\($0 + 1).reads") }
+            let singles = (0..<parts).map { work.appending(path: "part\($0 + 1)_single.fastq.gz") }
+            let lastReads = work.appending(path: "part\(parts).fq.fifo"), rejoined = work.appending(path: "rejoined.fq.fifo")
+            let files = String(collateFiles(forGigabytes: gigabytes(size)))
+            let reads = readThreads(plan.threads)
+            var reading = PipelineStep("Read \(bam.lastPathComponent) into \(parts) parts", .chains([CommandChain([
+                ToolCommand(tools.samtools, ["view", "-u", "-@", String(reads.decode)] + (request.sourceReference.map { ["-T", $0.path] } ?? []) + [bam.path]),
+                ToolCommand(bins, ["parts", "--edges", edges.map(String.init).joined(separator: ","), "--files", files, "--threads", String(reads.pack), "--level", "1"]
+                            + (0..<parts).map { left.contains($0) ? stores[$0].path : "/dev/null" }),
+            ])], parallel: 1), weight: Cost.sortPerGB * gigabytes(size))
+            reading.probe = readingProbe(bam, size: size)
+            steps.append(reading)
+            /// A part's pairs, interleaved, each of its files deleted once read; its lone mates to its singles, for the split pairs.
+            func pairs(_ i: Int, into file: URL? = nil) -> ToolCommand {
+                ToolCommand(bins, ["pairs", "--files", files, "--threads", String(pairsThreads(plan.threads)), "--singles", singles[i].path]
+                            + (file.map { ["--out", $0.path] } ?? []) + [stores[i].path])
+            }
+            let aligning = left.map { i -> CommandChain in
+                let last = i == parts - 1
+                let aligner = alignerCommand(request.engine, tools: tools, reference: request.reference, threads: threads, readGroup: group,
+                                             inputs: ["-"], interleaved: true, header: i == 0 ? header : nil)
+                let mapping: [ToolCommand] = SamtoolsRS.fusingFixmate(aligner).map { [$0] }
+                    ?? [aligner, ToolCommand(tools.samtools, ["fixmate", "-m", "-u", "-", "-"])]
+                let feed = last ? ToolCommand(URL(fileURLWithPath: "/bin/cat"), [lastReads.path, rejoined.path]) : pairs(i)
+                return CommandChain([feed] + mapping + [
+                    SortBins.split(bins, files: binFiles, unit: i + 1, layout: layout, threads: Int(sortThreads) ?? 4, halo: halo, quals: quals(i + 1))])
+            }
+            let lastPairs = CommandChain([pairs(parts - 1, into: lastReads)]), sourceReference = request.sourceReference
+            steps.append(PipelineStep("Align \(bam.lastPathComponent) in \(parts) parts, one after another, with \(request.engine.title)", .task { context in
+                for (at, chain) in aligning.enumerated() {
+                    let i = left[at]
+                    context.progress(Double(at) / Double(left.count), "part \(i + 1) of \(parts)")
+                    if i < parts - 1 {
+                        try await context.run([chain], parallel: 1)
+                    } else {
+                        for fifo in [lastReads, rejoined] {
+                            try? FileManager.default.removeItem(at: fifo)
+                            guard mkfifo(fifo.path, 0o600) == 0 else { throw PipelineError.message("Could not make a pipe in \(work.path).") }
+                        }
+                        defer { for fifo in [lastReads, rejoined] { try? FileManager.default.removeItem(at: fifo) } }
+                        try await withThrowingTaskGroup(of: Void.self) { tasks in
+                            tasks.addTask { try await context.run([chain], parallel: 1) }
+                            tasks.addTask {
+                                try await context.run([lastPairs], parallel: 1)
+                                try await Pipelines.rejoinSplitPairs(singles: singles, source: bam, reference: sourceReference, into: rejoined,
+                                                                     work: work, tools: tools, bins: bins, context: context)
+                            }
+                            // Not `waitForAll`: it waits for the other half to end by itself after a failure, and that half may be waiting
+                            // for a pipe whose reader is gone (`release`), for ever. The first error thrown here cancels it.
+                            while try await tasks.next() != nil {}
+                        }
+                    }
+                    try journal?.finished(unit: i + 1, extra: [singles[i], quals(i + 1)])
+                }
+                // With a record they stay till the clean-up: the last part needs every part's lone mates.
+                if journal == nil { for file in singles { try? FileManager.default.removeItem(at: file) } }
+            }, weight: Cost.sortPerGB * gigabytes(size) + alignCost / Double(max(1, plan.threads)) * inputGB * Double(left.count) / Double(parts),
+               expectedReads: request.sourceReads.map { $0 / parts * left.count }))
         case .bam(let bam, let size) where request.unpackParts > 1:
             let filters = unpackExpressions(request.unpackParts, unplacedShare: request.unplacedShare)
             let parts = filters.count
@@ -792,9 +1206,42 @@ public enum Pipelines {
             // All parts are unpacked first, side by side: reading the CRAM is the limit (one part alone took 7 minutes, four
             // together 8), and unpacking beside an alignment slowed it from 10 minutes to 25 (measured on a 30x CRAM). Each
             // part's sort does run beside the next part's alignment; only the last sort stands alone.
-            var unpack = PipelineStep("Unpack the reads of \(bam.lastPathComponent) in \(parts) parts side by side",
-                                      .chains((0..<parts).map { unpackChain($0, decodeThreads: 2) }, parallel: parts), weight: unpackWeight)
-            unpack.probe = unpackProbe(bam, size: size, parts: parts, written: (0..<parts).flatMap { [pair($0).0, pair($0).1] }, work: work)
+            let title = "Unpack the reads of \(bam.lastPathComponent) in \(parts) parts side by side"
+            var unpack: PipelineStep
+            if let split = tools.bins {
+                // The source read once (19 December 2026): genacgt-bins parts hands each record to its part's collate through a
+                // FIFO by the same pair key the filters used. Six `view -e` each decoded the whole file: 2.6 times the CPU, the
+                // same FASTQ byte for byte.
+                let edges = unpackEdges(request.unpackParts, unplacedShare: request.unplacedShare)
+                let fifos = (0..<parts).map { work.appending(path: "part\($0 + 1).fifo") }
+                let decode = String(decodeThreads(plan.threads))
+                let reader = CommandChain([
+                    ToolCommand(tools.samtools, ["view", "-u", "-@", decode]
+                        + (request.sourceReference.map { ["-T", $0.path] } ?? []) + [bam.path]),
+                    ToolCommand(split, ["parts", "--edges", edges.map(String.init).joined(separator: ","), "--level", "0"] + fifos.map(\.path)),
+                ])
+                let pairing = (0..<parts).map { i in
+                    let (r1, r2) = pair(i)
+                    return CommandChain([
+                        ToolCommand(tools.samtools, ["collate", "-u", "-O", "-@", "2", "-n", String(collateFiles(forGigabytes: gigabytes(size))),
+                                                     fifos[i].path, work.appending(path: "collate\(i + 1)").path]),
+                        ToolCommand(tools.samtools, ["fastq", "-n", "-F", "0x900", "-@", "2", "-c", "1", "-1", r1.path, "-2", r2.path,
+                                                     "-0", "/dev/null", "-s", single(i).path, "-"]),
+                    ])
+                }
+                unpack = PipelineStep(title, .task { context in
+                    for fifo in fifos {
+                        try? FileManager.default.removeItem(at: fifo)
+                        guard mkfifo(fifo.path, 0o600) == 0 else { throw PipelineError.message("Could not make a pipe in \(work.path).") }
+                    }
+                    defer { for fifo in fifos { try? FileManager.default.removeItem(at: fifo) } }
+                    try await context.run([reader] + pairing, parallel: parts + 1)
+                }, weight: unpackWeight)
+                unpack.probe = unpackProbe(bam, size: size, parts: 1, written: (0..<parts).flatMap { [pair($0).0, pair($0).1] }, work: work)
+            } else {
+                unpack = PipelineStep(title, .chains((0..<parts).map { unpackChain($0, decodeThreads: 2) }, parallel: parts), weight: unpackWeight)
+                unpack.probe = unpackProbe(bam, size: size, parts: parts, written: (0..<parts).flatMap { [pair($0).0, pair($0).1] }, work: work)
+            }
             steps.append(unpack)
             steps.append(rejoinSplitPairs(singles: (0..<parts).map(single), source: bam, reference: request.sourceReference,
                                           last: pair(parts - 1), work: work, tools: tools))
@@ -822,19 +1269,27 @@ public enum Pipelines {
                 // The header's @CO lines into part 1 only, as with lanes; the parts share one read group, which the merge keeps once (-c).
                 let aligner = alignerCommand(request.engine, tools: tools, reference: request.reference, threads: threads,
                                              readGroup: group, inputs: [r1.path, r2.path], interleaved: false, header: i == 0 ? header : nil)
-                let fixmate = ToolCommand(tools.samtools, ["fixmate", "-m", "-u", "-", "-"])
+                let fused = SamtoolsRS.fusingFixmate(aligner) ?? (BWAMem4.fixesMates(aligner) ? aligner : nil)
+                // samtools-rs' minibwa does fixmate itself (0.1.8), and so does bwa-mem4; else the chain.
+                let mapping: [ToolCommand] = fused.map { [$0] } ?? [aligner, ToolCommand(tools.samtools, ["fixmate", "-m", "-u", "-", "-"])]
+                if let binsTool {
+                    binUnits += 1
+                    steps.append(PipelineStep("Align part \(i + 1) of \(parts) of the unpacked reads with \(request.engine.title)", .chains([CommandChain(mapping + [
+                        SortBins.split(binsTool, files: binFiles, unit: i + 1, layout: layout, threads: Int(sortThreads) ?? 4, halo: halo, quals: quals(i + 1)),
+                    ])], parallel: 1), weight: alignWeight, expectedReads: request.sourceReads.map { $0 / parts }))
+                    steps.append(PipelineStep("Remove the unpacked reads of part \(i + 1)", .task { _ in
+                        for file in [r1, r2] { try? FileManager.default.removeItem(at: file) }
+                    }, weight: 0))
+                    continue
+                }
                 func sortCommand(_ index: Int, threads: String, memory: String) -> ToolCommand {
                     ToolCommand(tools.samtools, ["sort", "-@", threads, "-m", memory, "-l", "1",
                                                  "-T", work.appending(path: "sort\(index + 1)").path, "-o", work.appending(path: "part\(index + 1).bam").path,
                                                  work.appending(path: "unsorted\(index + 1).bam").path])
                 }
                 var title = "Align part \(i + 1) of \(parts) of the unpacked reads with \(request.engine.title)"
-                var chains = [CommandChain([aligner, fixmate, ToolCommand(tools.samtools, ["view", "-b", "-1", "-o", unsorted.path, "-"])])]
-                if let binsTool {
-                    binUnits += 1
-                    chains = [CommandChain([aligner, fixmate,
-                        SortBins.split(binsTool, files: binFiles, unit: i + 1, layout: layout, threads: Int(sortThreads) ?? 4)])]
-                } else if i > 0, request.sortBesideAligner {
+                var chains = [CommandChain(mapping + [ToolCommand(tools.samtools, ["view", "-b", "-1", "-o", unsorted.path, "-"])])]
+                if i > 0, request.sortBesideAligner {
                     chains.append(CommandChain([sortCommand(i - 1, threads: sortThreads, memory: ResourcePlanner.besideAlignerSortArgument(plan))]))
                     title += ", sorting part \(i) beside it"
                 }
@@ -847,7 +1302,7 @@ public enum Pipelines {
                     if let previous { try? FileManager.default.removeItem(at: work.appending(path: "unsorted\(previous + 1).bam")) }
                 }, weight: 0))
                 // With efficiency cores, each part is sorted alone once it is aligned (the last part always is).
-                if binsTool == nil, !request.sortBesideAligner, i < parts - 1 { steps.append(aloneSort(i, title: "Sort part \(i + 1) by position")) }
+                if !request.sortBesideAligner, i < parts - 1 { steps.append(aloneSort(i, title: "Sort part \(i + 1) by position")) }
             }
             if binsTool == nil { steps.append(aloneSort(parts - 1, title: "Sort by position")) }
         case .bam(let bam, let size):
@@ -857,14 +1312,17 @@ public enum Pipelines {
             let group = LabProvenance.adding(request.readGroupFields, to: "@RG\\tID:\(sample).\(request.assembly)\\tSM:\(sample)\\tLB:\(sample)\(platformField(request.sourcePlatform))")
             let aligner = alignerCommand(request.engine, tools: tools, reference: request.reference, threads: threads,
                                          readGroup: group, inputs: ["-"], interleaved: true, header: header)
+            let sourceReference = request.sourceReference.map { ["--reference", $0.path] } ?? []
+            let strays = work.appending(path: "paired.fq")
+            let unpaired = request.singleReads ? (feed: ToolCommand(tools.samtools, ["fastq", "-@", sortThreads, "-n", "-F", "0x900", "-s", strays.path]
+                                                                    + sourceReference + [bam.path]), strays: strays) : nil
             steps += alignSteps(title: "Realign \(bam.lastPathComponent) with \(request.engine.title)", head: [
-                ToolCommand(tools.samtools, ["collate", "-u", "-O", "-@", sortThreads]
-                    + (request.sourceReference.map { ["--reference", $0.path] } ?? []) + [bam.path, work.appending(path: "collate").path]),
+                ToolCommand(tools.samtools, ["collate", "-u", "-O", "-@", sortThreads] + sourceReference + [bam.path, work.appending(path: "collate").path]),
                 // Pairs interleaved, and single-end reads (no pair flags: Ultima's) as they are; a pair's lone mate goes.
                 ToolCommand(tools.samtools, ["fastq", "-n", "-F", "0x900", "-s", "/dev/null", "-"]),
                 aligner,
             ], out: laneBAM, index: 1, gb: inputGB, weight: (alignCost / Double(max(1, plan.threads)) + Cost.sortPerGB * 2) * inputGB, reads: request.sourceReads,
-               sortsAfter: false)
+               sortsAfter: false, unpaired: unpaired)
             if !request.sortsInAlignerPipe { onlyUnsorted = work.appending(path: "unsorted1.bam") }
         }
 
@@ -877,14 +1335,47 @@ public enum Pipelines {
         // The index is written by the tool that writes the BAM (--write-index, the .bai named as `finalizeBAM` moves it): no
         // Index step reading the whole file again.
         let indexedTemp = temp.path + "##idx##" + temp.path + ".bai"
-        if let binsTool, binUnits > 0 {
-            let last = request.markDuplicates
-                ? ToolCommand(tools.samtools, ["markdup", "-@", threads, "--write-index", "-f", markdupStats.path,
-                                               "-T", work.appending(path: "markdup").path, "-", indexedTemp])
-                : ToolCommand(tools.samtools, ["view", "-b", "-@", threads, "--write-index", "-o", indexedTemp, "-"])
+        // The CRAM beside the BAM in one pass: samtools-rs' markdup writes both (`--rs-also-output`, the same bytes as
+        // markdup then `view -O cram`; --write-index makes its .crai too). Optional: a failed CRAM is a warning, the BAM stays.
+        let alsoTool = request.alsoCRAM && !toCRAM && request.markDuplicates && !markPerBin ? SamtoolsRS.alsoOutputSamtools(tools.port) : nil
+        let cramFromBAM = request.alsoCRAM && !toCRAM && markPerBin
+        let cramTemp = alsoTool != nil || cramFromBAM ? temp.deletingPathExtension().appendingPathExtension("cram") : nil
+        @Sendable func markdup(_ input: String) -> ToolCommand {
+            let common = ["markdup", "-@", threads, "--output-fmt-option", "level=1", "--write-index", "-f", markdupStats.path,
+                          "-T", work.appending(path: "markdup").path]
+            guard let alsoTool, let cramTemp else { return ToolCommand(tools.samtools, common + [input, indexedTemp]) }
+            return ToolCommand(alsoTool, common + ["--reference", request.reference.fasta.path, "--rs-also-output", cramTemp.path,
+                                                   "--rs-also-output-fmt", "cram,version=3.1,embed_ref=1", "--rs-also-output-optional",
+                                                   input, indexedTemp])
+        }
+        // A CRAM alone where the bins do not hold the reads (parts unpacked on disk): what comes out of
+        // the sort or markdup is counted and summed on its way into the CRAM, and the whole CRAM read back against that after.
+        let records = work.appending(path: "cram-records.txt")
+        let cramTail: [ToolCommand] = toCRAM ? [
+            ToolCommand(tools.bins!, ["sums", "--pass", "--out", records.path]),
+            ToolCommand(tools.samtools, ["view", "--no-PG", "-@", threads] + SortBins.cramArguments(request.reference.fasta) + ["-o", temp.path, "-"]),
+        ] : []
+        /// The last commands of a build with no bins: markdup into the BAM, or through the sums into the CRAM.
+        @Sendable func marked() -> [ToolCommand] {
+            toCRAM ? [ToolCommand(tools.samtools, ["markdup", "-u", "-@", threads, "-T", work.appending(path: "markdup").path, "-", "-"])] + cramTail : [markdup("-")]
+        }
+        // Every command that writes the final BAM does it at level 1 (16 December 2026, George Gaál's issue #29, after markdup's
+        // own measurement the same day): more than half the CPU of sort | markdup was deflating the output; the file is about
+        // 8.5% bigger, the records, flagstat, and duplicate statistics the same (samtools 1.25 with libdeflate). A CRAM or a
+        // later Optimize packs it small again.
+        if let binsTool, binUnits > 0, toCRAM {
+            steps.append(SortBins.finishCRAM(title: request.markDuplicates ? "Sort, mark duplicates, and write the CRAM" : "Sort by position and write the CRAM",
+                                             tool: binsTool, files: binFiles, units: binUnits, layout: layout, combine: combine,
+                                             reference: request.reference.fasta, assembly: request.assembly, output: temp, records: records, tools: tools,
+                                             weight: (Cost.sortPerGB + Cost.cramPerGB) * inputGB + (request.markDuplicates ? dupWeight : 0),
+                                             mark: request.markDuplicates, journal: journal))
+        } else if let binsTool, binUnits > 0 {
+            let pack = ToolCommand(tools.samtools, ["view", "-b", "-@", threads, "--output-fmt-option", "level=1", "--write-index", "-o", indexedTemp, "-"])
+            let last = request.markDuplicates && !markPerBin ? markdup("-") : pack
             steps.append(SortBins.finish(title: request.markDuplicates ? "Sort and mark duplicates" : "Sort by position", tool: binsTool,
                                          files: binFiles, units: binUnits, layout: layout, combine: combine, last: last, output: temp,
-                                         tools: tools, weight: Cost.sortPerGB * inputGB + (request.markDuplicates ? dupWeight : 0)))
+                                         tools: tools, weight: Cost.sortPerGB * inputGB + (request.markDuplicates ? dupWeight : 0),
+                                         markEach: markPerBin ? ["markdup"] : nil, journal: journal))
         } else {
         switch (request.markDuplicates, onlyUnsorted) {
         case (true, let unsorted?):
@@ -896,31 +1387,28 @@ public enum Pipelines {
                 try await context.run([CommandChain([
                     ToolCommand(tools.samtools, ["sort", "-u", "-@", aloneThreads, "-m", alone.sortMemoryArgument,
                                                  "-T", work.appending(path: "sort1").path, "-o", "-", unsorted.path]),
-                    ToolCommand(tools.samtools, ["markdup", "-@", threads, "--write-index", "-f", markdupStats.path,
-                                                 "-T", work.appending(path: "markdup").path, "-", indexedTemp]),
-                ])], parallel: 1)
+                ] + marked())], parallel: 1)
                 try? FileManager.default.removeItem(at: unsorted)
             }, weight: Cost.sortPerGB * inputGB + dupWeight)
             finish.probe = sortIntoBAMProbe(unsorted: unsorted, output: temp, doing: "marking duplicates")
             steps.append(finish)
         case (true, nil) where laneBAMs.count == 1:
             // Sorted in the aligner's pipe (the YFull candidates): markdup reads it and writes the index.
-            var markdup = PipelineStep.run("Mark duplicates", ToolCommand(tools.samtools, ["markdup", "-@", threads, "--write-index", "-f", markdupStats.path,
-                "-T", work.appending(path: "markdup").path, laneBAMs[0].path, indexedTemp]), weight: dupWeight)
-            markdup.probe = sortedReadProbe([laneBAMs[0]], doing: "marking duplicates")
-            steps.append(markdup)
+            var mark = PipelineStep.run("Mark duplicates", markdup(laneBAMs[0].path), weight: dupWeight)
+            mark.probe = sortedReadProbe([laneBAMs[0]], doing: "marking duplicates")
+            steps.append(mark)
         case (true, nil):
             steps.append(PipelineStep("Merge lanes and mark duplicates", .chains([CommandChain([
                 ToolCommand(tools.samtools, ["merge", "-u", "-@", threads] + combine + ["-o", "-"] + laneBAMs.map(\.path)),
-                ToolCommand(tools.samtools, ["markdup", "-@", threads, "--write-index", "-f", markdupStats.path,
-                                             "-T", work.appending(path: "markdup").path, "-", indexedTemp]),
-            ])], parallel: 1), weight: dupWeight).probing(sortedReadProbe(laneBAMs, doing: "merging and marking duplicates")))
+            ] + marked())], parallel: 1), weight: dupWeight).probing(sortedReadProbe(laneBAMs, doing: "merging and marking duplicates")))
         case (false, let unsorted?):
             var sort = PipelineStep("Sort by position", .task { context in
                 let emptying = Pipelines.emptyOnceSorted(unsorted, output: temp, context: context)
                 defer { emptying.cancel() }
-                try await context.run([CommandChain([ToolCommand(tools.samtools, ["sort", "-@", aloneThreads, "-m", alone.sortMemoryArgument,
-                    "--write-index", "-T", work.appending(path: "sort1").path, "-o", indexedTemp, unsorted.path])])], parallel: 1)
+                let sort = ["sort", "-@", aloneThreads, "-m", alone.sortMemoryArgument, "-T", work.appending(path: "sort1").path]
+                try await context.run([CommandChain(toCRAM
+                    ? [ToolCommand(tools.samtools, sort + ["-u", "-o", "-", unsorted.path])] + cramTail
+                    : [ToolCommand(tools.samtools, sort + ["--output-fmt-option", "level=1", "--write-index", "-o", indexedTemp, unsorted.path])])], parallel: 1)
                 try? FileManager.default.removeItem(at: unsorted)
             }, weight: Cost.sortPerGB * inputGB)
             sort.probe = sortIntoBAMProbe(unsorted: unsorted, output: temp, doing: "sorting")
@@ -933,22 +1421,46 @@ public enum Pipelines {
             }, weight: 0))
             steps.append(PipelineStep.run("Index", ToolCommand(tools.samtools, ["index", "-@", threads, temp.path]), weight: Cost.indexPerGB * inputGB)
                 .probing(sortedReadProbe([temp], doing: "indexing")))
+        case (false, nil) where toCRAM:
+            steps.append(PipelineStep("Merge lanes and write the CRAM", .chains([CommandChain([
+                ToolCommand(tools.samtools, ["merge", "-u", "-@", threads] + combine + ["-o", "-"] + laneBAMs.map(\.path)),
+            ] + cramTail)], parallel: 1), weight: (Cost.sortPerGB + Cost.cramPerGB) * inputGB).probing(sortedReadProbe(laneBAMs, doing: "merging and writing the CRAM")))
         case (false, nil):
-            steps.append(.run("Merge lanes", ToolCommand(tools.samtools, ["merge", "-@", threads, "-f", "--write-index"] + combine
+            steps.append(.run("Merge lanes", ToolCommand(tools.samtools, ["merge", "-@", threads, "-f", "--output-fmt-option", "level=1", "--write-index"] + combine
                                                          + ["-o", indexedTemp] + laneBAMs.map(\.path)),
                               weight: Cost.sortPerGB * inputGB))
         }
+        if toCRAM {
+            steps.append(.run("Index the CRAM", ToolCommand(tools.samtools, ["index", "-@", threads, temp.path]), weight: Cost.indexPerGB * inputGB))
+            steps.append(.run("Read the CRAM back against the reads that went into it",
+                              ToolCommand(tools.samtools, ["view", "-u", "-@", threads, temp.path]),
+                              ToolCommand(tools.bins!, ["sums", "--expect", records.path]), weight: Cost.indexPerGB * inputGB))
         }
-        steps.append(finalizeBAM(temp, stage: request.stage, assembly: request.assembly, kit: request.kit,
-                                 folders: folders, work: work, tools: tools, log: log))
-        steps.append(cleanup(work, partial: temp))
+        }
+        if cramFromBAM, let cramTemp {
+            steps.append(cramByContigs(bam: temp, output: cramTemp, reference: request.reference.fasta, tools: tools, work: work,
+                                       parallel: max(2, ProcessInfo.processInfo.activeProcessorCount / 2),
+                                       weight: Cost.cramPerGB * inputGB))
+        }
+        if request.writesCRAM, !toCRAM {
+            steps.append(PipelineStep("Keep a BAM", .task { context in
+                context.log("A BAM is kept, not a CRAM: \(tools.bins == nil ? "the genacgt-bins tool, which checks the CRAM, is missing" : "this build is sorted in the aligner's pipe")")
+            }, weight: 0))
+        }
+        steps.append(finalizeBAM(temp, isCRAM: toCRAM, stage: request.stage, assembly: request.assembly, kit: request.kit,
+                                 folders: folders, work: work, tools: tools, log: log, alsoCRAM: cramTemp, records: toCRAM ? records : nil,
+                                 quals: binUnits > 0 ? (1...binUnits).map(quals) : []))
+        steps.append(cleanup(work, partial: temp, journal: journal))
 
         var result = PipelinePlan(kind: request.stage == .bamT2T ? .alignT2T : .align,
                                   title: AssemblyPart.isCandidates(request.assembly)
-                                    ? "YFull step 2 of 2: align the Y and MT reads to T2T (\(request.engine.title))"
-                                    : "Build \(request.assembly) with \(request.engine.title)", steps: steps,
+                                    ? "Haplogroup data, step 2 of 2: align the Y and MT reads to T2T (\(request.engine.title))"
+                                    // The Live Activity's card names the build by this (`LiveGroup.words`).
+                                    : "Build \(request.assembly) \(toCRAM ? "CRAM " : "")with \(request.engine.title)", steps: steps,
                                   outputs: [], environment: tools.environment, workingDirectory: folders.results, logURL: log)
         result.engine = request.engine
+        result.journal = journal
+        result.carriedOn = cut != nil
         result.threads = plan.threads
         result.buildTarget = request.stage == .bamT2T ? "T2T" : "GRCh37"
         result.reference = request.assembly
@@ -976,6 +1488,7 @@ public enum Pipelines {
             facts.sourceBytes = size
         }
         facts.sourceInternal = result.buildInput.flatMap(SpeedRun.Facts.isInternal)
+        facts.generation = SpeedBook.generation(tools: tools, engine: request.engine)
         result.speedFacts = facts
         return result
     }
@@ -1026,7 +1539,7 @@ public enum FASTQSizer {
     /// About how many records a FASTQ holds, from its first 4 MB: the records there, scaled to the file's size. nil
     /// when the file is missing, empty, or holds no whole record.
     ///
-    /// Kept per file (its path, size, and date): pages ask it while drawing (Make, Build BAM, Export, the goals), and each
+    /// Kept per file (its path, size, and date): pages ask it while drawing (Make, Build CRAM, Export, the goals), and each
     /// asking read 4 MB and inflated about 16 MB; on a test store 240 of them at launch left 270 MB the allocator kept
     /// (5 December 2026). A file still being written changes size, and is read again.
     public static func estimateRecords(_ file: URL) -> Int? {
@@ -1081,6 +1594,11 @@ public enum FASTQSizer {
 
     /// A file this big holds reads whatever its count says.
     static let surelyReads: Int64 = 1 << 20
+
+    /// Whether a FASTQ holds any read (samtools leaves an empty gzip file where it had none to write).
+    public static func holdsReads(_ file: URL) -> Bool {
+        estimateRecords(file) != nil || InputScanner.size(file) >= surelyReads
+    }
 
     /// Read from the files' heads; where no count can be read, the sizes decide, so a count that fails never fails a
     /// run that wrote its reads (a 40x kit's pick, 618 MB of FASTQ, ended "No candidate reads were written").

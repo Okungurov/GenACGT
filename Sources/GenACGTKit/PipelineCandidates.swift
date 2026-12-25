@@ -10,7 +10,7 @@ extension Pipelines {
     /// kit's path (docs/CANDIDATES.md).
     /// The longest whole-genome bwa mem T2T build (seconds, this Mac's estimate) that is made instead of the candidates:
     /// up to an hour the whole genome loses nothing and costs little more.
-    public static let quickWholeGenomeT2T: Double = 3600
+    public static let quickWholeGenomeT2T: Double = 1200
 
     public static let t2tCandidateRegions = ["chrY", "chrM", "chrX:87000000-92000000"]
 
@@ -107,7 +107,7 @@ extension Pipelines {
             saveCandidates(r1: r1, r2: r2, singles: singles, unpaired: unpaired, assembly: assembly, coverage: coverage, log: log),
             cleanup(work),
         ]
-        var result = PipelinePlan(kind: .extract, title: "YFull step 1 of 2: find the Y and MT reads among all reads (minibwa on T2T)", steps: steps, outputs: [],
+        var result = PipelinePlan(kind: .extract, title: "Haplogroup data, step 1 of 2: find the Y and MT reads among all reads (minibwa on T2T)", steps: steps, outputs: [],
                                   environment: tools.environment, workingDirectory: folders.results, logURL: log)
         result.engine = .minibwa
         result.threads = plan.threads
@@ -137,8 +137,8 @@ extension Pipelines {
     /// The candidates taken from a whole-genome T2T BAM minibwa already made (sorted, indexed): the pairs with a primary
     /// read on `t2tCandidateRegions` are the ones the pick would find, since it is the same alignment, so their names come
     /// from the index and one pass over the BAM writes them (26 November 2026: on the M1 Pro, minutes in place of the
-    /// 77 minutes of aligning every read again).
-    public static func extractCandidates(fromT2T bam: URL, kit: KitIdentity, coverage: Double?, folders: RunFolders,
+    /// 77 minutes of aligning every read again). `reference`: the genome a CRAM is read with (nil: a BAM, or it carries its own).
+    public static func extractCandidates(fromT2T bam: URL, reference: URL? = nil, kit: KitIdentity, coverage: Double?, folders: RunFolders,
                                          plan: ResourcePlan, tools: ToolSet, runID: UUID = UUID()) -> PipelinePlan {
         let threads = String(max(1, min(plan.threads, 8)))
         let work = workFolder(folders, runID)
@@ -151,10 +151,12 @@ extension Pipelines {
         let singles = folders.file(.fastqHG, base + "singles.fastq.gz")
         let unpaired = folders.file(.fastqHG, base + "fastq.gz")
         let gb = gigabytes(InputScanner.size(bam))
+        let genome = bam.isCRAM ? reference.map { ["-T", $0.path] } ?? [] : []
+        let what = bam.isCRAM ? "CRAM" : "BAM"
         let steps: [PipelineStep] = [
             createFolders(folders, work: work),
             PipelineStep("List the pairs on Y, MT, or the X-transposed region (from \(bam.lastPathComponent))", .chains([CommandChain([
-                ToolCommand(tools.samtools, ["view", "-@", threads, "-F", "0x900", bam.path] + t2tCandidateRegions),
+                ToolCommand(tools.samtools, ["view", "-@", threads, "-F", "0x900"] + genome + [bam.path] + t2tCandidateRegions),
                 ToolCommand(URL(fileURLWithPath: "/usr/bin/cut"), ["-f1"]),
                 ToolCommand(URL(fileURLWithPath: "/usr/bin/sort"), ["-u", "-S", "1G", "-T", work.path]),
             ], stdout: names)], parallel: 1), weight: Cost.scanPerGB * gb * 0.05),
@@ -164,14 +166,14 @@ extension Pipelines {
                 if count == 0 { throw PipelineError.message("\(bam.lastPathComponent) has no read on T2T's chrY, chrM, or X-transposed region.") }
             }, weight: 0),
             PipelineStep("Write those pairs as FASTQ-hg (R1 + R2)", .chains([CommandChain([
-                ToolCommand(tools.samtools, ["view", "-@", threads, "-u", "-F", "0x900", "-N", names.path, bam.path]),
+                ToolCommand(tools.samtools, ["view", "-@", threads, "-u", "-F", "0x900", "-N", names.path] + genome + [bam.path]),
                 ToolCommand(tools.samtools, ["collate", "-u", "-O", "-@", threads, "-", work.appending(path: "collate").path]),
                 ToolCommand(tools.samtools, ["fastq", "-n", "-1", r1.path, "-2", r2.path, "-0", unpaired.path, "-s", singles.path, "-"]),
-            ])], parallel: 1), weight: Cost.scanPerGB * gb).probing(sortedReadProbe([bam], doing: "reading the T2T BAM")),
+            ])], parallel: 1), weight: Cost.scanPerGB * gb).probing(sortedReadProbe([bam], doing: "reading the T2T \(what)")),
             saveCandidates(r1: r1, r2: r2, singles: singles, unpaired: unpaired, assembly: assembly, coverage: coverage, log: log),
             cleanup(work),
         ]
-        var result = PipelinePlan(kind: .extract, title: "YFull step 1 of 2: take the Y and MT reads from the T2T BAM", steps: steps, outputs: [],
+        var result = PipelinePlan(kind: .extract, title: "Haplogroup data, step 1 of 2: take the Y and MT reads from the T2T \(what)", steps: steps, outputs: [],
                                   environment: tools.environment, workingDirectory: folders.results, logURL: log)
         result.threads = plan.threads
         return result

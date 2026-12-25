@@ -4,8 +4,10 @@ import GenACGTKit
 /// Cache cleanup and Self-Destruct.
 enum Housekeeping {
     /// Temporary run folders (genacgt-*) left in Results and Scratch folders by
-    /// cancelled or crashed runs, and the app's own caches.
-    static func cacheItems(sessions: [WGSSession], referenceFolder: URL? = nil, runningWork: URL? = nil, indexDownloadGoing: Bool = false, referenceDownloadGoing: Bool = false) -> [URL] {
+    /// cancelled or crashed runs, and the app's own caches. A run going works in these: the buttons that clear them wait for it.
+    /// A cut-off build that can go on (`CarryOn`) is no cache: Make shows it; only an Uninstall takes it (`cutOffBuilds`).
+    static func cacheItems(sessions: [WGSSession], referenceFolder: URL? = nil, indexDownloadGoing: Bool = false, referenceDownloadGoing: Bool = false, cutOffBuilds: Bool = false) -> [URL] {
+        func isLeftover(_ item: URL) -> Bool { InputScanner.isWorkFolderName(item.lastPathComponent) && (cutOffBuilds || CarryOn.read(item) == nil) }
         var folders = Set<URL>()
         for session in sessions {
             for url in [session.resultsFolder?.url, session.kitResultsFolder, session.tempFolder] {
@@ -15,14 +17,14 @@ enum Housekeeping {
         var items: [URL] = []
         for folder in folders {
             let entries = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-            items += entries.filter { $0.lastPathComponent.hasPrefix("genacgt-") && $0 != runningWork }
+            items += entries.filter(isLeftover)
             // Partial outputs of runs that did not finish.
             items += entries.filter { $0.lastPathComponent.contains("_partial.") }
         }
         for folder in folders {
             // Run logs wait in Temp/.genacgt-logs while a run goes; what a crash left there is a leftover.
             let logs = folder.appending(path: ".genacgt-logs")
-            if runningWork == nil, FileManager.default.fileExists(atPath: logs.path) { items.append(logs) }
+            if FileManager.default.fileExists(atPath: logs.path) { items.append(logs) }
         }
         // In the Reference Genome folders: the work folder of an index download that was cut off (up to 7 GB, hidden),
         // a reference download cut off while unpacking, and a genome's unpacking folder (.genacgt-untar-…). Never while an
@@ -34,9 +36,9 @@ enum Housekeeping {
             let entries = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
             if !indexDownloadGoing { items += entries.filter { $0.lastPathComponent.hasPrefix(IndexInstaller.workPrefix) || $0.lastPathComponent.hasPrefix(".genacgt-download-") } }
             // A run's work folder, when Temp was short of room and it worked here (`roomForWork`).
-            items += entries.filter { $0.lastPathComponent.hasPrefix("genacgt-") && $0 != runningWork }
-            // And its log folder, once no run writes there.
-            if runningWork == nil { items += entries.filter { $0.lastPathComponent == ".genacgt-logs" } }
+            items += entries.filter(isLeftover)
+            // And its log folder.
+            items += entries.filter { $0.lastPathComponent == ".genacgt-logs" }
             if !referenceDownloadGoing {
                 items += entries.filter { $0.lastPathComponent.hasPrefix(ReferenceDownloader.untarPrefix) }
                 items += entries.filter { let name = $0.lastPathComponent; return name.hasPrefix(".") && (name.hasSuffix(".download") || name.hasSuffix(".download.pieces")) }
@@ -44,7 +46,7 @@ enum Housekeeping {
             items += entries.filter { entry in ReferenceCatalog.downloadable.contains { $0.fileName + ".part" == entry.lastPathComponent } }
         }
         // The app's own caches, network storage, and temporary work (`AppFootprint.caches`); never with a test store.
-        if !Store.isOverridden { items += footprint.caches.filter { $0 != runningWork } }
+        if !Store.isOverridden { items += footprint.caches }
         return items
     }
 
@@ -52,7 +54,7 @@ enum Housekeeping {
         urls.map(size).reduce(0, +)
     }
 
-    static func size(_ url: URL) -> Int64 {
+    nonisolated static func size(_ url: URL) -> Int64 {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return 0 }
         guard isDirectory.boolValue else { return InputScanner.size(url) }
@@ -104,7 +106,7 @@ enum Housekeeping {
         } else {
             data = footprint.everything(keepDatabase: keepSessions)
         }
-        data += cacheItems(sessions: sessions, referenceFolder: referenceFolder)
+        data += cacheItems(sessions: sessions, referenceFolder: referenceFolder, cutOffBuilds: true)
         // Never the app itself while testing against a /tmp store.
         let app = Store.isOverridden ? nil : Bundle.main.bundleURL
         var seen = Set<String>()
@@ -181,7 +183,7 @@ enum Housekeeping {
         return found.filter { seen.insert($0.standardizedFileURL.path).inserted }
     }
 
-    /// Downloaded FASTAs no longer in their place (moved to the Trash from Settings › References, which leaves their .fai,
+    /// Downloaded FASTAs no longer in their place (moved to the Trash from Settings › Genomes, which leaves their .fai,
     /// .gzi, and .dict: a few kB) whose small files are still beside where they were: `referenceFiles` then finds those
     /// files, so Uninstall leaves none of them.
     static func goneDownloadedReferences(in folder: URL? = nil) -> [URL] {
@@ -224,7 +226,8 @@ enum Housekeeping {
             throw CocoaError(.fileWriteInvalidFileName)
         }
         try fm.createDirectory(at: new, withIntermediateDirectories: true)
-        let entries = try fm.contentsOfDirectory(at: old, includingPropertiesForKeys: nil)
+        // The Finder's own notes on a folder are in both: they stopped the move, and none of them is a genome.
+        let entries = try fm.contentsOfDirectory(at: old, includingPropertiesForKeys: nil).filter { $0.lastPathComponent != ".DS_Store" }
         for entry in entries where fm.fileExists(atPath: new.appending(path: entry.lastPathComponent).path) {
             throw CocoaError(.fileWriteFileExists)
         }
@@ -239,13 +242,13 @@ enum Housekeeping {
             for item in moved.reversed() { try? fm.moveItem(at: item.to, to: item.from) }
             throw error
         }
-        if (try? fm.contentsOfDirectory(atPath: oldPath))?.isEmpty == true { try? fm.removeItem(atPath: oldPath) }
+        if (try? fm.contentsOfDirectory(atPath: oldPath))?.allSatisfy({ $0 == ".DS_Store" }) == true { try? fm.removeItem(atPath: oldPath) }
         return moved.count
     }
 
     /// A downloaded FASTA and every index GenACGT builds next to it.
     static func referenceFiles(_ fasta: URL) -> [URL] {
-        let suffixes = ["", ".fai", ".gzi", ".amb", ".ann", ".bwt", ".pac", ".sa", ".0123", ".bwt.2bit.64", ".mbw", ".l2b"]
+        let suffixes = ["", ".fai", ".gzi", ".amb", ".ann", ".bwt", ".pac", ".sa", ".0123", ".bwt.2bit.64", ".bwa4tsa16", ".mbw", ".l2b"]
         var files = suffixes.map { URL(fileURLWithPath: fasta.path + $0) }
         files.append(fasta.deletingPathExtension().appendingPathExtension("dict"))
         return files.filter { FileManager.default.fileExists(atPath: $0.path) }
@@ -311,7 +314,8 @@ enum Housekeeping {
         let own = footprint
         if !Store.isOverridden {
             try? UninstallSweeper.process(appPID: ProcessInfo.processInfo.processIdentifier, domains: [own.bundleID, own.name],
-                                          paths: own.afterQuit(keepDatabase: keepDatabase), footprint: own, bundle: targets.app).run()
+                                          paths: own.afterQuit(keepDatabase: keepDatabase), footprint: own, bundle: targets.app,
+                                          homebrew: HomebrewInstall.detect()).run()
         }
         // Leave at once. Closing the sheets first made the window go and come back (SwiftUI shows a sheet again while its
         // flag is still set), and a normal quit put itself off while a sheet was open (an M1, 20 November 2026). The

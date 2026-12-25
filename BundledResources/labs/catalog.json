@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "about": "What GenACGT knows about labs and enrichment panels. A lab is told by its kit-ID pattern; a panel by the words a lab's report uses. Add a line here to teach GenACGT another; docs/LABS.md is made from this file (scripts/build_labs_doc.py).",
+  "about": "What GenACGT knows about labs and enrichment panels. A lab is told by its kit-ID pattern; a panel by the words a lab's report uses. Add a line here to teach GenACGT another; docs/LABS.md is made from this file (scripts/build_labs_doc.py). \"status\": active (new kits keep coming: test them, keep up with their formats) or archive (no new tests expected: only the kits on hand are kept working); no status: not decided yet.",
   "labs": [
     {
       "name": "Nebula",
@@ -8,7 +8,8 @@
       "kitID": "NG[0-9A-Z]{8}",
       "tests": [
         "WGS"
-      ]
+      ],
+      "status": "archive"
     },
     {
       "name": "Dante",
@@ -17,7 +18,8 @@
       "tests": [
         "WGS"
       ],
-      "note": "Older kits DN + 6 digits; newer GFX + 7 digits, GFXC + 6, TS + 2 letters + 4 digits."
+      "note": "Older kits DN + 6 digits; newer GFX + 7 digits, GFXC + 6, TS + 2 letters + 4 digits.",
+      "status": "archive"
     },
     {
       "name": "YSEQ",
@@ -28,7 +30,8 @@
         "Y"
       ],
       "note": "WGS and the customer's number, made by GenACGT from YSEQ's file names and pipeline (it is in no name YSEQ writes); MGI DNBSEQ.",
-      "inNames": false
+      "inNames": false,
+      "status": "active"
     },
     {
       "name": "tellmeGen",
@@ -37,7 +40,8 @@
       "tests": [
         "WGS"
       ],
-      "note": "Valencia; MGI DNBSEQ-T7."
+      "note": "Valencia; MGI DNBSEQ-T7.",
+      "status": "active"
     },
     {
       "name": "Sequencing",
@@ -46,7 +50,8 @@
       "tests": [
         "WGS"
       ],
-      "note": "SQ and six letters or digits, at least one a digit."
+      "note": "SQ and six letters or digits, at least one a digit.",
+      "status": "active"
     },
     {
       "name": "MyHeritage",
@@ -56,7 +61,8 @@
         "WGS",
         "chip"
       ],
-      "note": "Low-pass WGS on Ultima; chip raw data before."
+      "note": "Low-pass WGS on Ultima; chip raw data before.",
+      "status": "active"
     },
     {
       "name": "DNK-Nasledie",
@@ -66,14 +72,16 @@
         "capture",
         "ancient"
       ],
-      "note": "ДНК-Наследие, ancient DNA from bone and skull: hybridisation capture, not a genome. Order X000001, a second sample X000001-2. Two kits seen, so a guess."
+      "note": "ДНК-Наследие, ancient DNA from bone and skull: hybridisation capture, not a genome. Order X000001, a second sample X000001-2. Two kits seen, so a guess.",
+      "status": "active"
     },
     {
       "name": "Biocampus",
       "tests": [
         "WGS"
       ],
-      "note": "Told by its padded sample number in the file names (000006543210 is kit 654321), not a pattern."
+      "note": "Told by its padded sample number in the file names (000006543210 is kit 654321), not a pattern.",
+      "status": "active"
     },
     {
       "name": "FTDNA",
@@ -82,34 +90,39 @@
         "chip",
         "Y"
       ],
-      "note": "Family Finder (chip, now sequencing), Big Y."
+      "note": "Family Finder (chip, now sequencing), Big Y.",
+      "status": "active"
     },
     {
       "name": "Genotek",
       "site": "https://genotek.ru",
       "tests": [
         "chip"
-      ]
+      ],
+      "status": "active"
     },
     {
       "name": "23andMe",
       "site": "https://23andme.com",
       "tests": [
         "chip"
-      ]
+      ],
+      "status": "active"
     },
     {
       "name": "AncestryDNA",
       "site": "https://ancestry.com",
       "tests": [
         "chip"
-      ]
+      ],
+      "status": "active"
     },
     {
       "name": "Wegen",
       "tests": [
         "WGS"
-      ]
+      ],
+      "status": "active"
     },
     {
       "name": "Genopoisk",
@@ -118,7 +131,8 @@
         "Y capture"
       ],
       "note": "GS + 6 digits (GS123456); Strelka, a Y capture like Big Y-700 (chrY read at about 50x, the rest of the genome at about 2x by off-target reads), on GeneMind SURFSeq 5000, told by its read names.",
-      "yCapture": "Strelka"
+      "yCapture": "Strelka",
+      "status": "active"
     }
   ],
   "panels": [

@@ -7,50 +7,54 @@ import PDFKit
 @Suite("Haplogroups")
 struct HaplogroupTests {
     @Test func pileupCountsSkipIndelsAndMarks() {
-        // ref A: ". , ^]. $" are A; "+2CC" is an insertion; "-1T" a deletion; "*" a deleted base.
-        let calls = Pileup.parse("chrY\t100\tA\t7\t.,^].$G+2CCg-1T*\tIIIIIII\n")
-        #expect(calls[100]?.counts == [3, 0, 2, 0])
-        #expect(calls[100]?.depth == 7)
+        // Reference A: ". , ^]. $" are A; "+2CC" is an insertion; "-1T" a deletion; "*" a deleted base.
+        let read = YPicture.parse("chrY\t100\tA\t7\t.,^].$G+2CCg-1T*\tIIIIIII")
+        #expect(read?.position == 100 && read?.call.counts == [3, 0, 2, 0] && read?.call.depth == 7)
     }
 
-    @Test func callsKeepOnlyClearAncestralOrDerived() {
-        let markers = [YMarker(name: "M1", haplogroup: "R", position: 1, ancestral: "A", derived: "G"),
-                       YMarker(name: "M2", haplogroup: "R1", position: 2, ancestral: "C", derived: "T"),
-                       YMarker(name: "M3", haplogroup: "R1b", position: 3, ancestral: "C", derived: "T")]
+    @Test func onlyClearAncestralOrDerivedReadsCount() {
+        let markers = [YFullMarker(node: 0, name: "M1", position: 1, ancestral: "A", derived: "G"),
+                       YFullMarker(node: 1, name: "M2", position: 2, ancestral: "C", derived: "T"),
+                       YFullMarker(node: 2, name: "M3", position: 3, ancestral: "C", derived: "T"),
+                       YFullMarker(node: 3, name: "M4", position: 4, ancestral: "C", derived: "T"),
+                       YFullMarker(node: 4, name: "M5", position: 5, ancestral: "C", derived: "T")]
         let pileup = [1: PileupCall(depth: 3, counts: [0, 0, 3, 0]),     // derived
                       2: PileupCall(depth: 10, counts: [0, 5, 0, 5]),    // no majority
-                      3: PileupCall(depth: 2, counts: [2, 0, 0, 0])]     // discordant
-        let calls = YPredictor.calls(markers: markers, pileup: pileup)
-        #expect(calls.map(\.marker) == ["M1"])
-        #expect(calls.first?.state == "D")
+                      3: PileupCall(depth: 3, counts: [3, 0, 0, 0]),     // neither allele
+                      4: PileupCall(depth: 2, counts: [0, 0, 0, 2]),     // too few reads
+                      5: PileupCall(depth: 9, counts: [0, 9, 0, 0])]     // ancestral
+        let states = YFullPredictor.states(markers, pileup: pileup, minReads: 3)
+        #expect(states.keys.sorted() == [0, 4])
+        #expect(states[0]?.d == 1 && states[0]?.a == 0 && states[4]?.d == 0 && states[4]?.a == 1)
     }
 
-    @Test func predictsTheDeepestSupportedBranch() {
-        let tables = YTables(intermediates: [], branches: ["R": [("R", "D")]])
-        func d(_ m: String, _ h: String) -> YPredictor.Call { .init(marker: m, haplogroup: h, state: "D") }
-        func a(_ m: String, _ h: String) -> YPredictor.Call { .init(marker: m, haplogroup: h, state: "A") }
-        let calls = [d("M207", "R"), d("M173", "R1"), d("M343", "R1b"), d("L23", "R1b1"), d("Z2103", "R1b1a"),
-                     a("M269x", "R1b1b"), a("L51", "R1b1a1")]
-        let result = YPredictor.predict(calls, tables: tables)
-        #expect(result?.haplogroup == "R1b1a")
-        #expect(result?.short == "R-Z2103")
-        #expect(result?.notBelow == ["L51"])
-        #expect(result?.isConfident == true)
+    private static func node(_ id: String, _ children: [Int], _ parent: Int?) -> YFullTree.Node {
+        YFullTree.Node(id: id, groups: [[id]], children: children, parent: parent, formed: nil, tmrca: nil)
     }
 
-    @Test func anApproximateBranchDoesNotHideADeeperOne() {
-        // E-V13: its markers sit at E1b1b1a1b1a; an approximate "E1b1b1a1b1~" sorts after letters and used to win.
-        let tables = YTables(intermediates: [], branches: [:])
-        func d(_ m: String, _ h: String) -> YPredictor.Call { .init(marker: m, haplogroup: h, state: "D") }
-        func a(_ m: String, _ h: String) -> YPredictor.Call { .init(marker: m, haplogroup: h, state: "A") }
-        let calls = [d("M96", "E"), d("M215", "E1b1b"), d("M35x", "E1b1b1"), d("M78", "E1b1b1a1"), d("V12x", "E1b1b1a1b"),
-                     d("L618", "E1b1b1a1b1"), d("CTS1273", "E1b1b1a1b1"), d("PF2243", "E1b1b1a1b1~"),
-                     d("PF2210", "E1b1b1a1b1a"), d("L542", "E1b1b1a1b1a"), d("Page102", "E1b1b1a1b1a"),
-                     a("L17", "E1b1b1a1b1a1"), a("V22", "E1b1b1a1b2")]
-        let result = YPredictor.predict(calls, tables: tables)
-        #expect(result?.haplogroup == "E1b1b1a1b1a")
-        #expect(result?.short == "E-V13")
-        #expect(result?.notBelow == ["L17"])
+    /// One probe of a chip can read wrong: ancestral on N-L550's path, with two SNPs below it derived. A genome's marker is read by
+    /// many reads, so there an ancestral one weighs as two.
+    @Test func aChipsOneBadProbeDoesNotStopTheWalk() {
+        let tree = YFullTree(nodes: [Self.node("A0-T", [1], nil), Self.node("N", [2], 0), Self.node("N-CTS1678", [3], 1), Self.node("N-L392", [4], 2),
+                                     Self.node("N-L550", [], 3)])
+        let counts: [Int: (d: Int, a: Int)] = [1: (8, 0), 2: (1, 0), 3: (0, 1), 4: (2, 0)]
+        #expect(YFullPredictor.predict(tree: tree, counts: counts, version: "t")?.branch == "N-CTS1678")
+        #expect(YFullPredictor.predict(tree: tree, counts: counts, version: "t", against: HaplogroupFinder.chipAgainst)?.branch == "N-L550")
+        #expect(YFullPredictor.predict(tree: tree, counts: counts, version: "t")?.pathDerived == 9)
+    }
+
+    /// Below the call a branch reads half its SNPs both ways: two men's reads, not a branch split since this tree.
+    @Test func aMixedSampleIsNotReadAsASplitBranch() {
+        let tree = YFullTree(nodes: [Self.node("A0-T", [1], nil), Self.node("N", [], 0)])
+        let markers = (1...6).map { YFullMarker(node: 1, name: "M\($0)", position: $0, ancestral: "C", derived: "T") }
+        let call = YFullHaplogroup(branch: "A0-T", path: ["A0-T"], derived: 3, ancestral: 0, pathAgreement: 1, notIn: [], unread: 0, treeVersion: "t")
+        func reads(_ unclear: Int) -> [Int: PileupCall] {
+            Dictionary(uniqueKeysWithValues: (1...6).map { i in
+                (i, i <= unclear ? PileupCall(depth: 20, counts: [0, 9, 0, 11]) : PileupCall(depth: 20, counts: i == 6 ? [0, 20, 0, 0] : [0, 0, 0, 20]))
+            })
+        }
+        #expect(YFullPredictor.splitBelow(call, tree: tree, markers: markers, pileup: reads(4)) == nil)
+        #expect(YFullPredictor.splitBelow(call, tree: tree, markers: markers, pileup: reads(0)) != nil)
     }
 
     @Test func chipPanelTakesYAndMTOfGRCh37Panels() {
@@ -58,9 +62,8 @@ struct HaplogroupTests {
         let chip = ChipPanel(panel: panel)
         #expect(chip?.y == [2887824, 9644653])
         // The chip's own tree: older SNP series only.
-        #expect(YHaplogroup.isOnChipTree("Z92") && YHaplogroup.isOnChipTree("L1029") && YHaplogroup.isOnChipTree("CTS3402") && YHaplogroup.isOnChipTree("M417"))
-        #expect(!YHaplogroup.isOnChipTree("YP569") && !YHaplogroup.isOnChipTree("FGC10329") && !YHaplogroup.isOnChipTree("Y2915")
-                && !YHaplogroup.isOnChipTree("BY30715") && !YHaplogroup.isOnChipTree("FT104228"))
+        #expect(["Z92", "L1029", "CTS3402", "M417"].allSatisfy(YChipLevel.isOfChipDays))
+        #expect(!["YP569", "FGC10329", "Y2915", "BY30715", "FT104228"].contains(where: YChipLevel.isOfChipDays))
         #expect(chip?.mt == [263])
         #expect(ChipPanel(panel: SNPPanel.parse("# build=GRCh38\ni1\tY\t2887824\n", name: "x")) == nil)
     }
@@ -84,11 +87,6 @@ struct HaplogroupTests {
         guard let whole = Gzip.text(of: manifest).flatMap({ ChipPanel(panel: SNPPanel.parse($0, name: "23andMe v5")) }) else { return }
         let streamed = try #require(ChipPanel(file: manifest, name: "23andMe v5"))
         #expect(streamed.y == whole.y && streamed.mt == whole.mt && !streamed.y.isEmpty)
-    }
-
-    @Test func shortNamesPreferOldMarkers() {
-        #expect(YNaming.preferred(["PF2210", "PF2211", "L542", "Page102"], haplogroup: "X") == "L542")
-        #expect(YNaming.preferred(["CTS4466", "M269", "S3"], haplogroup: "X") == "M269")
     }
 
     @Test func t2tYReadsLeadAndGRCh38FillsTheMarkersT2TDidNotRead() {
@@ -234,8 +232,7 @@ struct HaplogroupRealFile {
         var start = Date()
         let y = try await HaplogroupFinder.findY(file, build: build, reference: reference, samtools: URL(fileURLWithPath: bin + "/samtools"),
                                                  environment: [:], data: data, yfull: yfull, chip: chip)
-        print("Y yleaf:", y.yleaf?.short ?? "none", y.yleaf?.haplogroup ?? "", "chip:", y.yleafChip?.short ?? "none",
-              "| YFull:", y.yfull?.branch ?? "none", "chip:", y.yfullChip?.branch ?? "none", y.yfullProblem ?? "", "in", Int(Date().timeIntervalSince(start)), "s")
+        print("Y:", y.yfull?.branch ?? "none", "chip's level:", y.chip?.branch ?? "none", "chip's SNPs:", y.yfullChip?.branch ?? "none", y.problem ?? "", "in", Int(Date().timeIntervalSince(start)), "s")
         start = Date()
         guard env["GENACGT_HAPLO_Y_ONLY"] == nil else { return }
         let mt = try await HaplogroupFinder.findMT(file, reference: reference, samtools: URL(fileURLWithPath: bin + "/samtools"),
@@ -275,7 +272,7 @@ struct MTWithoutGenomeRealFiles {
             do { y = try await HaplogroupFinder.findY(file, build: build, reference: genome, samtools: samtools, environment: [:], data: data, yfull: yfull, chip: nil) }
             catch { y = nil; yError = " (\(error.localizedDescription) \(ToolLog.shared.snapshot().done.first.map { $0.command + " → " + ($0.message ?? "") } ?? ""))" }
             let same = withGenome.map { $0.polymorphisms == alone?.polymorphisms } 
-            print("RESULT \(file.lastPathComponent) | mt genome: \(place(withGenome)) (\(withGenome?.variants ?? -1)) | mt rCRS: \(place(alone)) (\(alone?.variants ?? -1), \(seconds) s) | same variants: \(same.map(String.init) ?? "-") | Y YFull: \(y?.yfull?.branch ?? "none")\(yError) yleaf: \(y?.yleaf?.short ?? "none") \(y?.yfullProblem ?? "")")
+            print("RESULT \(file.lastPathComponent) | mt genome: \(place(withGenome)) (\(withGenome?.variants ?? -1)) | mt rCRS: \(place(alone)) (\(alone?.variants ?? -1), \(seconds) s) | same variants: \(same.map(String.init) ?? "-") | Y: \(y?.yfull?.branch ?? "none")\(yError) \(y?.problem ?? "")")
             if let same { #expect(same) }
         }
     }
@@ -338,9 +335,9 @@ struct BigYVCFTests {
         let yfull = env["GENACGT_YFULL_PREPARED"].map { YFullData(folder: URL(fileURLWithPath: $0)) }
         let start = Date()
         let y = try await HaplogroupFinder.findY(bigYVCF: URL(fileURLWithPath: path), data: resources.appending(path: "haplogroups"), yfull: yfull)
-        print("Big Y VCF: yleaf", y.yleaf?.short ?? "none", y.yleaf?.haplogroup ?? "", "| YFull", y.yfull?.branch ?? "none", y.yfullProblem ?? "",
+        print("Big Y VCF:", y.yfull?.branch ?? "none", y.problem ?? "",
               "in", Int(Date().timeIntervalSince(start)), "s")
-        #expect(y.yleaf != nil)
+        #expect(y.yfull != nil)
     }
 }
 
@@ -377,7 +374,7 @@ struct IndexCacheTests {
     #expect(AlignmentStats(contigs: cut.contigs).hasMitochondrion)
     let bigY = AlignmentStats.parse(idxstats: "chrY\t57227415\t9000000\t0\nchrM\t16569\t0\t0\n")
     #expect(!AlignmentStats(contigs: bigY.contigs).hasMitochondrion)
-    // A Y capture with only stray reads on chrM (Strelka_7: 1,062 reads) has no mitochondrion to call.
+    // A Y capture with only stray reads on chrM (Strelka00: 1,062 reads) has no mitochondrion to call.
     let strelka = AlignmentStats.parse(idxstats: "chrY\t57227415\t13465186\t0\nchrM\t16569\t1062\t0\n")
     #expect(!AlignmentStats(contigs: strelka.contigs).hasMitochondrion)
 }
@@ -583,21 +580,37 @@ struct IndexCacheTests {
     #expect(call.path == ["R", "R2'JT", "JT", "T"] && call.branch == "T*" && call.isCurrentWalk)
 }
 
-@Test func aChipsYStaysOnThePathOfTheDeepestCall() {
-    func y(_ hg: String, _ short: String) -> YHaplogroup {
-        YHaplogroup(haplogroup: hg, short: short, notBelow: [], quality: 0.9, deepest: hg, calledMarkers: 100, derivedMarkers: 20)
+@Test func aTieOfTwoMTreeBranchesGoesToTheRarerMutationInAnyOrder() throws {
+    // H2a1c and H2a1ah, both carried: G3834A stands on other branches too, C10655T only here.
+    let c = #"{"id":"H2a1c","snps":"G3834A"}"#, ah = #"{"id":"H2a1ah","snps":"C10655T"}"#
+    var rCRS = Array(repeating: Character("A"), count: 16569)
+    for (p, b) in [(951, "G"), (3834, "G"), (10655, "C"), (1000, "C")] { rCRS[p - 1] = Character(b) }
+    for pair in [[c, ah], [ah, c]] {
+        let json = #"{"id":"L","children":[{"id":"H2a1","snps":"G951A","children":["# + pair.joined(separator: ",")
+            + #"]},{"id":"Y1","snps":"C1000T, G3834A"}]}"#
+        let tree = try YFullMTree.parse(Data(json.utf8))
+        #expect(tree.classify(["951A", "3834A", "10655T"], rCRS: String(rCRS), version: "v")?.branch == "H2a1ah")
     }
-    let markers = [YMarker(name: "CTS3402", haplogroup: "R1a1a1b1a2b3a", position: 14896020, ancestral: "A", derived: "G"),
-                   YMarker(name: "FGC10329", haplogroup: "R1a1a1b1a2b3a3h", position: 16179119, ancestral: "C", derived: "T"),
-                   YMarker(name: "S3359", haplogroup: "R1a1a1b1a2b3a3~", position: 15000000, ancestral: "C", derived: "T"),
-                   YMarker(name: "S3366", haplogroup: "R1a1a1b1a2b3a3a2~", position: 17801963, ancestral: "C", derived: "T")]
-    // A sister branch on the chip: back to where the paths part, named by its nearest SNP.
-    let level = YHaplogroup.chipLevel(y("R1a1a1b1a2b3a3h", "R-FGC10329"), onPathOf: y("R1a1a1b1a2b3a3a2~", "R-S3366"), markers: markers)
-    #expect(level.short == "R-CTS3402" && level.haplogroup == "R1a1a1b1a2b3a")
-    // On the path but named only by an approximate SNP (S3359~): up to the nearest sure one.
-    #expect(YHaplogroup.chipLevel(y("R1a1a1b1a2b3a3~", "R-S3359"), onPathOf: y("R1a1a1b1a2b3a3a2~", "R-S3366"), markers: markers).short == "R-CTS3402")
-    // On the path already: as it is.
-    #expect(YHaplogroup.chipLevel(y("R1a1a1b1a2b3a", "R-CTS3402"), onPathOf: y("R1a1a1b1a2b3a3a2~", "R-S3366"), markers: markers).short == "R-CTS3402")
+}
+
+@Test func aKeptChipNameGoesWithItsOwnCall() {
+    func card(_ mt: String, _ file: String, chip: String?, chipFile: String) -> KitCard {
+        var card = KitCard()
+        card.replace(.mtHaplogroup, mt, source: "", origin: .haplogroup, file: file)
+        if let chip { card.replace(.mtChip, chip, source: "", origin: .haplogroup, file: chipFile) }
+        return card
+    }
+    // The call moved to another file and its chip name is off the path: the old file's name does not come back.
+    var moved = card("H2a1ah", "new.bam", chip: nil, chipFile: "")
+    moved.merge(card("H2a1ah", "new.bam", chip: "H2a1c", chipFile: "old.cram"))
+    #expect(moved[.mtChip] == nil)
+    // The same call of the same file keeps its name; so does a card with no call of its own.
+    var same = card("T2b4-a*", "a.cram", chip: nil, chipFile: "")
+    same.merge(card("T2b4-a*", "a.cram", chip: "T2b4", chipFile: "a.cram"))
+    #expect(same[.mtChip] == "T2b4" && same.haplogroupShown(.mtHaplogroup) == "T2b4-a*")
+    var empty = KitCard()
+    empty.merge(card("T2b4-a*", "a.cram", chip: "T2b4", chipFile: "a.cram"))
+    #expect(empty[.mtChip] == "T2b4")
 }
 
 @Test func aVCFKeepsEachCallsAllelesAndDepth() {
@@ -642,6 +655,28 @@ struct IndexCacheTests {
     #expect(YFullPredictor.splitBelow(call, tree: tree, markers: markers, pileup: pileup.mapValues { read($0.called!.base == "T" ? 3 : 1, 3) }) == nil)
 }
 
+@Test func aManWithASNPFromBelowIsNotSplitOffTheBranch() throws {
+    // A capture on T2T (24 December 2026): of N-Y23741 one SNP derived and one ancestral, and N-Z19795's below it derived. The
+    // ancestral one changed back in the man's line: he stands in the whole branch, on the one below it.
+    let json = #"{"id":"","snps":"","children":[{"id":"N-F1154","snps":"F1154","children":[{"id":"N-Y23741","snps":"BY177502, CTS3882","children":[{"id":"N-Z19795","snps":"Y24206"}]}]}]}"#
+    let tree = try YFullTree.parse(Data(json.utf8))
+    let markers = [("N-F1154", 100, "F1154"), ("N-Y23741", 200, "BY177502"), ("N-Y23741", 300, "CTS3882"), ("N-Z19795", 400, "Y24206")].map { n, p, name in
+        YFullMarker(node: tree.nodes.firstIndex { $0.id == n }!, name: name, position: p, ancestral: "C", derived: "T")
+    }
+    func read(_ base: Int, _ n: Int) -> PileupCall { var c = [0, 0, 0, 0]; c[base] = n; return PileupCall(depth: n, counts: c) }
+    func placed(_ below: PileupCall) throws -> YFullHaplogroup? {
+        let pileup = [100: read(3, 29), 200: read(1, 15), 300: read(3, 19), 400: below]
+        let counts = YFullPredictor.states(markers, pileup: pileup, minReads: 3)
+        let call = try #require(YFullPredictor.predict(tree: tree, counts: counts, version: "t"))
+        #expect(call.branch == "N-F1154")
+        return YFullPredictor.splitBelow(call, tree: tree, markers: markers, pileup: pileup, counts: counts)
+    }
+    let whole = try placed(read(3, 3))
+    #expect(whole?.branch == "N-Z19795" && whole?.splitOf == nil && whole?.path == ["N-F1154", "N-Y23741", "N-Z19795"])
+    // Nothing derived below it: the branch is split, as before.
+    #expect(try placed(read(1, 3))?.branch == "N-CTS3882")
+}
+
 @Test func theKeptYReadsComeBackAsTheyWere() throws {
     let calls: [Int: PileupCall] = [2_781_404: PileupCall(depth: 25, counts: [0, 25, 0, 0]), 9_644_653: PileupCall(depth: 300, counts: [1, 290, 0, 9]),
                                     10: PileupCall(depth: 1, counts: [0, 0, 1, 0]), 77: PileupCall(depth: 0, counts: [0, 0, 0, 0]),
@@ -682,6 +717,53 @@ struct IndexCacheTests {
     #expect(YPileup.load(name, in: vault) != nil && YPileup.load(second, in: vault) == nil)
 }
 
+/// The kit's folder holds no file any more: the reads the database kept are enough to find its Y again.
+@Test func theKeptReadsAreSearchedWhenNoFileIsHere() throws {
+    var kept = HaplogroupResults()
+    kept.pileupRef = "row"
+    // Never called, or asked again by hand: the file when it is here, else the kept reads, else nothing to read.
+    #expect(kept.yReading(treeVersion: "v2", fileReadable: true) == .file)
+    #expect(kept.yReading(treeVersion: "v2", fileReadable: false) == .kept)
+    #expect(kept.yReading(treeVersion: "v2", fileReadable: false, force: true) == .kept)
+    #expect(kept.yReading(treeVersion: "v2", fileReadable: true, force: true) == .file)
+    #expect(HaplogroupResults().yReading(treeVersion: "v2", fileReadable: false, force: true) == nil)
+    // Called on an older tree: placed again with no file; on the newest one it needs nothing, unless asked.
+    let call = #"{"branch":"E-V13","path":["A1","E-V13"],"derived":9,"ancestral":0,"pathAgreement":1,"notIn":[],"unread":0,"treeVersion":"v1"}"#
+    kept.yfull = try JSONDecoder().decode(YFullHaplogroup.self, from: Data(call.utf8))
+    #expect(kept.yReading(treeVersion: "v2", fileReadable: false) == .kept)
+    #expect(kept.yReading(treeVersion: "v2", fileReadable: false, force: true) == .kept)
+}
+
+/// A gone file's results are read and kept back by its name and path, never in the row of a living file of the same name.
+@Test func aGoneFilesResultsStayApartFromALivingNamesake() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "namesake-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let files = ["gone", "here"].map { folder.appending(path: $0).appending(path: "sample.bam") }
+    let vault: SessionVault
+    do {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        vault = try SessionVault(url: folder.appending(path: "db.sqlite"))
+    }
+    for (index, file) in files.enumerated() {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(repeating: 1, count: 100 + index).write(to: file)
+        var results = HaplogroupResults()
+        results.build = file.deletingLastPathComponent().lastPathComponent
+        results.version = HaplogroupResults.currentVersion
+        try vault.setFileResult("haplogroups", try #require(results.stored(in: vault)), for: file)
+    }
+    try FileManager.default.removeItem(at: files[0])
+    // The living file's row is the newer one; the gone file's is the one found.
+    var record = try #require(HaplogroupResults.kept(named: "sample.bam", path: files[0].path, in: vault))
+    #expect(record.build == "gone")
+    record.build = "placed again"
+    record.save(named: "sample.bam", path: files[0].path, in: vault)
+    #expect(HaplogroupResults.kept(named: "sample.bam", path: files[0].path, in: vault)?.build == "placed again")
+    #expect(HaplogroupResults.kept(named: "sample.bam", path: nil, in: vault)?.build == "placed again")
+    let living = try #require(try vault.fileResult("haplogroups", for: files[1]))
+    #expect(HaplogroupResults.usable(living)?.build == "here")
+}
+
 /// A record kept before schema 13 (a keepsake's copy) holds its reads inside as base64: it is read as it was.
 @Test func recordsKeptBeforeAreReadWithTheirReads() throws {
     let calls: [Int: PileupCall] = [100: PileupCall(depth: 20, counts: [0, 0, 20, 0]), 250: PileupCall(depth: 31, counts: [1, 30, 0, 0])]
@@ -701,9 +783,30 @@ struct IndexCacheTests {
     let json = #"{"id":"","snps":"","children":[{"id":"R-Z145","snps":"Z145/S1688","children":[{"id":"R-BY1823","snps":"BY1823/PF6584","children":[{"id":"R-FTA13294","snps":"FTA13294"}]}]}]}"#
     let tree = try YFullTree.parse(Data(json.utf8))
     let path = ["R-Z145", "R-BY1823", "R-FTA13294"]
-    #expect(YHaplogroup.chipOnPath(path, tree: tree, onChip: ["Z145", "PF6584", "FTA13294"])?.short == "R-BY1823")
-    #expect(YHaplogroup.chipOnPath(path, tree: tree, onChip: ["Z145"])?.short == "R-Z145")
-    #expect(YHaplogroup.chipOnPath(path, tree: tree, onChip: ["BY1823"])?.short == nil)
+    #expect(YChipLevel.onPath(path, tree: tree, probed: ["Z145", "PF6584", "FTA13294"])?.branch == "R-BY1823")
+    #expect(YChipLevel.onPath(path, tree: tree, probed: ["Z145"])?.branch == "R-Z145")
+    // Two names of one SNP: the probe is there and PF6584 is of the chips' days.
+    #expect(YChipLevel.onPath(path, tree: tree, probed: ["BY1823"])?.branch == "R-BY1823")
+    #expect(YChipLevel.onPath(path, tree: tree, probed: ["FTA13294"]) == nil && YChipLevel.onPath(path, tree: tree, probed: []) == nil)
+}
+
+/// Records and chip summaries written while yleaf read the Y: YFull's call stays, a chip's level keeps its name, and a call
+/// yleaf alone had is shown until the Y is read again.
+@Test func recordsOfTheTimeOfTwoReadersAreStillRead() throws {
+    let yleaf = #"{"haplogroup":"E1b1b1a1b1a","short":"E-V13","notBelow":["L17"],"quality":0.99,"deepest":"E1b1b1a1b1a","calledMarkers":64161,"derivedMarkers":1262}"#
+    let both = #"{"version":4,"chipRule":7,"y":\#(yleaf),"yChip":\#(yleaf),"yAnchor":"E-V13","yfull":{"branch":"E-Y328283","path":["E-V13","E-Y328283"],"derived":36,"ancestral":0,"pathAgreement":1,"notIn":[],"unread":0,"treeVersion":"14.06.0"}}"#
+    let kept = try JSONDecoder().decode(HaplogroupResults.self, from: Data(both.utf8))
+    #expect(kept.yfull?.branch == "E-Y328283" && kept.yChip?.branch == "E-V13" && kept.chipIsStale)
+    let again = try JSONDecoder().decode(HaplogroupResults.self, from: JSONEncoder().encode(kept))
+    #expect(again.yfull == kept.yfull && again.yChip == kept.yChip)
+    let alone = try JSONDecoder().decode(HaplogroupResults.self, from: Data(#"{"version":4,"y":\#(yleaf)}"#.utf8))
+    #expect(alone.yfull?.branch == "E-V13" && alone.yIsOnOlderTree("14.06.0"))
+    let chip = ChipTest.Summary(snps: 10, called: 9, yCalled: 5, ySites: 5, xCalled: 3, xHeterozygous: 0, mtVariants: [])
+    var fields = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(chip)) as? [String: Any])
+    fields["y"] = try JSONSerialization.jsonObject(with: Data(yleaf.utf8))
+    fields["version"] = 4
+    let summary = try JSONDecoder().decode(ChipTest.Summary.self, from: JSONSerialization.data(withJSONObject: fields))
+    #expect(summary.y?.branch == "E-V13" && !summary.isCurrent(yTree: nil))
 }
 
 @Test func aGenomeWithYAndMTCutOutSaysSo() {
@@ -918,7 +1021,7 @@ struct IndexCacheTests {
     #expect(results.mtChipOnPath == "K1c1")
     var card = KitCard()
     card.takeHaplogroups(results, file: "kit.bam", build: "GRCh38", split: nil)
-    #expect(card[.mtChip] == "K1c1" && card.haplogroupShown(.mtHaplogroup) == "K1c1>K1c1e2*")
+    #expect(card[.mtChip] == "K1c1" && card.haplogroupShown(.mtHaplogroup) == "K1c1e2*")
     #expect(card.fact(.mtChip)?.source.contains("PhyloTree 17") == true && !KitCard.isFromFiles(card.fact(.mtChip)!))
     // A new reading keeps it: the record goes through JSON as the database keeps it.
     let kept = try JSONDecoder().decode(HaplogroupResults.self, from: JSONEncoder().encode(results))

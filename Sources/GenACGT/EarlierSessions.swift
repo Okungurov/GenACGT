@@ -2,87 +2,50 @@ import AppKit
 import GenACGTKit
 import SwiftUI
 
-/// Every session but the open one, closed, at the bottom of the page: one row of the main
-/// facts each. Click a row to open that session; the open one then closes into this list.
-struct EarlierSessions: View {
+/// Every kit, under the start window's name and buttons (22 December 2026, the person chose the table of three drawn): the
+/// Previous Kits drawer's own titles and rows, so both lists have the same columns in the same places. A click opens a kit.
+struct StartKits: View {
     @Environment(AppModel.self) private var model
-    /// The open session, left out of the list.
-    let current: UUID?
+    @State private var columns = DrawerColumns()
+    @State private var search = ""
 
-    private var earlier: [WGSSession] {
-        model.sessions.filter { $0.id != current }
+    /// The kits with every word searched for in their name, person, lab, kit ID, test or haplogroups.
+    private var shown: [WGSSession] {
+        let words = search.lowercased().split(separator: " ")
+        guard !words.isEmpty else { return model.sessions }
+        return model.sessions.filter { session in
+            let card = model.kitCard(for: session)
+            let keys: [KitCard.Key] = [.person, .lab, .kitID, .testType, .yHaplogroup, .mtHaplogroup]
+            let text = ([session.name] + keys.compactMap { card[$0] }).joined(separator: " ").lowercased()
+            return words.allSatisfy { text.contains($0) }
+        }
     }
 
     var body: some View {
-        if !earlier.isEmpty {
-            Form {
-                Section {
-                    ForEach(earlier) { session in
-                        EarlierSessionRow(session: session)
-                    }
-                } header: {
-                    Text(current == nil ? "Kits" : "Previous Kits")
-                } footer: {
-                    Text("Click a session to open it. The open session closes into this list.")
+        let kits = shown
+        VStack(alignment: .leading, spacing: Space.sm) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+                Text(Palette.bases(in: "Your Kits")).ownTitle(24)
+                Text(search.isEmpty ? "\(kits.count)" : "\(kits.count) of \(model.sessions.count)").font(.own(.callout)).foregroundStyle(.secondary)
+                Spacer()
+                TextField("Search kits", text: $search)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 200)
+            }
+            VStack(spacing: 0) {
+                DrawerHeader(columns: columns).padding(.vertical, Space.xs)
+                KitRows(kits: kits, columns: columns, inDrawer: false)
+                if kits.isEmpty {
+                    Text("No kit has “\(search)”").font(.own(.callout)).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity).padding(Space.lg)
                 }
             }
-            .formStyle(.grouped)
-            .scrollDisabled(true)
-            .fitsContent(max: 100_000)
+            .padding(.vertical, Space.xs)
+            .background(RoundedRectangle(cornerRadius: 8).fill(.quinary))
         }
-    }
-}
-
-private struct EarlierSessionRow: View {
-    @Environment(AppModel.self) private var model
-    let session: WGSSession
-
-    var body: some View {
-        let card = model.kitCard(for: session)
-        HStack(spacing: Space.md) {
-            status(card).frame(width: 20)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: Space.sm) {
-                    Text(session.name).font(.body.weight(.semibold)).lineLimit(1)
-                    Text(session.createdAt.formatted(date: .abbreviated, time: .omitted))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Text(facts(card)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer(minLength: Space.sm)
-            Text(model.sessionSummaries[session.id] ?? (session.hasRequiredFolders ? "Ready to run" : "Folders missing"))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-        }
-        .contentShape(Rectangle())
-        .onTapGesture { model.selection = .session(session.id) }
-        .contextMenu {
-            Button("Open Session") { model.selection = .session(session.id) }
-            Divider()
-            Button("Delete Session…", role: .destructive) { model.requestDelete(session.id) }
-        }
-        .help(session.notes.isEmpty ? "Open \(session.name)" : "\(session.name): \(session.notes)")
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction { model.selection = .session(session.id) }
-    }
-
-    /// The test, from the card the row read already (a second read was a second kit card for every row drawn).
-    @ViewBuilder
-    private func status(_ card: KitCard) -> some View {
-        if model.runs.isRunning(session: session.id) {
-            ProgressView().controlSize(.small)
-        } else {
-            TestKindBadge(card: card)
-        }
-    }
-
-    /// "Nebula · NG00000001 · T2T-CHM13 · 30.1x · Y 15.1x · E-V13>E-Y328283 · N1a1a1a1"
-    private func facts(_ card: KitCard) -> String {
-        let parts = SessionFacts.texts(card: card, name: session.name)
-        return parts.isEmpty ? "No kit facts yet" : parts.joined(separator: " · ")
+        .padding(.horizontal, Space.margin)
+        .padding(.bottom, Space.margin)
+        .onChange(of: kits, initial: true) { _, kits in columns.keep(kits, model) }
     }
 }
 
@@ -102,12 +65,14 @@ struct EarlierSessionsDrawer: View {
 
     /// Every kit but the open one; the kit a run is going for is pinned apart, at the very bottom (`pinned`).
     private var earlier: [WGSSession] { model.sessions.filter { $0.id != model.selectedSessionID } }
-    /// The kit a run is going for: its row stays at the bottom of the drawer, below the scrolled list, open or closed
-    /// (16 December 2026, the person's rule: first in the list scrolled out of sight).
+    /// The kit a run, a haplogroup search, or a new tree's recheck is working for: its row stays at the bottom of the
+    /// drawer, below the scrolled list, open or closed (16 December 2026, the person's rule: first in the list scrolled
+    /// out of sight; a Y search going on after its kit was left was in none).
     private var pinned: [WGSSession] { earlier.filter(isActive) }
-    /// A run is going for this kit (it is not the open one).
+    /// GenACGT works for this kit now (it is not the open one): a run, a haplogroup search, a new tree's recheck.
     private func isActive(_ session: WGSSession) -> Bool {
-        model.runs.isRunning(session: session.id) || (Store.isOverridden && Self.snapshotRunKit == session.name)
+        model.runs.isRunning(session: session.id) || model.haploStore.runningKits.values.contains(session.id)
+            || model.retrace?.id == session.id || (Store.isOverridden && Self.snapshotRunKit == session.name)
     }
     /// Snapshots: the kit named in APP_SNAPSHOT_RUNKIT drawn as the kit a run is going for (a test store only).
     private static let snapshotRunKit = ProcessInfo.processInfo.environment["APP_SNAPSHOT_RUNKIT"]
@@ -130,12 +95,12 @@ struct EarlierSessionsDrawer: View {
                         Image(systemName: "chevron.right")
                             .rotationEffect(.degrees(isOpen ? 90 : 0))
                             .foregroundStyle(.secondary)
-                        Text("Previous Kits").font(.callout.weight(.semibold))
-                        Text("\(earlier.count)").font(.callout).foregroundStyle(.secondary)
+                        Text(Palette.bases(in: "Previous Kits")).font(.strong(.callout))
+                        Text("\(earlier.count)").font(.own(.callout)).foregroundStyle(.secondary)
                         Spacer()
                         if !isOpen {
                             Text(earlier.filter { !isActive($0) }.prefix(3).map(\.name).joined(separator: " · "))
-                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                .font(.own(.caption)).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
                     .padding(.horizontal, Space.margin)
@@ -162,10 +127,7 @@ struct EarlierSessionsDrawer: View {
                     // the column titles. Clipped, so nothing scrolled shows over the titles.
                     ScrollView {
                         VStack(spacing: 0) {
-                            ForEach(earlier.filter { !isActive($0) }) { session in
-                                DrawerRow(session: session, columns: columns)
-                                    .snapRow()
-                            }
+                            KitRows(kits: earlier.filter { !isActive($0) }, columns: columns)
                         }
                         .snapsRows()
                     }
@@ -183,9 +145,7 @@ struct EarlierSessionsDrawer: View {
             }
             .frame(maxWidth: .infinity)
             .background(.background.secondary)
-            .onChange(of: earlier.map(\.id), initial: true) { _, ids in
-                columns.keep(rows: Set(ids.map(\.uuidString) + ["header"]))
-            }
+            .onChange(of: earlier, initial: true) { _, kits in columns.keep(kits, model) }
             .onReceive(NotificationCenter.default.publisher(for: .toggleEarlierSessions)) { _ in
                 withAnimation(.snappy) { isOpen.toggle() }
             }
@@ -220,7 +180,10 @@ extension EarlierSessionsDrawer {
 
 /// The Previous Kits table's columns, in this order on every row.
 enum DrawerColumn: String, CaseIterable {
-    case test, name, person, lab, kitID, from, readOn, y, mt, coverage, yCoverage, health
+    case test, name, person, lab, kitID, from, readOn, y, mt, coverage, yCoverage, health, added
+
+    /// Which columns a window too narrow for all of them keeps the longest: what the kit is, then what was found in it.
+    static let keptLongest: [DrawerColumn] = [.test, .name, .y, .mt, .coverage, .person, .lab, .kitID, .yCoverage, .health, .readOn, .from, .added]
 
     /// Test and the kit's name always show: the row is about them.
     var canHide: Bool { self != .test && self != .name }
@@ -240,13 +203,27 @@ enum DrawerColumn: String, CaseIterable {
     /// Right-click on a column's title, or on a row: hide it, bring back the hidden ones, or the first order again.
     @ViewBuilder
     static func menu(for column: DrawerColumn?, hidden: Set<DrawerColumn>) -> some View {
-        if let column, column.canHide { Button("Hide \(column.title)") { setHidden(column, true) } }
+        if let column, column.canHide { Button("Hide \(said(column.title))") { setHidden(column, true) } }
         if !hidden.isEmpty {
             Button("Show Hidden Columns (\(hidden.count))") { setHidden(nil, false) }
         }
         if !(UserDefaults.standard.string(forKey: orderKey) ?? "").isEmpty {
             Button("Reset Order") { UserDefaults.standard.removeObject(forKey: orderKey) }
         }
+    }
+
+    /// Only when something is wrong: a good kit says nothing, an unusable one is its yellow WGS badge.
+    static func health(_ card: KitCard) -> String? {
+        card[.health].flatMap { $0.hasPrefix("Good") || $0.hasPrefix("Unusable") ? nil : $0 }
+    }
+
+    /// The columns no kit listed has a word for: left out, so the last ones fit the window (22 December 2026: Added was cut).
+    static func empty(_ cards: [KitCard]) -> Set<DrawerColumn> {
+        var empty = Set<DrawerColumn>()
+        if cards.allSatisfy({ health($0) == nil }) { empty.insert(.health) }
+        if cards.allSatisfy({ $0[.haploFrom] == nil }) { empty.insert(.from) }
+        if cards.allSatisfy({ $0[.haploBuild] == nil && $0[.mtBuild] == nil }) { empty.insert(.readOn) }
+        return empty
     }
 
     /// The order people dragged the columns into (like the open session's header facts), new ones at their place.
@@ -288,6 +265,7 @@ enum DrawerColumn: String, CaseIterable {
         case .coverage: "Coverage"
         case .yCoverage: "Y cov."
         case .health: "Quality"
+        case .added: "Added"
         }
     }
 }
@@ -301,6 +279,27 @@ enum DrawerColumn: String, CaseIterable {
 final class DrawerColumns {
     private(set) var widths: [DrawerColumn: CGFloat] = [:]
     @ObservationIgnored private var cells: [DrawerColumn: [String: CGFloat]] = [:]
+    /// Columns with nothing in them on any row (`DrawerColumn.empty`).
+    private(set) var empty: Set<DrawerColumn> = []
+    /// The room a row has for its columns, between the chevron and the buttons.
+    private(set) var room: CGFloat = 0
+
+    func measured(room width: CGFloat) { if abs(width - room) > 0.5 { room = width } }
+
+    /// The columns in the person's order, each with whether it fits whole: a narrow window leaves some out (`keptLongest`)
+    /// instead of cutting one in the middle of a letter. Those stay behind the others, unseen, so their widths stay measured.
+    func laidOut(_ order: String, hidden: Set<DrawerColumn>) -> [(column: DrawerColumn, fits: Bool)] {
+        let wanted = DrawerColumn.ordered(order).filter { !hidden.contains($0) && !empty.contains($0) }
+        var left = room + 0.5 + Space.lg
+        var kept = Set(wanted)
+        if room > 0 {
+            for column in DrawerColumn.keptLongest where kept.contains(column) {
+                let width = (widths[column] ?? 0) + Space.lg
+                if width <= left { left -= width } else { kept.remove(column) }
+            }
+        }
+        return wanted.filter(kept.contains).map { ($0, true) } + wanted.filter { !kept.contains($0) }.map { ($0, false) }
+    }
 
     func report(_ column: DrawerColumn, row: String, _ width: CGFloat?) {
         cells[column, default: [:]][row] = width
@@ -308,12 +307,21 @@ final class DrawerColumns {
         if let widest, abs(widest - (widths[column] ?? 0)) > 0.5 { widths[column] = widest } else if widest == nil { widths[column] = nil }
     }
 
-    /// Only these rows (the kits listed now, and the header) hold the columns wide.
-    func keep(rows: Set<String>) {
+    /// Only these kits' rows (and the header) hold the columns wide.
+    func keep(_ sessions: [WGSSession], _ model: AppModel) {
+        let rows = Set(sessions.map(\.id.uuidString) + ["header"])
+        let empty = DrawerColumn.empty(sessions.map { model.kitCard(for: $0) })
+        if empty != self.empty { self.empty = empty }
         for column in Array(cells.keys) {
-            let gone = cells[column, default: [:]].keys.filter { !rows.contains($0) }
+            // A person's line gives its widths up itself (`release`): the kits say nothing of it.
+            let gone = cells[column, default: [:]].keys.filter { !rows.contains($0) && !$0.hasPrefix("person|") }
             for row in gone { report(column, row: row, nil) }
         }
+    }
+
+    /// A row that left the list holds no column wide.
+    func release(_ row: String) {
+        for column in Array(cells.keys) where cells[column]?[row] != nil { report(column, row: row, nil) }
     }
 }
 
@@ -338,13 +346,16 @@ private struct DrawerHeader: View {
         HStack(spacing: Space.lg) {
             Color.clear.frame(width: 12, height: 1)
             HStack(spacing: Space.lg) {
-                ForEach(DrawerColumn.ordered(order).filter { !hidden.contains($0) }, id: \.self) { column in
-                    Text(column.title).font(.caption2.weight(.medium)).foregroundStyle(.tertiary).lineLimit(1)
+                ForEach(columns.laidOut(order, hidden: hidden), id: \.column) { column, fits in
+                    Group {
+                        if column == .y || column == .mt { LineageTitle(isY: column == .y) } else { Text(column.title) }
+                    }
+                    .font(.own(.caption2)).foregroundStyle(.tertiary).lineLimit(1)
                         .drawerCell(column, columns, row: "header", alignment: .center)
                         .contentShape(Rectangle())
                         // Drag a title onto another to move its column, as in the open session's header.
                         .draggable(column.rawValue) {
-                            Text(column.title).font(.caption.weight(.semibold)).padding(Space.xs)
+                            Text(Palette.bases(in: column.title)).font(.own(.caption)).padding(Space.xs)
                                 .background(RoundedRectangle(cornerRadius: 4).fill(.background))
                         }
                         .dropDestination(for: String.self) { items, location in
@@ -355,10 +366,11 @@ private struct DrawerHeader: View {
                             return true
                         }
                         .contextMenu { DrawerColumn.menu(for: column, hidden: hidden) }
-                        .help("Drag to move \(column.title); right-click to hide it or reset the order")
+                        .help("Drag to move \(said(column.title)); right-click to hide it or reset the order")
+                        .opacity(fits ? 1 : 0)
                 }
             }
-            // minWidth 0: a narrow window cuts the last columns instead of widening the whole page.
+            // minWidth 0: a narrow window leaves columns out instead of widening the whole page.
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             .clipped()
             // Over the history and Open buttons: nothing.
@@ -374,9 +386,14 @@ extension Notification.Name {
     static let toggleEarlierSessions = Notification.Name("GenACGT.toggleEarlierSessions")
 }
 
-private struct DrawerRow: View {
+struct DrawerRow: View {
     @Environment(AppModel.self) private var model
     let session: WGSSession
+    let columns: DrawerColumns
+    /// In the drawer under an open session, not in the start window's table.
+    var inDrawer = true
+    /// Under its person's name (`KitRows`): set in by a step, its columns still in line with every other row's.
+    var inside = false
 
     /// APP_SNAPSHOT_DRAWER=files: snapshots show the rows unfolded.
     @State private var showsFiles = ProcessInfo.processInfo.environment["APP_SNAPSHOT_DRAWER"] == "files"
@@ -402,10 +419,9 @@ private struct DrawerRow: View {
             return seen.insert(path).inserted
         }
     }
-    let columns: DrawerColumns
 
     /// One row of the table: the same columns in the same place on every row (DrawerColumns), no lines between them.
-    /// The columns that don't fit the window are cut at the right; the history and Open stay.
+    /// The columns that don't fit the window whole are left out (`DrawerColumns.laidOut`); the history and Open stay.
     private var line: some View {
         let card = model.kitCard(for: session)
         let count = made.filter { !$0.isDeleted }.count
@@ -419,24 +435,29 @@ private struct DrawerRow: View {
                     .frame(width: 12)
             }
             .buttonStyle(.plain)
+            .offset(x: inside ? Space.lg : 0)  // grid: ok a person's tests stand set in by one step, the columns stay
             .disabled(made.isEmpty)
             .help(made.isEmpty ? "No files made for this kit yet" : showsFiles ? "Hide the files" : "Show the \(count) files GenACGT made for this kit")
             .accessibilityLabel(showsFiles ? "Hide Files" : "Show Files")
             HStack(spacing: Space.lg) {
-                ForEach(DrawerColumn.ordered(storedOrder).filter { !hiddenColumns.contains($0) }, id: \.self) { column in
-                    cell(column, card).drawerCell(column, columns, row: session.id.uuidString)
+                let shown = columns.laidOut(storedOrder, hidden: hiddenColumns)
+                ForEach(shown, id: \.column) { column, fits in
+                    cell(column, card).padding(.leading, inside && column == shown.first?.column ? Space.lg : 0)
+                        .drawerCell(column, columns, row: session.id.uuidString)
+                        .opacity(fits ? 1 : 0).accessibilityHidden(!fits)
                 }
             }
-            // minWidth 0: a narrow window cuts the last columns instead of widening the whole page.
+            // minWidth 0: a narrow window leaves columns out instead of widening the whole page.
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             .clipped()
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { columns.measured(room: $0) }
             Button("History", systemImage: "clock.arrow.circlepath") { model.showHistory(for: session.id) }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
                 .help("This kit’s history, without opening it")
             Button("Open") { model.selection = .session(session.id) }
-                .controlSize(.small)
-                .help("Open \(session.name); the open session moves down here")
+                .smallControls()
+                .help(inDrawer ? "Open \(session.name); the open session moves down here" : "Open \(session.name)")
         }
         .padding(.horizontal, Space.margin)
         .padding(.vertical, Space.sm)
@@ -450,7 +471,7 @@ private struct DrawerRow: View {
                 DrawerColumn.menu(for: nil, hidden: hiddenColumns)
             }
             Divider()
-            Button("Delete Session…", role: .destructive) { model.requestDelete(session.id) }
+            Button("Forget Session…", role: .destructive) { model.requestDelete(session.id) }
         }
         .accessibilityElement(children: .contain)
     }
@@ -479,26 +500,25 @@ private struct DrawerRow: View {
             if card[.yCoverage] == nil, card[.testType]?.hasPrefix("Microarray") == true { TestKindBadge(card: card) }
             else { value(card[.yCoverage], help: "Y chromosome coverage") }
         case .health: health(card)
+        case .added: value(added, help: "First opened in GenACGT on \(session.createdAt.formatted(date: .long, time: .omitted))")
         }
     }
 
-    private func value(_ text: String?, help: String) -> some View {
-        Text(text ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1).textSelection(.enabled).help(help)
+    private func value(_ text: String?, help: String) -> some View { value(AttributedString(text ?? ""), help: help) }
+
+    private func value(_ text: AttributedString, help: String) -> some View {
+        Text(text).font(.own(.caption)).foregroundStyle(.secondary).lineLimit(1).textSelection(.enabled).help(help)
     }
 
     /// Y and mtDNA as chip>deepest, each with the build it was read on and New when a new YFull tree changed it.
     private func haplogroup(_ key: KitCard.Key, _ card: KitCard) -> some View {
         let text = card.haplogroupShown(key)
         return HStack(spacing: Space.xs) {
-            if key == .yHaplogroup, text == nil, card.isFemale {
-                // A woman has no Y: the column says so instead of standing empty.
-                value("Female", help: "A woman’s kit: two X chromosomes and no Y, so no Y haplogroup")
-            } else if text == nil, key == .yHaplogroup ? card.yIsCutOut : card.mtIsCutOut {
-                value("Cut out", help: CutOutBadge.help(key))
-            } else if text == nil, key == .yHaplogroup, card.isChipWithoutY {
-                value("None", help: NoYBadge.help)
+            if text == nil, let reason = NoHaplogroup.reason(key, card) {
+                // The column says so instead of standing empty.
+                value(NoHaplogroup.word(reason), help: NoHaplogroup.help(reason, key))
             } else if let text {
-                value(text, help: "\(key == .yHaplogroup ? "Y" : "mtDNA") haplogroup: what a chip test shows > the deepest branch this kit reaches")
+                value(Palette.bases(in: text), help: "\(key == .yHaplogroup ? "Y" : "mtDNA") haplogroup: what a chip test shows > the deepest branch this kit reaches")
                 if let was = session.wasBefore(key) { NewBadge(was: was) }
             }
         }
@@ -544,11 +564,15 @@ private struct DrawerRow: View {
         }
     }
 
-    /// Only when something is wrong: a good kit says nothing, an unusable one is its yellow WGS badge.
+    /// "22 Dec", or "Dec 2025" for a year gone by.
+    private var added: String {
+        let thisYear = Calendar.current.isDate(session.createdAt, equalTo: .now, toGranularity: .year)
+        return session.createdAt.formatted(thisYear ? .dateTime.day().month(.abbreviated) : .dateTime.month(.abbreviated).year())
+    }
+
     private func health(_ card: KitCard) -> some View {
-        let health = card[.health].flatMap { $0.hasPrefix("Good") || $0.hasPrefix("Unusable") ? nil : $0 }
-        return Text(health ?? "").font(.caption).lineLimit(1)
-            .foregroundStyle(health?.hasPrefix("Poor") == true ? AnyShapeStyle(Palette.warning) : AnyShapeStyle(.secondary))
+        let health = DrawerColumn.health(card)
+        return NoteText(health ?? "", warns: health?.hasPrefix("Poor") == true).lineLimit(1)
             .help("Source Quality when the kit was last open")
     }
 
@@ -562,15 +586,15 @@ private struct DrawerRow: View {
                     } else {
                         FinderButton(url: artifact.url)
                     }
-                    Text(artifact.url.lastPathComponent)
+                    Text(verbatim: artifact.url.lastPathComponent)
                         .strikethrough(artifact.isDeleted)
                         .lineLimit(1).truncationMode(.middle)
-                    Text([artifact.stage.title, artifact.size.formatted(.byteCount(style: .file)),
+                    Text([artifact.title, artifact.size.formatted(.byteCount(style: .file)),
                           artifact.isDeleted ? "deleted" : nil].compactMap { $0 }.joined(separator: " · "))
                         .foregroundStyle(.secondary).lineLimit(1).fixedSize()
                     Spacer(minLength: Space.sm)
                 }
-                .font(.caption)
+                .font(.own(.caption))
             }
         }
         .padding(.leading, Space.margin + 12 + Space.md + 20 + Space.md)
@@ -588,7 +612,7 @@ private struct DrawerRow: View {
         return artifacts.compactMap { artifact in
             let run = runs.first { $0.id == artifact.runID }
             let aligner = run.flatMap { $0.title.components(separatedBy: " with ").dropFirst().first }
-            let text = [artifact.stage == .cram ? "\(artifact.assembly) CRAM" : artifact.stage == .yfull ? "YFull" : artifact.assembly,
+            let text = [artifact.url.isCRAM ? "\(artifact.assembly) CRAM" : artifact.stage == .yfull ? "Haplogroup Data" : artifact.assembly,
                         artifact.coverage.map { ArtifactNaming.coverageText($0) }, aligner].compactMap { $0 }.joined(separator: " · ")
             return seen.insert(text).inserted ? text : nil
         }
@@ -605,24 +629,6 @@ private struct DrawerRow: View {
     }
 }
 
-/// What a closed session says in its one line of facts: person, lab, kit ID, the haplogroups, the lab's file's build and
-/// coverage, Y coverage, and Source Quality when it is not Good.
-enum SessionFacts {
-    /// name: the session's name; a person it already says is not repeated (session "PersonI", Person PersonI).
-    static func texts(card: KitCard, name: String) -> [String] {
-        let said = name.lowercased()
-        let person = card[.person].flatMap { said.contains($0.lowercased()) ? nil : $0 }
-        // Like the open session's header: the chip's branch, then the deepest one.
-        let y = card.haplogroupShown(.yHaplogroup)
-        // Health only when something is wrong: a good kit says nothing, an unusable one is the yellow WGS badge.
-        let health = card[.health].flatMap { $0.hasPrefix("Good") || $0.hasPrefix("Unusable") ? nil : $0 }
-        let texts: [String?] = [person, card[.lab], card[.kitID], y, card.haplogroupShown(.mtHaplogroup).map { "mt \($0)" },
-                                [card[.sourceBuild], card[.coverage]].compactMap { $0 }.joined(separator: " · "),
-                                card[.yCoverage].map { "Y \($0)" }, health]
-        return texts.compactMap { $0 }.filter { !$0.isEmpty && $0 != "—" }
-    }
-}
-
 /// A closed session's name: click to rename.
 private struct RowName: View {
     @Environment(AppModel.self) private var model
@@ -633,7 +639,7 @@ private struct RowName: View {
     var body: some View {
         TextField("Session name", text: $text)
             .textFieldStyle(.plain)
-            .font(.body.weight(.semibold))
+            .font(.own(.body))
             .fixedSize()
             .focused($focused)
             .onSubmit(save)
@@ -651,7 +657,8 @@ private struct RowName: View {
 }
 
 /// Person, lab, or kit ID of a closed session: an icon and the value; click to type over it.
-/// Grey: what the files said; typed values show in full color. Clearing goes back to the files.
+/// Typed or read from the files, a value looks the same (23 December 2026, the person took white among grey for another font):
+/// its tooltip says which. Clearing goes back to the files.
 private struct RowField: View {
     @Environment(AppModel.self) private var model
     let session: WGSSession
@@ -672,22 +679,21 @@ private struct RowField: View {
 
     var body: some View {
         if !hidden || focused {
-            // The value itself, so it selects and copies; grey while it is what the files said. The column's title says what it is.
+            // The value itself, so it selects and copies. The column's title says what it is.
             TextField("", text: $text, prompt: Text("—"))
                 .textFieldStyle(.plain)
-                .foregroundStyle(typed == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
                 .fixedSize()
                 .focused($focused)
                 .onSubmit(save)
                 .opensOnClickEditsOnDoubleClick(focused: $focused) { model.selection = .session(session.id) }
-            .font(.caption)
+            .font(.own(.caption))
             .foregroundStyle(.secondary)
             .onAppear { text = typed ?? shown ?? "" }
             .onChange(of: typed) { if !focused { text = typed ?? shown ?? "" } }
             .onChange(of: shown) { if !focused { text = typed ?? shown ?? "" } }
             .onChange(of: text) { if focused { edited = true } }
             .onChange(of: focused) { _, now in if !now { save() } }
-            .help(key == .lab || key == .kitID ? "\(key.title): double-click to change it. It renames every file of the session." : "\(key.title): double-click to change it")
+            .help("\(key.title)\(typed != nil ? ", typed by you" : shown != nil ? ", from the kit’s files" : ""): double-click to change it\(key == .lab || key == .kitID ? ". It renames every file of the session." : "")" as String)
         }
     }
 
@@ -710,13 +716,13 @@ struct TestKindBadge: View {
 
     private var kind: (text: String, help: String, kind: TestKind) { Self.describe(card) }
 
-    /// What a card says its test is: the badge text, its help, and its colour kind.
+    /// What a card says its test is: the badge's text, its help, and its kind.
     static func describe(_ card: KitCard) -> (text: String, help: String, kind: TestKind) {
         let test = card[.testType] ?? ""
         if test.hasPrefix("Microarray") { return ("Chip", "A chip test (\(test)): chosen SNPs, not a genome", .chip) }
         // A Y test wears its reference's colour (9 December 2026, the person's rule: Big Y on GRCh38 orange, Strelka on T2T red);
-        // teal when the build is not known.
-        let yKind = reference(of: card).map(TestKind.onBuild) ?? .yOnly
+        // grey when the build is not known.
+        let yKind = TestKind.yOnly(reference(of: card))
         if test.hasPrefix("Big Y") { return (test, "\(test): FTDNA’s Y test, the Y chromosome only", yKind) }
         if card.isYCapture {
             let name = test.components(separatedBy: " · ").dropFirst().first ?? "Y capture"
@@ -726,7 +732,7 @@ struct TestKindBadge: View {
             let report = card[.labReport].map { "\n\n" + $0 } ?? ""
             return ("Capture", "\(test): the library was enriched by hybridisation capture, so the reads sit on chosen sites (a panel such as 1240K, the Y, the mitochondrion) and a mean depth over the whole genome says nothing. Typical of ancient DNA; not a whole genome and not low pass." + report, .capture)
         }
-        if test.hasPrefix("Y and MT") { return ("Y cut", "Y and MT only, cut from a genome (for YFull)", yKind) }
+        if test.hasPrefix("Y and MT") { return ("Y cut", "Y and MT only, cut from a genome (haplogroup data)", yKind) }
         // Cards stored before Health held it said so in Test ("Whole genome · mixed sample").
         if test.contains("mixed") || card[.health]?.hasPrefix("Unusable") == true {
             return ("WGS", "Whole genome, but the sample holds DNA of more than one person: unusable", .mixed)
@@ -741,35 +747,41 @@ struct TestKindBadge: View {
         return ("—", "No kit yet", .none)
     }
 
-    /// The build of the kit's genome, for the low-pass flask's drop: the lab's build, else the reference named.
+    /// The build of the kit's reads, for a Y test's sign: the lab's build, else the reference named.
     static func reference(of card: KitCard) -> ReferenceBuild? {
         [card[.sourceBuild], card[.reference], card[.haploBuild]].compactMap { $0 }.lazy.compactMap(ReferenceBuild.init(text:)).first
     }
 
     var body: some View {
         let kind = kind
-        let color = Palette.test(kind.kind)
-        // A mixed sample carries the warning's triangle as well as its colour: colour never says it alone.
-        Group {
-            if kind.kind == .mixed {
-                Label(kind.text, systemImage: "exclamationmark.triangle.fill").labelStyle(.titleAndIcon)
-            } else if kind.kind == .lowPass {
-                // Low pass: an empty flask after the name with a drop at its bottom in the reference's colour (the person's
-                // idea, 19 November 2026): a genome read thin, at a glance.
-                HStack(spacing: Space.xs / 2) {
-                    Text(kind.text)
-                    LowPassFlask(drop: Self.reference(of: card)?.color ?? color)
-                }
-            } else {
-                Text(kind.text)
-            }
-        }
-            .font(large ? .callout.weight(.bold) : .caption2.weight(.bold))
-            .foregroundStyle(color)
-            // Its colour alone, no capsule (only Original and Yours keep a shape); the slot keeps its width.
+        TestKindLabel(text: kind.text, kind: kind.kind, large: large)
+            // The slot keeps its width.
             .frame(minWidth: large ? 48 : 32)
             .fixedSize()
             .help(kind.help + (large ? "\nDrag to move it; right-click to move or hide it" : ""))
+    }
+}
+
+/// A kind of test as its sign and its word. Colour is in the sign alone, the word in the text's own (23 December 2026: coloured
+/// words fought with the files' signs).
+struct TestKindLabel: View {
+    let text: String
+    let kind: TestKind
+    var large = false
+
+    var body: some View {
+        Group {
+            if kind == .mixed {
+                Label(text, systemImage: "exclamationmark.triangle.fill").labelStyle(WarningLabelStyle())
+            } else {
+                HStack(spacing: Space.xs) {
+                    if let sign = kind.sign { SignView(sign: .test(sign), side: large ? 14 : 11) }
+                    Text(text)
+                }
+            }
+        }
+        .font(.strong(large ? .callout : .caption2))
+        .foregroundStyle(kind == .none ? .secondary : .primary)
     }
 }
 
@@ -802,57 +814,23 @@ private struct OriginBadge: View {
     }
 }
 
-/// An empty narrow tube with a small drop at its bottom: a low-pass genome's sign, the drop in its reference's colour (drawn
-/// here: SF Symbols' flask is wide, and its drop would fill it).
-private struct LowPassFlask: View {
-    let drop: Color
-    /// The tube's size: a little under the caption's cap height, a third as wide.
-    private static let height = Space.md - Space.xs / 2
-    private static let width = Space.xs
-    private static let dropSize = Space.xs / 2 + Space.xs / 8
-
-    var body: some View {
-        ZStack(alignment: .bottom) {
-            // A hairline in the badge's colour, a little faded: glass, not a box.
-            Tube().stroke(.primary.opacity(0.6), style: StrokeStyle(lineWidth: 0.75, lineCap: .round, lineJoin: .round))  // grid: ok a hairline stroke, not spacing
-            Circle().fill(drop)
-                .frame(width: Self.dropSize, height: Self.dropSize)
-                .padding(.bottom, Space.xs / 4)
-        }
-        .frame(width: Self.width, height: Self.height)
-        .accessibilityHidden(true)
-    }
-
-    /// A test tube: open at the top with a small lip, straight sides, a round bottom.
-    nonisolated private struct Tube: Shape {
-        func path(in rect: CGRect) -> Path {
-            var path = Path()
-            let radius = rect.width / 2
-            path.move(to: CGPoint(x: rect.minX - 0.75, y: rect.minY))
-            path.addLine(to: CGPoint(x: rect.maxX + 0.75, y: rect.minY))
-            path.move(to: CGPoint(x: rect.minX, y: rect.minY))
-            path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - radius))
-            path.addArc(center: CGPoint(x: rect.midX, y: rect.maxY - radius), radius: radius,
-                        startAngle: .degrees(180), endAngle: .degrees(0), clockwise: true)
-            path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
-            return path
-        }
-    }
-}
-
 /// Where a file came from, by its symbol, not colour (the colours are the builds' and the tests'): Original, the lab's file
-/// as it came, with a seal; Yours, made here, with a hammer.
+/// as it came, with a seal; Yours, made here, with Make's sign.
 struct OriginMark: View {
     let lab: Bool
 
     var body: some View {
         // Read at a glance, with no fill or outline (the person's choice, 19 November 2026: only the symbols): the word in the
-        // primary colour a size up, the seal for the lab's file, the hammer for one made here.
-        Label(lab ? "Original" : "Yours", systemImage: lab ? "checkmark.seal.fill" : "hammer")
-            .labelStyle(OriginLabelStyle())
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.primary)
-            .fixedSize()
+        // primary colour a size up, the seal for the lab's file, Make's own sign for one made here.
+        Label {
+            Text(lab ? "Original" : "Yours")
+        } icon: {
+            if lab { Image(systemName: "checkmark.seal.fill") } else { SignView(sign: .mark(.make), side: 11) }
+        }
+        .labelStyle(OriginLabelStyle())
+        .font(.own(.caption))
+        .foregroundStyle(.primary)
+        .fixedSize()
     }
 }
 

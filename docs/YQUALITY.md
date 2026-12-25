@@ -40,10 +40,31 @@ the kit's own YFull branch: 6 kits on GRCh37, 13 on GRCh38, 20 on T2T, about 405
 
 - About 115 of the `POLARITY` markers sit at the tree's root: A00's and A00-Y125399's read derived in every man, A0-T's
   ancestral in every man, on all three builds. 19 are IJ's PF35xx, derived in men of every other clade: the reason an N man
-  walked into IJ, which yleaf's anchor had been patching.
+  walked into IJ.
 - The women's reads gather at 3–6 Mb of GRCh38 (the X-transposed region), 10–11 Mb (beside the centromere) and 26 Mb.
   Only 1,115 of them were flagged by the men's readings: women find what men cannot.
 - T2T reads two alleles at 41 markers against GRCh38's 292: its Y is whole, so fewer reads land on the wrong copy.
+
+## How the walk decides (24 December 2026)
+
+One reader places every Y: a genome's reads, a Big Y, a VCF's calls and a chip's raw data (`YReads.swift`,
+`YFullPredictor`). It stands on two sources, YFull's tree and YBrowse's positions, and on the list above.
+
+- **The walk starts at the tree's root** and follows the branch whose SNPs are derived. A branch's evidence is its
+  derived SNPs less the ancestral ones, an ancestral one counted twice: a genome reads each marker with many reads, so
+  an ancestral marker is a fact there.
+- **On a chip an ancestral SNP counts once** (`HaplogroupFinder.chipAgainst`): each stands on one probe, and one probe can
+  read wrong. With 2, one ancestral probe on N-L550's path stopped the walk above two derived SNPs below it.
+- **A branch is called split below the tree's last name** only where its SNPs read clearly. Where more of them read both ways
+  (no base with 90%) than clearly, the reads are two men's, and nothing is split (`splitBelow`).
+  A man with a SNP from further down is in the whole branch: the walk goes on from there instead. N-Z19795's own kit read
+  N-Y23741's CTS3882 derived (19 reads), its BY177502 ancestral (15) and Z19795's Y24206 derived (3).
+- **What a chip would say of a genome** (`YChipLevel`): the deepest branch on the genome's own path that has a SNP on the
+  23andMe v5 chip and a name of the chips' days: L, M, P, S, U, V, Z, CTS, PF and the like, not the BY, FT, FGC, Y and YP
+  names that came with whole Ys.
+
+Checked on every kept reading (56 genomes, Big Ys and VCFs, 17 chips' files) against the reader before it, which walked from
+an anchor another program gave: see `docs/VALIDATION.md`.
 
 ## Making the list again
 

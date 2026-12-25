@@ -3,7 +3,7 @@ import GenACGTKit
 import SwiftUI
 
 /// Health reports, part (b): known disease variants from ClinVar (Kit `ClinVar`). The lists for GRCh37 and GRCh38 are
-/// downloaded in Settings › References (about 400 MB, kept as 15 MB), the reports are kept with each file (file_results
+/// downloaded in Settings › Health (about 400 MB, kept as 15 MB), the reports are kept with each file (file_results
 /// kind health), and the kit's Health Report window shows them (HealthReportWindow).
 @Observable
 final class HealthStore {
@@ -220,7 +220,7 @@ final class HealthStore {
 
     // MARK: CYP2D6 (Cyrius)
 
-    /// GenACGT's own Python (a venv from macOS's python3), for Cyrius and later AlphaGenome's client.
+    /// GenACGT's own Python (a venv from macOS's python3), for Cyrius.
     static var pythonFolder: URL { Store.supportFolder.appending(path: "python", directoryHint: .isDirectory) }
     private(set) var cyriusState: State = .idle
     var cyrius: URL? { let _ = revision; return Cyrius.executable(in: Self.pythonFolder) }
@@ -316,7 +316,7 @@ final class HealthStore {
         case .failed(let why): Part(id: "clinvar", title: "ClinVar", stage: .failed, detail: why)
         case .idle:
             isReady ? Part(id: "clinvar", title: "ClinVar", stage: .ready, detail: "Ready" + (release.map { " · release \($0)" } ?? ""))
-                : Part(id: "clinvar", title: "ClinVar", stage: .missing, detail: "Not downloaded yet: about 400 MB from NCBI, kept as 7 MB")
+                : Part(id: "clinvar", title: "ClinVar", stage: .missing, detail: "Not downloaded yet: about 400 MB from NCBI, kept as 15 MB")
         }
         let pharmcat: Part = switch pharmcatState {
         case .downloading(let what):
@@ -379,17 +379,15 @@ final class HealthStore {
 
     // MARK: The two tables made from their sources (Kit `HealthTables`)
 
-    /// Orphanet's inheritance and UniProt's gene names, made on this Mac when ClinVar and AlphaMissense are downloaded: GenACGT
-    /// comes without health data (2 December 2026; they shipped in BundledResources/health before).
     /// Called after a ClinVar release is downloaded and prepared: the model matches every kit's kept reads to it.
     @ObservationIgnored var onClinVarUpdated: (@MainActor () -> Void)?
 
+    /// Orphanet's inheritance and UniProt's gene names, made on this Mac when ClinVar and AlphaMissense are downloaded: GenACGT
+    /// comes without health data (2 December 2026; they shipped in BundledResources/health before).
     static var tablesFolder: URL { Store.supportFolder.appending(path: "health", directoryHint: .isDirectory) }
     @ObservationIgnored private var proteinGenesTable: ProteinGenes??
     @ObservationIgnored private var tablesAsked: Set<String> = []
 
-    /// The gene name of each protein AlphaMissense scores (UniProt); read once. When missing (a module downloaded before the
-    /// tables were made here) it is made once a launch, in the background.
     /// ClinVar's benign and common single-base changes on GRCh38 (AlphaMissense's build), made with its list; nil until a
     /// ClinVar list is made by a version that writes it.
     @ObservationIgnored private var benignTable: ClinVarBenign??
@@ -400,6 +398,8 @@ final class HealthStore {
         return table
     }
 
+    /// The gene name of each protein AlphaMissense scores (UniProt); read once. When missing (a module downloaded before the
+    /// tables were made here) it is made once a launch, in the background.
     func proteinGenes() -> ProteinGenes? {
         if let proteinGenesTable { return proteinGenesTable }
         var table = ProteinGenes.load(Self.tablesFolder.appending(path: HealthTables.geneNamesFile))
@@ -574,11 +574,11 @@ extension AppModel {
         }
         if let blocked = healthBlocked(session.id) { refuseHealth(blocked, session: session.id); return }
         guard health.isReady else {
-            errorMessage = "Download ClinVar first: Settings › References › Known disease variants."
+            errorMessage = "Download ClinVar first: Settings › Health › Known Disease Variants."
             return
         }
         guard let build = source.build, build == .grch37 || build == .grch38 else {
-            errorMessage = "ClinVar gives positions on GRCh37 and GRCh38 only. \(source.url.lastPathComponent) is on \(source.build?.short ?? "an unknown build"): build a GRCh38 BAM from it first (Generate › BAM)."
+            errorMessage = "ClinVar gives positions on GRCh37 and GRCh38 only. \(source.url.lastPathComponent) is on \(source.build?.short ?? "an unknown build"): build GRCh38 from it first (Make › Build CRAM…)."
             return
         }
         let file = source.url
@@ -614,7 +614,7 @@ extension AppModel {
             return
         }
         guard health.isReady else {
-            errorMessage = "Download ClinVar first: Settings › References › Known disease variants."
+            errorMessage = "Download ClinVar first: Settings › Health › Known Disease Variants."
             return
         }
         let file = source.url
@@ -670,17 +670,17 @@ extension AppModel {
 
     /// A chip: its genotypes at ClinVar's single-base sites, by position (its build checked by position first).
     private func chipReport(_ file: URL, workspace: SessionWorkspace, clinvar: (sites: [ClinVarSite], release: String), session: UUID) async {
-        guard let chip = workspace.chips.first(where: { $0.url == file }).map({ (file: $0, summary: ()) }) else { return }
+        guard let chip = workspace.chips.first(where: { $0.url == file }) else { health.ended(file, report: nil, error: nil); return }
         let manifest = tools.chipManifest
         let result = await Task.detached { () -> (report: HealthReport?, build: String) in
-            guard let genotypes = ChipTest.genotypes(chip.file) else { return (nil, "") }
+            guard let genotypes = ChipTest.genotypes(chip) else { return (nil, "") }
             var build = "GRCh37"
             if let manifest, let text = Gzip.text(of: manifest),
                let check = ChipTest.buildByPositions(genotypes.positions, panel: SNPPanel.parse(text, name: "23andMe v5")) {
                 build = check.onPanelBuild ? "GRCh37 (\(check.matching.formatted()) of \(check.compared.formatted()) positions)" : "not GRCh37"
                 if !check.onPanelBuild { return (nil, build) }
             }
-            let found = ClinVar.findings(genotypes: genotypes.byPosition, sites: clinvar.sites, isVCF: chip.file.isVCF)
+            let found = ClinVar.findings(genotypes: genotypes.byPosition, sites: clinvar.sites, isVCF: chip.isVCF)
             return (HealthReport(clinvar: clinvar.release, build: build, checked: clinvar.sites.filter(\.isSNV).count, read: found.read,
                                  findings: found.findings, fromChip: true), build)
         }.value
@@ -718,6 +718,11 @@ extension AppModel {
                 // The reads at the sites are kept with the file: a new ClinVar release is applied to them without the file.
                 let reads = HealthReads.parse(text)
                 let found = ClinVar.findings(reads: reads, sites: clinvar.sites)
+                // As for a genome: nothing read is no report.
+                guard found.read > 0 else {
+                    health.ended(file, report: nil, error: "No ClinVar site was read in \(file.lastPathComponent): see the run’s log.")
+                    return
+                }
                 HealthReads.save(reads, for: file)
                 let report = HealthReport(clinvar: clinvar.release, build: vcf.build.rawValue, checked: clinvar.sites.count, read: found.read,
                                           findings: found.findings, fromChip: false)
@@ -801,7 +806,7 @@ struct ClinVarSettings: View {
                     switch store.state {
                     case .downloading(let build):
                         if let fraction = store.downloadProgress?.fraction {
-                            ProgressView(value: fraction).frame(width: 80)
+                            DNAProgressBar(fraction).frame(width: 80)
                         } else {
                             ProgressView().controlSize(.small)
                         }
@@ -809,7 +814,7 @@ struct ClinVarSettings: View {
                             .foregroundStyle(.secondary).monospacedDigit()
                     case .preparing(let build):
                         if let fraction = store.prepareProgress {
-                            ProgressView(value: fraction).frame(width: 80)
+                            DNAProgressBar(fraction).frame(width: 80)
                             Text("Keeping \(build)’s pathogenic variants · \(Int((fraction * 100).rounded()))%").foregroundStyle(.secondary).monospacedDigit()
                         } else {
                             ProgressView().controlSize(.small); Text("Keeping \(build)’s pathogenic variants…").foregroundStyle(.secondary)
@@ -822,12 +827,13 @@ struct ClinVarSettings: View {
                 }
             }
             if case .failed(let message) = store.state {
-                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.warning)
+                Label(message, systemImage: "exclamationmark.triangle").warning(.body)
             }
         } header: {
-            Text("Known Disease Variants")
-        } footer: {
-            Text("ClinVar (NCBI, public domain): variants labs report with their clinical meaning. GenACGT looks for the pathogenic and likely pathogenic ones in each kit, in its Health Report. Nothing about your files leaves this Mac.")
+            Heading("Known Disease Variants")
+        } note: {
+            MoreText("ClinVar (NCBI, public domain): variants that labs have linked to disease.",
+                     more: "ClinVar (NCBI, public domain): variants labs report with their clinical meaning. GenACGT looks for the pathogenic and likely pathogenic ones in each kit, in its Health Report. Nothing about your files leaves this Mac.")
         }
     }
 }

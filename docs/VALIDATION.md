@@ -170,6 +170,45 @@ Two things were wrong on the way and are fixed: `view -T` takes a positions file
 "chrM 57 58" after "chrM 10" kept 57 alone (754 of 4,301 MT rows lost; every line now names its end), and an indel
 starting at a chip SNP left no SNP record (24 rows "--"; the indel's first base is the reference's in every allele).
 
+## DeepVariant on the Mac's GPU (23 December 2026)
+
+The same BAM, truth, normalization, and comparison as above (`tools/validate/deepvariant_chr20.sh`), with wgse-deepvariant 0.4.1,
+the WGS Extract project's Metal build of DeepVariant 1.10.0, next to bcftools 1.25 as GenACGT calls:
+
+| | TP | GT | FP | FN | Precision | Recall |
+|---|---:|---:|---:|---:|---:|---:|
+| SNV, bcftools | 70,376 | 56 | 344 | 472 | 99.43% | 99.26% |
+| SNV, DeepVariant | 70,563 | 19 | 60 | 322 | **99.89%** | **99.52%** |
+| Indel, bcftools | 11,190 | 383 | 132 | 361 | 95.60% | 93.77% |
+| Indel, DeepVariant | 11,783 | 23 | 43 | 128 | **99.44%** | **98.73%** |
+
+- Errors of any kind: 872 → 401 for SNVs, 876 → 194 for indels.
+- Time: 108 s → 50–51 s on an M5 Pro (two runs), 170 → 121 s on an M1 Pro with 16 GB (one run); the same counts in all three. Peak
+  footprint 4.4–5.2 GiB with the GPU's buffers.
+- DeepVariant's authors leave chromosomes 20–22 out of its training, so this chromosome is a fair test of it.
+- It reads a BAM: from a CRAM this version can write an empty VCF without an error (WGSExtract/wgsextract-cli issue 1061).
+- Not in the app yet. Still to measure: GRCh38, the health report's regions, X, Y, and the mitochondrion.
+
+## The Y read from YFull's tree alone (24 December 2026)
+
+Until now a Y's walk started at an anchor that another program's tables gave, and a chip was read by those tables alone. The
+new reader (`YReads.swift`, docs/YQUALITY.md "How the walk decides") starts at the tree's root and has one source for a genome,
+a Big Y, a VCF, and a chip. Checked on every Y reading kept in a kits database (reads at YFull's markers, GRCh38, T2T-CHM13,
+and GRCh37) against the branch the record held, and on 17 men's chip files (`YMarkerAudit/own`):
+
+| | readings |
+|---|---:|
+| Genomes, Big Ys, and VCFs | 56 |
+| The same branch as the record | 50 |
+| One step deeper (R-Y141930 → R-Y141906, one kit's four files), as the reader before it does today | 4 |
+| Another end of the same path (R-YP420 → R-Y286226), as the reader before it does today | 1 |
+| Higher (N-L708 → NO): a file with two people's reads, where N's own markers read both ways | 1 |
+| Chip files | 17 |
+| Placed | 17 |
+
+The five that moved on hold what an older reader said. No file of one man lost a step.
+A chip's branch stands on 80 to 160 derived SNPs along its path, and 95.2% to 100% of the path's SNPs agree.
+
 ## Next
 
 - The panel export on a whole genome (chromosome 20 and X, Y, MT above).
@@ -181,8 +220,8 @@ starting at a chip SNP left no SNP record (24 rows "--"; the indel's first base 
   sites (the health report's ClinVar positions) 97.0%. The 3.0% it misses there are its own, not GenACGT's matching:
   194 of the 360 called as another indel near the true one (most a repeat one unit longer or shorter), 166 not seen
   within 60 bp (mostly long insertions and indels in long repeats). These are where a pileup caller is weakest and a
-  neural caller, which reads the reads' picture around the site (DeepVariant), is strongest; to be measured the same way,
-  on the same HG002 chromosome 20, when GenACGT calls with Core ML and Metal on the Mac.
+  neural caller, which reads the reads' picture around the site, is strongest: DeepVariant's figures are above; at the
+  report's ClinVar positions it is still to be measured.
 
 ## minibwa against bwa mem on HG002's whole genome
 
@@ -231,13 +270,13 @@ and up it makes fewer than bwa mem, and neither makes one at a marker. The bench
 matched one call from either aligner and are not used. Recall is lower than on GRCh37 for both: the draft benchmark
 reaches into regions v4.2.1 leaves out.
 
-So on Illumina reads minibwa builds T2T as well as bwa mem, in a third of the time. It is GenACGT's pick for a
-whole T2T build since 14 November 2026; bwa mem can be chosen in Build BAM.
+So on Illumina reads minibwa builds T2T as well as bwa mem, in a third of the time. It was GenACGT's pick for a
+whole T2T build from 14 November 2026 to 26.4; from 26.5 that is bwa-mem4, which gives bwa mem's records at about minibwa's speed.
 
 MGI reads say the same (`docs/CANDIDATES.md`, the whole-genome minibwa rows): Person C (Sequencing.com, 27.5x) loses
 0.158% of the reads at MAPQ 20+ and takes 28 markers under 4 reads, YSEQ's 50x kit 0.166% and 134. Person C's 28 were
 read in his bwa mem build on 14 November 2026: every one ancestral, not one derived read, so none is on his path
-and his branch stands. The file for YFull is still aligned by bwa mem from minibwa's candidates: it takes the same
+and his branch stands. The haplogroup data (the file for YFull) is still aligned by bwa mem from minibwa's candidates: it takes the same
 hour and loses 4 markers on Person C where the whole genome with minibwa loses 28.
 
 ## Indels at known sites: ClinVar's form and bcftools' (22 November 2026)

@@ -60,8 +60,16 @@ public enum Thermals {
     }
     private static let kept = ProcessorSensors()
 
-    /// The hottest spot of the processor now, read from the sensors `hottestProcessor` would pick, found once.
+    /// The hottest spot of the processor now: the hottest core the SMC reports (`SMCCores`), else the die sensors
+    /// `hottestProcessor` would pick (22 December 2026, the person on the M1 Pro: its cores read 95° and the bar said 59; the
+    /// PMU's sensors there top out about 60° while the SMC's core keys read 100°; on the M5 Pro 94° against 100°).
     public static func processorTemperature() -> Double? {
+        let die = dieTemperature()
+        guard let cores = SMCCores.shared.hottest() else { return die }
+        return max(cores, die ?? cores)
+    }
+
+    static func dieTemperature() -> Double? {
         kept.lock.withLock {
             if kept.services == nil {
                 guard let client = IOHIDEventSystemClientCreate(kCFAllocatorDefault)?.takeRetainedValue() else { return nil }
@@ -86,6 +94,89 @@ public enum Thermals {
         let die = sensors.filter { $0.name.contains("tdie") }
         let cluster = sensors.filter { $0.name.contains("ACC") || $0.name.contains("SOC") || $0.name.contains("CPU") }
         return (die.isEmpty ? cluster : die).map(\.celsius).max()
+    }
+
+    /// The CPU cores' temperatures as the SMC reports them, read without root through AppleSMC's user client: keys Tp…
+    /// (performance cores), Te… (efficiency cores) and TCM… (the cluster's maximum), each a float in °C. The keys are found
+    /// once (every key listed, the float ones of those families kept); each reading asks only them. No SMC, or a struct
+    /// layout this code does not know: nil, and the die sensors stand alone.
+    final class SMCCores: @unchecked Sendable {
+        static let shared = SMCCores()
+        private let lock = NSLock()
+        private var connection: io_connect_t = 0
+        private var keys: [UInt32]?
+
+        private struct Version { var major: UInt8 = 0, minor: UInt8 = 0, build: UInt8 = 0, reserved: UInt8 = 0; var release: UInt16 = 0 }
+        private struct PLimit { var version: UInt16 = 0, length: UInt16 = 0; var cpu: UInt32 = 0, gpu: UInt32 = 0, mem: UInt32 = 0 }
+        private struct KeyInfo { var dataSize: UInt32 = 0, dataType: UInt32 = 0; var attributes: UInt8 = 0 }
+        /// AppleSMC's SMCParamStruct (80 bytes): KeyInfo is 9 bytes in Swift and 12 in C, hence the padding.
+        private struct Param {
+            var key: UInt32 = 0
+            var version = Version()
+            var pLimit = PLimit()
+            var keyInfo = KeyInfo()
+            var padding: UInt16 = 0
+            var result: UInt8 = 0, status: UInt8 = 0, data8: UInt8 = 0
+            var data32: UInt32 = 0
+            var bytes: (UInt64, UInt64, UInt64, UInt64) = (0, 0, 0, 0)
+        }
+        private static let readBytes: UInt8 = 5, readIndex: UInt8 = 8, readInfo: UInt8 = 9
+        private static func code(_ s: String) -> UInt32 { s.utf8.reduce(0) { $0 << 8 | UInt32($1) } }
+        private static let floatType = code("flt ")
+
+        private func call(_ input: inout Param) -> Param? {
+            var output = Param()
+            var size = MemoryLayout<Param>.stride
+            let status = IOConnectCallStructMethod(connection, 2, &input, MemoryLayout<Param>.stride, &output, &size)
+            return status == kIOReturnSuccess && output.result == 0 ? output : nil
+        }
+
+        private func info(_ key: UInt32) -> KeyInfo? {
+            var input = Param(); input.key = key; input.data8 = Self.readInfo
+            return call(&input)?.keyInfo
+        }
+
+        private func float(_ key: UInt32, _ info: KeyInfo) -> Double? {
+            var input = Param(); input.key = key; input.keyInfo.dataSize = info.dataSize; input.data8 = Self.readBytes
+            guard let output = call(&input) else { return nil }
+            let value = Double(Float(bitPattern: UInt32(truncatingIfNeeded: output.bytes.0)))
+            return (1...150).contains(value) ? value : nil
+        }
+
+        private func open() -> Bool {
+            if connection != 0 { return true }
+            guard MemoryLayout<Param>.size == 80 else { return false }
+            let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
+            guard service != 0 else { return false }
+            defer { IOObjectRelease(service) }
+            return IOServiceOpen(service, mach_task_self_, 0, &connection) == kIOReturnSuccess
+        }
+
+        private func findKeys() -> [UInt32] {
+            guard let count = info(Self.code("#KEY")).flatMap({ info -> UInt32? in
+                var input = Param(); input.key = Self.code("#KEY"); input.keyInfo.dataSize = info.dataSize; input.data8 = Self.readBytes
+                return call(&input).map { UInt32(truncatingIfNeeded: $0.bytes.0).bigEndian }
+            }), count < 10_000 else { return [] }
+            var found: [UInt32] = []
+            for index in 0..<count {
+                var input = Param(); input.data8 = Self.readIndex; input.data32 = index
+                guard let key = call(&input)?.key else { continue }
+                let name = String(bytes: [UInt8(key >> 24), UInt8(key >> 16 & 0xff), UInt8(key >> 8 & 0xff), UInt8(key & 0xff)], encoding: .ascii) ?? ""
+                guard name.hasPrefix("Tp") || name.hasPrefix("Te") || name.hasPrefix("TCM"),
+                      let info = info(key), info.dataType == Self.floatType, info.dataSize == 4, float(key, info) != nil else { continue }
+                found.append(key)
+            }
+            return found
+        }
+
+        /// The hottest core now, °C.
+        func hottest() -> Double? {
+            lock.withLock {
+                guard open() else { return nil }
+                if keys == nil { keys = findKeys() }
+                return keys?.compactMap { key in info(key).flatMap { float(key, $0) } }.max()
+            }
+        }
     }
 
     // MARK: SSDs

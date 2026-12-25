@@ -5,14 +5,14 @@
 # flagstat, MAPQ shares, samtools stats on chr20, and chr20's calls as the genome VCF makes them (agreement, Ti/Tv).
 #
 # Usage: tools/validate/aligners_wgs_cram.sh <cram> <its reference> <target reference> <out folder> [ways…]
-#   ways: minibwa bwa (default both, in that order). Temp: TEMP_DIR (default ~/GenACGT-data/WGS/temp, the Mac's internal SSD).
+#   ways: minibwa bwa (default both, in that order). Temp: TEMP_DIR (default ~/1DNA/WGS/temp, the Mac's internal SSD).
 # Writes <out>/machine.txt, <out>/<way>/{final.bam, *.time.txt, flagstat.txt, mapq.txt, stats_chr20.txt, calls_chr20.vcf.gz},
 # <out>/progress.log (one line per step), and <out>/summary.tsv.
 set -euo pipefail
 cram="$1"; cram_ref="$2"; ref="$3"; out="$4"; shift 4
 ways=("${@:-minibwa bwa}"); ways=(${ways[@]})
 bin="${GENACGT_BIN_DIR:-/Applications/GenACGT.app/Contents/Resources/BundledResources/bin}"
-temp="${TEMP_DIR:-$HOME/GenACGT-data/WGS/temp}"
+temp="${TEMP_DIR:-$HOME/1DNA/WGS/temp}"
 S="$bin/samtools"; B="$bin/bcftools"
 # GenACGT's Turbo on this Mac: every core but one for the aligner; sort alone with 12 threads.
 cores=$(sysctl -n hw.ncpu); threads="${THREADS:-$((cores - 1))}"; sort_threads=12; sort_mem="${SORT_MEM:-1200M}"
@@ -44,9 +44,10 @@ timed() {
 mkdir -p index
 for way in "${ways[@]}"; do
   case $way in
-    # Below 64 GB the default BWT builder runs out of memory and swaps for an hour or more: -l builds it in blocks.
-    minibwa) low=""; (( $(sysctl -n hw.memsize) < 64 * 1073741824 )) && low="-l"
-             [[ -s "$ref.mbw" ]] || timed "'$bin/minibwa' index $low '$ref' '$ref'" index/minibwa ;;
+    # Below 64 GB the default BWT builder runs out of memory and swaps for an hour or more: samtools-rs' -l builds it in blocks.
+    minibwa) low=""; mb="$bin/minibwa"; port="${bin%/bin}/samtools-rs/bin/minibwa"
+             (( $(sysctl -n hw.memsize) < 64 * 1073741824 )) && [[ -x "$port" ]] && { low="-l"; mb="$port"; }
+             [[ -s "$ref.mbw" ]] || timed "'$mb' index $low '$ref' '$ref'" index/minibwa ;;
     bwa) [[ -s "$ref.bwt" ]] || timed "'$bin/bwa' index '$ref'" index/bwa ;;
   esac
 done

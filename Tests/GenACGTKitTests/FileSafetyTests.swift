@@ -53,6 +53,14 @@ import Testing
         #expect(names("K.bam") == ["K.bam.bai", "K.bai", "K.bam.csi"])
         // K.bai beside K.cram is K.bam's: it stays when the CRAM goes.
         #expect(names("K.cram") == ["K.cram.crai", "K.crai"])
+        // What is read through an index asks the same list: x.bai alone is no index of x.cram, x.crai is.
+        let cram = dir.appending(path: "K.cram"), bam = dir.appending(path: "K.bam")
+        try FileManager.default.removeItem(at: dir.appending(path: "K.cram.crai"))
+        #expect(HaplogroupFinder.hasIndex(cram) && HaplogroupFinder.indexBeside(cram)?.lastPathComponent == "K.crai")
+        try FileManager.default.removeItem(at: dir.appending(path: "K.crai"))
+        #expect(!HaplogroupFinder.hasIndex(cram) && HaplogroupFinder.indexBeside(cram) == nil)
+        #expect(AlignmentFileStatus.index(of: cram) == .none && AlignmentFileStatus.olderIndex(of: cram) == nil)
+        #expect(HaplogroupFinder.hasIndex(bam))
     }
 
     @Test func aLabFASTQIsADuplicateOnlyWhenItsBAMHoldsItsReads() {

@@ -10,13 +10,11 @@ import Testing
         "chrY\t200\tT\t5\t.....\tFFFFF",
     ]
 
-    @Test func parseAgreesWithPileupAdd() {
-        for line in Self.lines {
-            var expected: [Int: PileupCall] = [:]
-            Pileup.add(Substring(line), to: &expected)
-            let got = YPicture.parse(Substring(line))!
-            #expect(expected[got.position] == got.call)
-        }
+    @Test func aLineOfAPileupIsCounted() {
+        let got = Self.lines.map { YPicture.parse(Substring($0))! }
+        #expect(got.map(\.position) == [100, 101, 102, 200])
+        #expect(got.map(\.call.depth) == [30, 30, 2, 5])
+        #expect(got.map(\.call.counts) == [[30, 0, 0, 0], [0, 22, 8, 0], [0, 0, 2, 0], [0, 0, 0, 5]])
     }
 
     @Test func keepsDifferencesAndBands() {
@@ -32,6 +30,27 @@ import Testing
         #expect(opened.call(at: 200, reference: "T")?.counts == [0, 0, 0, 4])  // 5 reads: the 4–5 band
         #expect(opened.call(at: 200, reference: nil) == nil)
         #expect(picture.build == "T2T")
+    }
+
+    /// A file read with no genome (mpileup's reference base N) keeps every position; with chrY's bases, at the reading or
+    /// after it, the picture is the one a genome gives, byte for byte.
+    @Test func aFileReadWithNoGenomeKeepsOnlyDifferences() {
+        let columns: [(position: Int, ref: UInt8, counts: [Int])] = [
+            (1, 65, [12, 0, 0, 0]), (2, 67, [0, 20, 1, 0]), (3, 71, [9, 0, 11, 0]), (4, 84, [0, 0, 0, 2]), (5, 65, [0, 0, 3, 0]), (6, 78, [0, 7, 0, 0]),
+        ]
+        let bases = YReferenceBases(first: 1, bases: Array("AcGTAN".utf8))
+        func picture(_ bases: YReferenceBases?, genome: Bool) -> YPicture {
+            var builder = YPicture.Builder(bases: bases)
+            for c in columns { builder.add(position: c.position, ref: genome ? c.ref : 78, depth: c.counts.reduce(0, +), counts: c.counts) }
+            return builder.finish(build: "GRCh38")
+        }
+        let right = picture(nil, genome: true), without = picture(nil, genome: false)
+        #expect(right.opened()?.variantPositions == [3, 5, 6])
+        #expect(without.opened()?.variantPositions == [1, 2, 3, 4, 5, 6])
+        #expect(picture(bases, genome: false) == right)
+        #expect(without.slimmed(by: bases) == right)
+        #expect(right.slimmed(by: bases) == right)
+        #expect(!right.holdsReference)
     }
 
     @Test func storesOnceAndLoads() throws {

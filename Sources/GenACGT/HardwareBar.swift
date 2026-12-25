@@ -45,7 +45,7 @@ struct HardwareBar: View {
         // The whole width: the chosen form spreads (its Spacer between Threads and CPU) and the background reaches both
         // corners. A fixed-size form sat in the middle with the window's own background showing at its sides.
         .frame(maxWidth: .infinity, alignment: .leading)
-        .font(.caption)
+        .font(.own(.caption))
         .padding(.horizontal, Space.margin)
         .padding(.vertical, Space.xs)
         .frame(height: 40)
@@ -82,7 +82,8 @@ struct HardwareBar: View {
                 let withDisks = round % 6 == 0
                 let reading = await Task.detached { (Thermals.processorTemperature(), withDisks ? Thermals.ssds() : nil) }.value
                 processorTemperature = reading.0
-                if let disks = reading.1 { ssds = disks }
+                // A test store's window is for pictures: the person's own disks and their names stay out of them.
+                if let disks = reading.1 { ssds = Store.isOverridden ? disks.filter(\.isInternal) : disks }
                 round += 1
                 try? await Task.sleep(for: .seconds(5))
             }
@@ -102,8 +103,7 @@ struct HardwareBar: View {
 
             if showsMinor {
             BarItem(title: "Threads") {
-                Text("\(plan.threads) of \(plan.totalCores)")
-                    .foregroundStyle(plan.limits.isEmpty ? AnyShapeStyle(.primary) : AnyShapeStyle(Palette.warning))
+                Reading("\(plan.threads) of \(plan.totalCores)", level: plan.limits.isEmpty ? nil : .yellow)
             }
             .help(limitHelp(plan))
             }
@@ -112,17 +112,16 @@ struct HardwareBar: View {
 
             if showsMinor, let celsius = processorTemperature {
                 BarItem(title: "Chip", systemImage: "thermometer.medium", centered: true) {
-                    Text(degrees(celsius)).foregroundStyle(temperatureColor(celsius, warm: 80, hot: 95))
+                    Reading(degrees(celsius), level: heat(celsius, warm: 80, hot: 95))
                 }
                 .help("The processor’s hottest spot now (Apple silicon’s die sensors): yellow from 80 °C, red from 95 °C, where macOS slows it down")
             }
 
             BarItem(title: "CPU", gauge: latest?.cpu, tint: cpuColor(latest?.cpu)) {
-                // The busy cores sit in the load's colour, under the bar: green free, yellow busy, red near the limit.
+                // The bar has the load's colour (green free, yellow busy, red near the limit), the words none.
                 if let latest {
                     let cpu = latest.cpu.formatted(.percent.precision(.fractionLength(0)))
-                    let busy = Text("\(latest.busyCores) of \(hardware.profile.totalCores) cores").foregroundStyle(cpuColor(latest.cpu))
-                    Text("\(cpu) · \(busy)")
+                    Text("\(cpu) · \(latest.busyCores) of \(hardware.profile.totalCores) cores")
                 } else {
                     Text("—")
                 }
@@ -151,7 +150,7 @@ struct HardwareBar: View {
                 // The internal SSD, then each external one (a Thunderbolt NVMe enclosure; a USB disk says nothing).
                 if let own = ssds.filter(\.isInternal).max(by: { $0.celsius < $1.celsius }) {
                     BarItem(title: "SSD", systemImage: "internaldrive", centered: true) {
-                        Text(degrees(own.celsius)).foregroundStyle(temperatureColor(own.celsius, warm: 60, hot: 70))
+                        Reading(degrees(own.celsius), level: heat(own.celsius, warm: 60, hot: 70))
                     }
                     .help("The Mac’s own SSD (\(own.name)), from its SMART log: yellow from 60 °C, red from 70 °C, where SSDs slow down")
                 }
@@ -159,16 +158,16 @@ struct HardwareBar: View {
                 ForEach(Array(ssds.filter { !$0.isInternal }.enumerated()), id: \.offset) { _, disk in
                     let title = disk.volumes.isEmpty ? disk.name : disk.volumes.joined(separator: ", ")
                     BarItem(title: title, systemImage: "externaldrive", centered: true) {
-                        Text(degrees(disk.celsius)).foregroundStyle(temperatureColor(disk.celsius, warm: 60, hot: 70))
+                        Reading(degrees(disk.celsius), level: heat(disk.celsius, warm: 60, hot: 70))
                     }
-                    .help("\(title) (\(disk.name)), from its SMART log: \(degrees(disk.celsius)); yellow from 60 °C, red from 70 °C, where SSDs slow down")
+                    .help("\(said(title)) (\(disk.name)), from its SMART log: \(degrees(disk.celsius)); yellow from 60 °C, red from 70 °C, where SSDs slow down")
                 }
             }
 
             if showsMinor { TreeVersions() }
             UpdateOffer()
 
-            Button("Hardware Details", systemImage: "info.circle") { model.showSettings(.performance) }
+            Button("Hardware Details", systemImage: "info.circle") { model.showDeveloper(.hardware) }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
                 .help("Cores, memory budget, and the RAM guard (Option-Command-H)")
@@ -201,9 +200,9 @@ struct HardwareBar: View {
 
     private func degrees(_ celsius: Double) -> String { "\(Int(celsius.rounded())) °C" }
 
-    /// The value's own colour while it is fine, yellow when warm, red when hot.
-    private func temperatureColor(_ celsius: Double, warm: Double, hot: Double) -> AnyShapeStyle {
-        celsius >= hot ? AnyShapeStyle(.red) : celsius >= warm ? AnyShapeStyle(Palette.warning) : AnyShapeStyle(.primary)
+    /// No dot while it is fine, yellow when warm, red when hot.
+    private func heat(_ celsius: Double, warm: Double, hot: Double) -> Color? {
+        celsius >= hot ? .red : celsius >= warm ? .yellow : nil
     }
 
     private func bytes(_ value: UInt64) -> String {
@@ -227,6 +226,22 @@ struct HardwareBar: View {
 
 /// One item of the bottom bar, in two levels like the session header's facts: what it is above, small, with its gauge
 /// beside it where there is one, and its value below.
+/// A bar's value; past its limit a dot of that colour goes before it, and the digits stay in the text's own colour
+/// (`WarningLabelStyle` says why).
+private struct Reading: View {
+    let text: String
+    let level: Color?
+
+    init(_ text: String, level: Color?) { (self.text, self.level) = (text, level) }
+
+    var body: some View {
+        HStack(spacing: Space.xs) {
+            if let level { Circle().fill(level).frame(width: 6, height: 6) }  // grid: ok a status dot
+            Text(text)
+        }
+    }
+}
+
 struct BarItem<Value: View>: View {
     let title: String
     /// An SF Symbol before the title (the temperatures' thermometer and drives).
@@ -258,7 +273,7 @@ struct BarItem<Value: View>: View {
                         Text(title)
                     }
                 }
-                .font(.caption2)
+                .font(.own(.caption2))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 if let gaugeView {
@@ -280,7 +295,7 @@ struct BarItem<Value: View>: View {
             }
             // The same two heights on every item, so all titles and all values sit on one line each.
             .frame(height: 12, alignment: centered ? .center : .leading)
-            value.font(.caption).monospacedDigit().lineLimit(1)
+            value.font(.own(.caption)).monospacedDigit().lineLimit(1)
                 .frame(height: 16, alignment: centered ? .center : .leading)
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -292,8 +307,6 @@ struct BarItem<Value: View>: View {
 /// after it, and inside the frame what is written so far as a stretch of DNA in the bases' colours, as the genome strip
 /// fills chromosomes (15 December 2026, the person's idea).
 struct ReservedDiskGauge: View {
-    /// rCRS's first 16 bases, GATCACAGGTCTATCA.
-    static let strand: [Nucleotide] = "GATCACAGGTCTATCA".compactMap { Nucleotide(rawValue: String($0)) }
     let disk: DiskSpace
     let reservation: WorkReservation
     private let width: CGFloat = 56, height: CGFloat = 6  // grid: ok the bar's gauge size
@@ -308,7 +321,12 @@ struct ReservedDiskGauge: View {
             Rectangle().fill(Color.accentColor).frame(width: width * before)
             // A stretch of DNA, each base in its colour blending into the next: the first bases of rCRS (the mitochondrion's
             // reference, which the Dock's reading starts from too), filled in as the run writes (the person's wish).
-            LinearGradient(colors: Self.strand.map(Palette.nucleotide), startPoint: .leading, endPoint: .trailing)
+            // As every progress bar (`DNAStrands`): both strands of pairs, each base a link of its own.
+            let colours = DNAStrands.colours
+            Canvas { context, size in
+                DNAStrands.draw(in: &context, rect: CGRect(origin: .zero, size: size), litTo: size.width,
+                                pair: (1.5, 0.5), colours: colours)
+            }
                 .frame(width: width * room)
             .mask(alignment: .leading) { Rectangle().frame(width: width * written) }
             .frame(width: width * room, alignment: .leading)

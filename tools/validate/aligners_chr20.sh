@@ -10,18 +10,18 @@
 #   minibwa-sb  minibwa | samblaster | samtools sort --write-index    (duplicates marked in the stream, no fixmate,
 #               markdup, or index pass)
 #
-# Usage: tools/validate/aligners_chr20.sh [folder] [ways…]   (default ~/GenACGT-data/WGS/validation/HG002, every way)
+# Usage: tools/validate/aligners_chr20.sh [folder] [ways…]   (default the data home's hg002-chr20 (tools/data.sh path hg002-chr20), every way)
 # Needs: HG002_chr20_30x.bam and the truth files (hg002_chr20.sh lists them); STROBEALIGN and SAMBLASTER pointing at
 # their programs; hs37d5.fa (bwa's index beside it) and hs37d5.chr.fa (minibwa's .mbw beside it) in REF_DIR.
 # Writes <way>/ (BAM, calls, time.txt, result.json) and summary.tsv.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-folder="${1:-$HOME/GenACGT-data/WGS/validation/HG002}"; shift || true
+folder="${1:-$("$(cd "$(dirname "$0")" && pwd)/../data.sh" path hg002-chr20)}"; shift || true
 ways=("${@:-minibwa bwa strobealign minibwa-sb}"); ways=(${ways[@]})
 bin="${GENACGT_BIN_DIR:-/Applications/GenACGT.app/Contents/Resources/BundledResources/bin}"
-refdir="${REF_DIR:-$HOME/GenACGT-data/WGS/ref/genomes}"
-strobealign="${STROBEALIGN:-$HOME/GenACGT-data/WGS/tools-src/strobealign}"
-samblaster="${SAMBLASTER:-$HOME/GenACGT-data/WGS/tools-src/samblaster}"
+refdir="${REF_DIR:-$HOME/1DNA/WGS/ref}"
+strobealign="${STROBEALIGN:-$("$(cd "$(dirname "$0")" && pwd)/../data.sh" home tools-src)/strobealign}"
+samblaster="${SAMBLASTER:-$("$(cd "$(dirname "$0")" && pwd)/../data.sh" home tools-src)/samblaster}"
 threads="${THREADS:-16}"
 S="$bin/samtools"; B="$bin/bcftools"
 cd "$folder"

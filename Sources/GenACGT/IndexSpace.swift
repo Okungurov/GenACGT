@@ -5,7 +5,7 @@ import GenACGTKit
 /// GenACGT's mirror has is offered for removal a day after the last run that used it, when nothing else is going on: the
 /// person removes it, or keeps it (and the offer is turned off). The next build that needs it downloads it again
 /// (`startBuild` asks Download or Build It Here). Indexes built on this Mac, and the genomes themselves, always stay.
-/// On by default (24 November 2026, the person's wish); Settings › References › Disk Space turns it off.
+/// On by default (24 November 2026, the person's wish); Settings › Genomes › Disk Space turns it off.
 @MainActor
 enum IndexSpace {
     static let switchKey = "indexes.autoRemove"
@@ -38,13 +38,13 @@ enum IndexSpace {
         setDate(nil, key(fasta, engine), in: removedKey)
     }
 
-    /// Every minibwa or bwa command of a plan, with the FASTA it reads, is a use of that index.
+    /// Every minibwa or bwa-mem4 command of a plan, with the FASTA it reads, is a use of that index.
     static func noteUses(in plan: PipelinePlan) {
         for step in plan.steps {
             guard case .chains(let chains, _) = step.work else { continue }
             for command in chains.flatMap(\.commands) {
                 let tool = command.executable.lastPathComponent
-                guard tool == "minibwa" || tool == "bwa" else { continue }
+                guard tool == "minibwa" || tool == BWAMem4.toolName else { continue }
                 let engine: AlignerEngine = tool == "minibwa" ? .minibwa : .bwaMem
                 for argument in command.arguments where argument.hasPrefix("/")
                     && FolderInspector.referenceExtensions.contains(where: { argument.lowercased().hasSuffix("." + $0) }) {
@@ -71,7 +71,7 @@ enum IndexSpace {
         let engine: AlignerEngine
         let files: [URL]
         let bytes: Int64
-        var name: String { engine == .minibwa ? "minibwa" : "bwa" }
+        var name: String { engine.title }
     }
 
     /// The indexes in the folder that the mirror has and no run used for a day: by their last use, else by their files' date.
@@ -79,7 +79,7 @@ enum IndexSpace {
         var found: [Candidate] = []
         for reference in references {
             for engine in [AlignerEngine.minibwa, .bwaMem] {
-                let here = engine == .minibwa ? reference.hasMinibwaIndex : reference.hasBWAIndex
+                let here = engine == .minibwa ? reference.hasMinibwaIndex : reference.hasMem4Index
                 guard here, let entry = downloads.entry(for: reference, engine: engine), entry.isPublished,
                       downloads.state(reference.fasta, engine) == nil else { continue }
                 let files = reference.indexFiles(engine)
@@ -116,7 +116,7 @@ enum IndexSpace {
             remove(found)
             model.refreshWorkspace()
         } else {
-            // Kept: GenACGT does not ask again; Settings › References › Disk Space turns it back on.
+            // Kept: GenACGT does not ask again; Settings › Genomes › Disk Space turns it back on.
             isOn = false
         }
     }

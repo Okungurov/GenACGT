@@ -31,19 +31,20 @@ struct SessionEditSheet: View {
                     TextField("Lab", text: $lab, prompt: Text(found[.lab] ?? "Nebula, Dante, YSEQ, …"))
                     TextField("Kit ID", text: $kitID, prompt: Text(found[.kitID] ?? "The kit's barcode or order number"))
                 } header: {
-                    Text("Session")
-                } footer: {
+                    Heading("Session")
+                } note: {
                     Text(verbatim: "Lab and Kit ID name every file of the session: [Lab]_[KitID]_[Assembly]_[Coverage]. Changing them renames the files.")
                 }
                 Section {
                     ForEach(Self.keys, id: \.self) { key in
                         TextField(key.title, text: binding(key), prompt: Text(found[key] ?? "—"))
-                            .help(found.facts.first { $0.key == key }.map { "From the files: \($0.value) (\($0.source))" } ?? "Not in the files")
+                            .help(found.facts.first { $0.key == key }.map { "From the files: \(said($0.value)) (\(said($0.source)))" } ?? "Not in the files")
                     }
                 } header: {
-                    Text("Kit Facts")
-                } footer: {
-                    Text("Grey: what the files say; hover for the source. Type to correct a fact, clear it to go back to the files. GenACGT writes this card into every BAM and CRAM it makes.")
+                    Heading("Kit Facts")
+                } note: {
+                    MoreText("Grey is what the files say. Type to correct it, clear to go back.",
+                     more: "Grey: what the files say; hover for the source. Type to correct a fact, clear it to go back to the files. GenACGT writes this card into every BAM and CRAM it makes.")
                 }
                 if !targets.isEmpty {
                     Section {
@@ -56,12 +57,13 @@ struct SessionEditSheet: View {
                             .toggleStyle(.checkbox)
                         }
                     } header: {
-                        Text("Write into the files")
-                    } footer: {
-                        Text("On Save, the kit card goes into each checked file: the header of a BAM or CRAM, the database beside a FASTQ GenACGT made. A CRAM changes in place; a BAM is rewritten beside itself and indexed again, so it needs that much free space for a moment.")
+                        Heading("Write into the files")
+                    } note: {
+                        MoreText("On Save, the kit card goes into each checked file. A BAM needs its own size free for a moment.",
+                     more: "On Save, the kit card goes into each checked file: the header of a BAM or CRAM, the database beside a FASTQ GenACGT made. A CRAM changes in place; a BAM is rewritten beside itself and indexed again, so it needs that much free space for a moment.")
                     }
                 }
-                Section("Notes") {
+                Section(own: "Notes") {
                     TextField("Notes", text: $notes, prompt: Text("Anything worth remembering about this kit"), axis: .vertical)
                         .lineLimit(2...5)
                         .labelsHidden()
@@ -76,7 +78,7 @@ struct SessionEditSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button("Write into Files") { save() }
                     .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(OwnButton(prominent: true))
             }
             .padding(Space.lg)
         }

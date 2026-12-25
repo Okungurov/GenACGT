@@ -66,6 +66,95 @@ struct VaultSafetyTests {
         #expect(try vault.fileResult("haplogroups", for: cram) == Data("y".utf8))
     }
 
+    /// Two kits with the shared Results of Settings: one's withdrawal, and a blank session dropped, leave the other's findings.
+    @Test func theSharedResultsFolderIsNotOneKitsOwn() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let vault = try SessionVault(url: dir.appending(path: "db.sqlite"))
+        let results = dir.appending(path: "Results", directoryHint: .isDirectory)
+        func kit(_ name: String, in parent: URL) throws -> (WGSSession, URL) {
+            let source = parent.appending(path: name, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+            let file = source.appending(path: "\(name).cram")
+            try Data(name.utf8).write(to: file)
+            let session = try vault.createSession(name: name)
+            try vault.setFolder(source, role: .input, for: session.id)
+            try vault.setFolder(results, role: .output, for: session.id)
+            try vault.setFileResult("health", Data(name.utf8), for: file)
+            return (session, file)
+        }
+        let (one, a) = try kit("one", in: results), (_, b) = try kit("two", in: results)
+
+        let blank = try vault.createSession(name: "Blank")
+        try vault.setFolder(results, role: .output, for: blank.id)
+        try vault.delete(blank.id)
+        #expect(try vault.fileResult("health", for: a) != nil)
+        #expect(try vault.fileResult("health", for: b) != nil)
+
+        try vault.removeHealthResults(for: one.id)
+        #expect(try vault.fileResult("health", for: a) == nil)
+        #expect(try vault.fileResult("health", for: b) != nil)
+    }
+
+    /// Findings of a file outside Source go with the kit: in the folder chosen for its results, recorded anywhere, or read
+    /// before the kit moved to another disk. Another kit's in the same chosen folder stay.
+    @Test func findingsOutsideSourceGoWithTheKit() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let vault = try SessionVault(url: dir.appending(path: "db.sqlite"))
+        func made(_ path: String) throws -> URL {
+            let file = dir.appending(path: path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(path.utf8).write(to: file)
+            try vault.setFileResult("health", Data(path.utf8), for: file)
+            return file
+        }
+        let one = try vault.createSession(name: "One"), two = try vault.createSession(name: "Two")
+        try vault.setFolder(dir.appending(path: "one"), role: .input, for: one.id)
+        try vault.setFolder(dir.appending(path: "two"), role: .input, for: two.id)
+        for id in [one.id, two.id] {
+            try vault.setOverride(id, key: WGSSession.resultsPlaceKey, value: dir.appending(path: "chosen").standardizedFileURL.path)
+        }
+        let loose = try made("chosen/loose.cram"), others = try made("chosen/two.cram"), apart = try made("apart/one.bam")
+        let moved = try made("old/one.T2T.cram")
+        for (id, file) in [(two.id, others), (one.id, apart), (one.id, dir.appending(path: "new/one.T2T.cram"))] {
+            try vault.addArtifact(ArtifactRecord(sessionID: id, runID: nil, stage: .cram, assembly: "GRCh38", path: file.path, coverage: nil, size: 1))
+        }
+        try FileManager.default.removeItem(at: moved)
+
+        try vault.delete(one.id)
+        #expect(try vault.fileResult("health", for: loose) == nil)
+        #expect(try vault.fileResult("health", for: apart) == nil)
+        #expect(try vault.fileResult("health", named: "one.T2T.cram") == nil)
+        #expect(try vault.fileResult("health", for: others) != nil)
+    }
+
+    @Test func aMovedKitsResultsFollowItAndOneFileHasOneRecord() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let vault = try SessionVault(url: dir.appending(path: "db.sqlite"))
+        let old = dir.appending(path: "old"), new = dir.appending(path: "new")
+        for folder in [old, new] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let before = old.appending(path: "a.cram"), after = new.appending(path: "a.cram")
+        try Data("a".utf8).write(to: before)
+        try vault.setFileResult("health", Data("h".utf8), for: before)
+        // Another disk: a new file with the same bytes, the old one gone.
+        try Data("a".utf8).write(to: after)
+        try FileManager.default.removeItem(at: before)
+        try vault.repointResults(from: old.path, to: new.path)
+        #expect(try vault.fileResults(kind: "health", under: new.path).map(\.path) == [after.path])
+        #expect(try vault.fileResult("health", for: after) == Data("h".utf8))
+
+        let session = try vault.createSession(name: "Kit")
+        for (path, size) in [(before.path, Int64(1)), (after.path, 2)] {
+            try vault.addArtifact(ArtifactRecord(sessionID: session.id, runID: nil, stage: .cram, assembly: "GRCh38", path: path, coverage: nil, size: size,
+                                                 createdAt: Date(timeIntervalSince1970: TimeInterval(size))))
+        }
+        for record in try vault.artifacts(for: session.id) { try vault.updateArtifactPaths(record.id, path: after.path, companions: []) }
+        #expect(try vault.mergeRepeatedArtifacts() == 1)
+        #expect(try vault.artifacts(for: session.id).map(\.size) == [2])
+    }
+
     @Test func removingOneFilesResultLeavesAnotherKitsFileOfTheSameName() throws {
         let dir = try folder()
         defer { try? FileManager.default.removeItem(at: dir) }

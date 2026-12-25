@@ -34,13 +34,18 @@ public enum BinaryCatalog {
         return FileManager.default.fileExists(atPath: folder.path) ? folder : nil
     }
 
-    /// Every program, script, and library in the folder and its subfolders.
+    /// Every program, script, and library in the folder and its subfolders. samtools-rs' folder is not entered: its programs
+    /// have the stock ones' names, and would be taken for them here and on PATH (`SamtoolsRS.Port` finds them).
     public static func scan(_ folder: URL, fileManager: FileManager = .default) -> [BundledTool] {
         let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .isExecutableKey]
         guard let enumerator = fileManager.enumerator(at: folder, includingPropertiesForKeys: keys,
                                                       options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
         var tools: [BundledTool] = []
         for case let file as URL in enumerator {
+            guard file.lastPathComponent != SamtoolsRS.folderName else {
+                enumerator.skipDescendants()
+                continue
+            }
             guard let values = try? file.resourceValues(forKeys: Set(keys)), values.isRegularFile == true,
                   let kind = kind(of: file) else { continue }
             tools.append(BundledTool(url: file, kind: kind, size: Int64(values.fileSize ?? 0),
@@ -115,7 +120,7 @@ public enum BinaryCatalog {
         return lines.first { $0.contains(pattern) && $0.count <= 80 }
     }
 
-    /// What samtools says of the htslib built into it (`samtools --version`), for Settings › Tools' Built In.
+    /// What samtools says of the htslib built into it (`samtools --version`), for Developer › Bundled Tools' Built In.
     public static func htslibReport(samtools: BundledTool, environment: [String: String], timeout: Double = 3) async -> BuiltInLibrary.HTSlibReport {
         BuiltInLibrary.HTSlibReport(samtoolsVersionOutput: run(samtools.url, ["--version"], environment: environment, timeout: timeout))
     }
@@ -130,13 +135,26 @@ public enum BinaryCatalog {
         process.standardError = pipe
         process.standardInput = FileHandle.nullDevice
         guard (try? process.run()) != nil else { return "" }
+        // Read while it runs: a tool that says more than the pipe holds (64 kB) would wait for its reader until the timeout. On
+        // this one thread: a second one may not get its turn on a busy Mac, and the tool's words were then lost (23 December 2026).
         let deadline = Date.now.addingTimeInterval(timeout)
+        let reading = pipe.fileHandleForReading.fileDescriptor
+        var said = Data(), buffer = [UInt8](repeating: 0, count: 65_536)
+        while Date.now < deadline {
+            var ready = pollfd(fd: reading, events: Int16(POLLIN), revents: 0)
+            let count = poll(&ready, 1, 200)
+            // Nothing to read and the tool has ended: something it started may hold the pipe open still.
+            if count == 0, !process.isRunning { break }
+            guard count > 0 else { continue }
+            let read = read(reading, &buffer, buffer.count)
+            guard read > 0 else { break }
+            if said.count < 16_384 { said.append(contentsOf: buffer[..<read]) }
+        }
         while process.isRunning && Date.now < deadline { usleep(20_000) }
         if process.isRunning {
             process.terminate()
             process.waitUntilExit()
         }
-        let data = (try? pipe.fileHandleForReading.readToEnd()) ?? Data()
-        return String(decoding: data.prefix(16_384), as: UTF8.self)
+        return String(decoding: said.prefix(16_384), as: UTF8.self)
     }
 }

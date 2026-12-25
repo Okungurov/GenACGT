@@ -67,8 +67,8 @@ struct HG002ExportValidation {
     }
 
     func export(_ bam: URL, reference: ReferenceStatus, outputs: [Pipelines.ExportOutput], only: Set<String>?, folder: URL,
-                tools: ToolSet, plan: ResourcePlan, gvcf: URL? = nil) async throws -> URL {
-        let entry = PanelLibrary.Entry(url: resources.appending(path: "manifests/23andMe_v5_GRCh37.tsv.gz"), title: "23andMe v5 GRCh37", isBuiltIn: true)
+                tools: ToolSet, plan: ResourcePlan, gvcf: URL? = nil, template: URL? = nil, scratch: URL? = nil) async throws -> URL {
+        let entry = PanelLibrary.Entry(url: template ?? resources.appending(path: "manifests/23andMe_v5_GRCh37.tsv.gz"), title: "23andMe v5 GRCh37", isBuiltIn: true)
         var panel = try #require(PanelLibrary.load(entry))
         if let only { panel.snps = panel.snps.filter { only.contains($0.chrom) } }
         let forensics = SAMHeaderParser.forensics(header: try run(tools.samtools, ["view", "-H", bam.path], tools.environment))
@@ -79,15 +79,16 @@ struct HG002ExportValidation {
                                               manifest: lifted.manifest, manifestName: entry.title, outputs: outputs,
                                               sex: .male, kit: KitIdentity(lab: "GIAB", kitID: "HG002"), coverage: nil)
         request.gvcf = gvcf
-        let folders = RunFolders(results: folder, scratch: scratch)
+        let folders = RunFolders(results: folder, scratch: scratch ?? self.scratch)
         let export = Pipelines.export(request, folders: folders, plan: plan, tools: tools)
         #expect(await PipelineRunner(plan: export).run() == .succeeded, "log: \(export.logURL.path)")
         return Pipelines.exportOutput(request, .twentyThreeAndMeV5, folders: folders)
     }
 
-    func toolSet() throws -> ToolSet {
+    /// The bundled tools, samtools-rs in place of samtools and bcftools unless told otherwise.
+    func toolSet(port: Bool = SamtoolsRS.isOn()) throws -> ToolSet {
         let catalog = BinaryCatalog.scan(resources)
-        return try ToolSet.from(catalog, environment: BinaryCatalog.environment(for: catalog)).get()
+        return try ToolSet.from(catalog, environment: BinaryCatalog.environment(for: catalog), carried: SamtoolsRS.Port(in: resources), on: port).get()
     }
 
     func run(_ tool: URL, _ args: [String], _ environment: [String: String]) throws -> String {
@@ -131,5 +132,35 @@ struct ExportTiming {
             lines.append("\(name)\t\(Int(Date.now.timeIntervalSince(start))) s")
         }
         try lines.joined(separator: "\n").appending("\n").write(to: out.appending(path: "times.tsv"), atomically: true, encoding: .utf8)
+    }
+}
+
+// The chip files two templates give from one build (docs/VALIDATION.md): the same SNPs must read the same.
+//   TEMPLATE_BAM=<bam> TEMPLATE_REF=<its fasta> TEMPLATES=<a.tsv.gz>,<b.tsv.gz> TEMPLATE_OUT=<folder> tools/test.sh --filter ExportTemplates
+@Suite("Export templates", .serialized, .enabled(if: ProcessInfo.processInfo.environment["TEMPLATE_BAM"] != nil))
+struct ExportTemplates {
+    @Test func sameSNPsReadTheSame() async throws {
+        let env = ProcessInfo.processInfo.environment, v = HG002ExportValidation()
+        let out = URL(fileURLWithPath: try #require(env["TEMPLATE_OUT"]), isDirectory: true)
+        let reference = ReferenceGuardian.inspect(fasta: URL(fileURLWithPath: try #require(env["TEMPLATE_REF"])))
+        var tables: [[String: String]] = []
+        for (i, path) in try #require(env["TEMPLATES"]).split(separator: ",").enumerated() {
+            let folder = out.appending(path: "\(i)", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = try await v.export(URL(fileURLWithPath: env["TEMPLATE_BAM"]!), reference: reference, outputs: [.twentyThreeAndMeV5, .gedmatch], only: nil,
+                                          folder: folder, tools: try v.toolSet(), plan: ResourcePlanner.plan(profile: HardwareProfile.current()),
+                                          template: URL(fileURLWithPath: String(path)), scratch: out)
+            var rows: [String: String] = [:]
+            for line in try String(contentsOf: file, encoding: .utf8).split(whereSeparator: \.isNewline) where !line.hasPrefix("#") {
+                let f = line.split(separator: "\t")
+                if f.count >= 4 { rows["\(f[1]):\(f[2])"] = String(f[3]) }
+            }
+            print("TEMPLATE", i, rows.count, "positions,", rows.values.count { $0.contains("-") }, "without a call")
+            tables.append(rows)
+        }
+        let both = Set(tables[0].keys).intersection(tables[1].keys)
+        let differ = both.filter { tables[0][$0] != tables[1][$0] }
+        print("TEMPLATE", both.count, "positions in both,", differ.count, "read otherwise:", differ.sorted().prefix(10).map { "\($0) \(tables[0][$0]!)/\(tables[1][$0]!)" })
+        #expect(differ.isEmpty)
     }
 }

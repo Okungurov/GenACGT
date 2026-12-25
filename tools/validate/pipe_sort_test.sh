@@ -14,8 +14,9 @@ REF=${REF:-~/1DNA/WGS/ref/GCA_000001405.15_GRCh38_no_alt_analysis_set.fna}
 THREADS=${THREADS:-$(sysctl -n hw.ncpu)}
 # The separate sort as the app plans it alone: M5 Pro 12 x 442M (24 GB), M1 Pro 8 x 512M (16 GB) unless set.
 SORT_T=${SORT_T:-12}; SORT_M=${SORT_M:-442M}
-R1=${R1:-~/1DNA/WGS/validation/HG002/reads_R1.fq.gz}
-R2=${R2:-~/1DNA/WGS/validation/HG002/reads_R2.fq.gz}
+HG002=$("$(cd "$(dirname "$0")" && pwd)/../data.sh" path hg002-chr20)   # the data home brings a working copy (tools/data.sh)
+R1=${R1:-$HG002/reads_R1.fq.gz}
+R2=${R2:-$HG002/reads_R2.fq.gz}
 ROUNDS=${ROUNDS:-3}
 HERE=$(cd "$(dirname "$0")" && pwd)
 OUT=${OUT:-$HERE/results.tsv}

@@ -7,7 +7,7 @@ struct SessionDetail: View {
     @Environment(AppModel.self) private var model
     @AppStorage(HealthModule.key) private var healthModule = false
     let session: WGSSession
-    private var healthOn: Bool { healthModule || Store.isOverridden }
+    private var healthOn: Bool { healthModule || HealthModule.isOn }
 
     /// One vertical scroll: the header, Source (the lab's files and what GenACGT made from them, one list), then the run.
     var body: some View {
@@ -28,16 +28,19 @@ struct SessionDetail: View {
                         MakeSection(workspace: workspace, session: session)
                     }
                     ReferenceNotice(session: session)
+                        .snapRow()
+                        .gridProbe("reference-notice", area: "session")
                     if let workspace = model.workspace, workspace.sessionID == session.id {
                         // What stands in the way, with its fix; the person decides.
                         SessionProblems(workspace: workspace, session: session)
+                            .snapRow()
+                            .gridProbe("problems", area: "session", edge: "lead")
                         LaneCheckRow(workspace: workspace, session: session)
                         // A Big Y is left out by the row itself: the kit card read here made the whole page depend on
                         // everything the card reads, and drew it again with each.
                         if healthOn { HealthReportRow(workspace: workspace, session: session).snapRow() }
                         RunSection(session: session)
-                            .gridProbe("run", area: "session", edge: "set-in")
-                            .padding(.leading, Space.xl)
+                            .gridProbe("run", area: "session", edge: "lead")  // one left edge with Source (21 December 2026, the person: the set-in step read as crooked)
                     }
                 }
                 .padding(.horizontal, Space.margin)
@@ -70,24 +73,23 @@ struct SessionDetail: View {
             model.workspace?.reloadRecords(vault: model.vault)
         }
         .sheet(item: Binding(get: { model.forensicsInput }, set: { model.forensicsInput = $0 })) { input in
-            ForensicsSheet(input: input, forensics: model.workspace?.forensics[input.id])
+            ForensicsSheet(input: input, forensics: model.workspace?.forensics[input.id]).themed()
         }
         .sheet(isPresented: Binding(get: { model.showsOptimize }, set: { model.showsOptimize = $0 })) {
             if let workspace = model.workspace, workspace.sessionID == session.id {
-                OptimizeSheet(workspace: workspace, session: session).environment(model)
+                OptimizeSheet(workspace: workspace, session: session).environment(model).themed()
             }
         }
         .sheet(isPresented: Binding(get: { model.showsEditSheet }, set: { model.showsEditSheet = $0 })) {
-            SessionEditSheet(session: session)
-                .environment(model)
+            SessionEditSheet(session: session).environment(model).themed()
         }
         // Make's three sheets: one at a time, each named by its task.
         .sheet(item: Binding(get: { model.makeSheet }, set: { model.makeSheet = $0 })) { sheet in
             if let workspace = model.workspace, workspace.sessionID == session.id {
                 switch sheet {
-                case .fastq: FASTQSheet(workspace: workspace, session: session).environment(model)
-                case .bam: BuildSheet(workspace: workspace, session: session).environment(model)
-                case .export: ExportSheet(workspace: workspace, session: session).environment(model)
+                case .fastq: FASTQSheet(workspace: workspace, session: session).environment(model).themed()
+                case .bam: BuildSheet(workspace: workspace, session: session).environment(model).themed()
+                case .export: ExportSheet(workspace: workspace, session: session).environment(model).themed()
                 }
             }
         }
@@ -245,7 +247,9 @@ struct ReadsTile: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
             titleRow
-            notes
+            // Under the word Source, not under its icon (21 December 2026, the person's screenshot: the line started left of
+            // the title): the icon's 20 points and the row's spacing.
+            notes.padding(.leading, 20 + Space.sm)
         }
         .padding(Space.sm)
         .contentShape(Rectangle())
@@ -255,105 +259,130 @@ struct ReadsTile: View {
     /// What Source says about its folder: a Big Y VCF, a chip, a problem, the lab's files in the folder above.
     @ViewBuilder private var notes: some View {
         if workspace?.isBigYVCFSession == true {
-            Text("FTDNA’s Big Y VCF: calls on Y, no reads").font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            Text("FTDNA’s Big Y VCF: calls on Y, no reads").font(.own(.caption)).foregroundStyle(.secondary).lineLimit(2)
         } else if workspace?.isChipSession == true {
             // Not a problem: a chip test's raw data, no reads.
-            Text("A chip test’s raw data: no reads").font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            Text("A chip test’s raw data: no reads").font(.own(.caption)).foregroundStyle(.secondary).lineLimit(2)
         } else if let problem = status?.problem {
-            Text(problemText(problem)).font(.caption).foregroundStyle(Palette.warning).lineLimit(2)
+            HStack(spacing: Space.sm) {
+                let words = problemText(problem)
+                Label(words.short, systemImage: "exclamationmark.triangle").warning(strong: true).lineLimit(2).help(words.more)
+                // The fix beside the words (21 December 2026, the person: "Choose it again" had nothing to click).
+                if case .missing = problem {
+                    Button("Choose…") { choose() }.smallControls()
+                        .help("Choose Source's folder again; the kit's card, haplogroups and history stay")
+                }
+            }
         }
         if let parent = ref?.url.deletingLastPathComponent(), !filesAbove.isEmpty {
             HStack(spacing: Space.sm) {
-                Text("\(filesAbove.formatted(.list(type: .and))) \(filesAbove.count == 1 ? "is" : "are") in \(parent.lastPathComponent), the folder above Source.")
-                    .font(.caption).foregroundStyle(Palette.warning).lineLimit(2)
+                Label("\(filesAbove.formatted(.list(type: .and))) \(filesAbove.count == 1 ? "is" : "are") in \(parent.lastPathComponent), the folder above Source." as String,
+                      systemImage: "exclamationmark.triangle")
+                    .warning(.caption).lineLimit(2)
                 Button("Use \(parent.lastPathComponent)") { model.loadReads(parent, from: sessionID) }
-                    .controlSize(.small)
+                    .smallControls()
                     .help("Make \(parent.lastPathComponent) the Source: GenACGT reads the lab's files in it and in its folders (\(ref?.url.lastPathComponent ?? "") too). Results stay in its GenACGT folder.")
             }
         }
     }
 
     private var titleRow: some View {
-        HStack(spacing: Space.sm) {
-            // Finder's icon leads, the folder's path its help (9 December 2026, the person's rule).
-            if let url = ref?.url {
-                FinderButton(url: url)
-            } else {
-                Image(systemName: FolderRole.input.symbol).foregroundStyle(.tint).frame(width: 20)
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
-                    Text(FolderRole.input.title).font(.callout.weight(.semibold))
-                        .help(ref.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? FolderRole.input.detail)
-                    if ref == nil {
-                        Text("Choose or drop a folder").font(.caption).foregroundStyle(.tertiary).lineLimit(1)
-                    }
-                }
-            }
-            Spacer(minLength: 0)
-            if let workspace, let pair = workspace.pairToFix {
-                Button("Fix Pair", systemImage: "arrow.left.arrow.right") { model.startRepairPair() }
-                    .disabled(model.runs.isBusy)
-                    .help("\(pair.files.map(\.lastPathComponent).joined(separator: " and ")): mates are out of step. Writes a new pair with each read next to its mate, into Results; the build then uses it. Option-Command-J")
-            }
-            // The references the kit's files are aligned to, the lab's and GenACGT's: a circle each, its files in the help.
-            if let workspace {
-                BuildBadges(files: workspace.alignedInputs.compactMap { input in
-                    guard let f = workspace.bamForensics(input) else { return nil }
-                    let build: ReferenceBuild? = f.identity.isHg19 ? .hg19 : f.identity.build.flatMap { ReferenceBuild(text: $0.rawValue) }
-                    return build.map { (input.files[0].lastPathComponent, $0) }
-                } + workspace.artifacts.filter { !$0.isDeleted }.compactMap { record in
-                    ReferenceBuild(text: record.assembly).map { (record.url.lastPathComponent, $0) }
-                })
-            }
-            // What in this kit's files can go because it can be made again: on Source, where the files are.
-            if let workspace, ref != nil, !workspace.isChipSession, !workspace.isBigYVCFSession {
-                Button("Optimize", systemImage: "externaldrive.badge.minus") { model.showsOptimize = true }
-                    .help("Optimize Disk Space: what of Source and Results can go because it can be made again, and what stays (Option-Command-O)")
-            }
-            Menu {
-                Button(ref == nil ? "Choose…" : "Change…") { choose() }
-                if let workspace, !workspace.inputs.isEmpty {
-                    Section("Details") {
-                        ForEach(workspace.inputs) { input in
-                            Button("\(input.name)…") { model.forensicsInput = input }
-                                .disabled(workspace.forensics[input.id] == nil)
-                        }
-                    }
-                }
+        // Three columns (21 December 2026, the person: Source Quality was not in the middle): Source on the left and the
+        // buttons on the right take equal flexible widths, so Source Quality sits in the very middle of the row, and as a
+        // part of the row it never runs under the build badge "38" or Optimize (it was an overlay). Everything centred
+        // on the row's middle (a text baseline lifted Finder's icon above the word Source, the person's screenshot 17:31).
+        HStack(alignment: .center, spacing: Space.sm) {
+            HStack(alignment: .center, spacing: Space.sm) {
+                // The folder's sign leads and shows it in Finder, its path the help (9 December 2026, the person's rule).
                 if let url = ref?.url {
-                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                    FinderButton(url: url)
+                } else {
+                    SignView(sign: .mark(.noFolder), side: 20)
                 }
-                // Where GenACGT writes this kit's files: beside the lab's (the default), or a folder chosen for the kit.
-                if let session {
-                    Section("This Kit’s Results") {
-                        Button("Choose This Kit’s Results Folder…") { model.chooseKitResultsFolder() }
-                        Button("Save Beside Source") { model.setResultsFolder(nil, for: session.id) }
-                            .disabled(session.overrides[WGSSession.resultsPlaceKey] == WGSSession.besideSource)
-                        if let folder = resultsRoot, FileManager.default.fileExists(atPath: folder.path) {
-                            Button("Show Results in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+                        Text(Palette.bases(in: FolderRole.input.title)).font(.strong(.callout))
+                            .help(ref.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? FolderRole.input.detail)
+                        if ref == nil {
+                            Text("Choose or drop a folder").font(.own(.caption)).foregroundStyle(.tertiary).lineLimit(1)
                         }
                     }
                 }
-                if ref?.url != nil {
-                    Divider()
-                    Button("Forget This Folder", role: .destructive) { model.clearFolder(.input, for: sessionID) }
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle")
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("More for Source")
-        }
-        // Source Quality sits in the middle of Source's title (9 December 2026, the person's wish): its checks open in a
-        // window of their own. A Big Y VCF has no reads to judge.
-        .overlay {
-            if let workspace, let session, ref != nil, !workspace.isBigYVCFSession {
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // Not while the folder is gone: there is nothing to judge. A Big Y VCF has no reads.
+            if let workspace, let session, ref != nil, !folderGone, !workspace.isBigYVCFSession {
                 HealthSection(workspace: workspace, session: session, inline: true)
+                    .fixedSize()
             }
+            HStack(alignment: .center, spacing: Space.sm) {
+                if let workspace, let pair = workspace.pairToFix {
+                    Button("Fix Pair", systemImage: "arrow.left.arrow.right") { model.startRepairPair() }
+                        .disabled(model.runs.isBusy)
+                        .help("\(pair.files.map(\.lastPathComponent).joined(separator: " and ")): mates are out of step. Writes a new pair with each read next to its mate, into Results; the build then uses it. Option-Command-J")
+                }
+                // The references the kit's files are aligned to, the lab's and GenACGT's, their files in the help. Only of files
+                // that are there: the records of earlier builds stood over an empty Source as if it held them (the person,
+                // 23 December 2026). What was made before is in the kit's history.
+                if let workspace, ref != nil, !folderGone {
+                    BuildBadges(files: workspace.alignedInputs.compactMap { input in
+                        guard let f = workspace.bamForensics(input) else { return nil }
+                        let build: ReferenceBuild? = f.identity.isHg19 ? .hg19 : f.identity.build.flatMap { ReferenceBuild(text: $0.rawValue) }
+                        return build.map { (input.files[0].lastPathComponent, $0) }
+                    } + workspace.artifacts.filter { !$0.isDeleted && FileManager.default.fileExists(atPath: $0.url.path) }.compactMap { record in
+                        ReferenceBuild(text: record.assembly).map { (record.url.lastPathComponent, $0) }
+                    })
+                    .fixedSize()
+                }
+                // What in this kit's files can go because it can be made again: on Source, where the files are.
+                if let workspace, ref != nil, !folderGone, !workspace.isChipSession, !workspace.isBigYVCFSession {
+                    Button("Optimize", systemImage: "externaldrive.badge.minus") { model.showsOptimize = true }
+                        .help("Optimize Disk Space: what of Source and Results can go because it can be made again, and what stays (Option-Command-O)")
+                }
+                Menu {
+                    Button(ref == nil ? "Choose…" : "Change…") { choose() }
+                    if let workspace, !workspace.inputs.isEmpty {
+                        Section("Details") {
+                            ForEach(workspace.inputs) { input in
+                                Button("\(input.name)…") { model.forensicsInput = input }
+                                    .disabled(workspace.forensics[input.id] == nil)
+                            }
+                        }
+                    }
+                    if let url = ref?.url {
+                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                    }
+                    // Where GenACGT writes this kit's files: beside the lab's (the default), or a folder chosen for the kit.
+                    if let session {
+                        Section("This Kit’s Results") {
+                            Button("Choose This Kit’s Results Folder…") { model.chooseKitResultsFolder() }
+                            Button("Save Beside Source") { model.setResultsFolder(nil, for: session.id) }
+                                .disabled(session.overrides[WGSSession.resultsPlaceKey] == WGSSession.besideSource)
+                            if let folder = resultsRoot, FileManager.default.fileExists(atPath: folder.path) {
+                                Button("Show Results in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+                            }
+                        }
+                    }
+                    if ref?.url != nil {
+                        Divider()
+                        Button("Forget This Folder", role: .destructive) { model.clearFolder(.input, for: sessionID) }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("More for Source")
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
+    }
+
+    /// Source's folder is not there (deleted, or on a disk not connected).
+    private var folderGone: Bool {
+        if case .missing? = status?.problem { return true }
+        return false
     }
 
     private var workspace: SessionWorkspace? {
@@ -376,19 +405,22 @@ struct ReadsTile: View {
         return FileManager.default.fileExists(atPath: "/Volumes/" + parts[2]) ? nil : parts[2]
     }
 
-    private func problemText(_ problem: FolderStatus.Problem) -> String {
+    /// A problem in the fewest words, and what the pointer adds to them.
+    private func problemText(_ problem: FolderStatus.Problem) -> (short: String, more: String) {
         switch problem {
         case .missing:
             // On a disk that is not connected the folder is not gone: say which disk to connect.
-            if let disk = Self.unmountedDisk(of: ref?.url) { "Its disk, \(disk), is not connected. Connect it, or choose the folder again." }
-            else { "The folder is gone. Choose it again." }
-        case .notDirectory: "This is a file, not a folder."
-        case .notWritable: "GenACGT can’t write here."
+            if let disk = Self.unmountedDisk(of: ref?.url) {
+                ("Disk \(disk) is not connected", "Source is on it. Connect the disk, or choose the folder again.")
+            }
+            else { ("The folder is gone", "\(ref?.url.path ?? "Source") is not there any more. Choose Source’s folder again; the kit’s card, haplogroups, and history stay.") }
+        case .notDirectory: ("This is a file, not a folder", "Choose the folder it is in.")
+        case .notWritable: ("GenACGT can’t write here", "Allow writing to this folder in Finder (Get Info › Sharing & Permissions), or choose another one.")
         case .noReads:
             // The lab's reads still in a ZIP: Problems below offers to unpack it.
-            if let zip = model.workspace?.packedReads.keys.map(\.lastPathComponent).sorted().first { "The lab’s files are still packed in \(zip): unpack it below." }
-            else { "No FASTQ, BAM, or CRAM files here. The kit’s card, haplogroups, and health findings stay in GenACGT." }
-        case .noReference: "No FASTA file found."
+            if let zip = model.workspace?.packedReads.keys.map(\.lastPathComponent).sorted().first { ("Still packed in \(zip)", "The lab’s files are in this ZIP: Problems below unpacks it.") }
+            else { ("No FASTQ, BAM, or CRAM files here", "The kit’s card, haplogroups, and health findings stay in GenACGT.") }
+        case .noReference: ("No FASTA file here", "A reference genome is a .fa or .fasta file, also packed as .gz.")
         }
     }
 
@@ -422,9 +454,9 @@ enum FolderPicker {
         panel.canChooseFiles = files
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = true
-        panel.title = files ? "Open Kit" : "Choose \(role.title) Folder"
-        panel.message = message ?? role.detail
-        panel.prompt = "Choose"
+        panel.title = said(files ? "Open Kit" : "Choose \(role.title) Folder")
+        panel.message = said(message ?? role.detail)
+        panel.prompt = said("Choose")
         panel.directoryURL = current
         let window = NSApp.keyWindow ?? NSApp.windows.first { $0.canBecomeMain }
         let response = if let window {
@@ -466,12 +498,11 @@ private struct ReferenceNotice: View {
     private func notice(_ text: String, details: Bool) -> some View {
         HStack(spacing: Space.sm) {
             Label("Reference Genome: \(text)", systemImage: "exclamationmark.triangle.fill")
-                .font(.callout)
-                .foregroundStyle(Palette.warning)
+                .warning()
                 .lineLimit(1)
             if details {
                 Button("Details…") { showsDetails = true }
-                    .controlSize(.small)
+                    .smallControls()
                     .popover(isPresented: $showsDetails, arrowEdge: .bottom) {
                         if let workspace = model.workspace {
                             Form { GuardianSection(workspace: workspace, session: session) }
@@ -479,11 +510,12 @@ private struct ReferenceNotice: View {
                                 .fitsContent(max: 520)
                                 .frame(width: 460)
                                 .noInitialFocus()
+                                .themed()
                         }
                     }
             }
-            Button("Open References…") { model.showSettings(.references) }
-                .controlSize(.small)
+            Button("Open References…") { model.showSettings(.genomes) }
+                .smallControls()
                 .help("Choose the Reference Genome folder or download references in Settings")
             Spacer(minLength: 0)
         }
@@ -498,12 +530,12 @@ struct PageCard<Content: View, Footer: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            Text(Palette.bases(in: title)).font(.strong(.subheadline)).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 0) { content }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 8).fill(.background))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
-            footer.font(.caption).foregroundStyle(.secondary)
+            footer.font(.own(.caption)).foregroundStyle(.secondary)
         }
     }
 }

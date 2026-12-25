@@ -139,15 +139,18 @@ public enum StorageAdvisor {
             func add(_ kind: Kind, _ reason: String, _ remake: String?, suggested: Bool) {
                 items.append(Item(kind: kind, title: name, files: files, bytes: bytes, reason: reason, remake: remake, artifact: artifact, suggested: suggested))
             }
-            let cram = live.first { $0.stage == .cram && $0.assembly == artifact.assembly }
+            // An archive, or a build written as a CRAM: beside a BAM of the same build either holds its reads.
+            let isCRAM = artifact.url.isCRAM
+            let cram = isCRAM ? nil : live.first { $0.stage == .cram && $0.assembly == artifact.assembly }
+                ?? live.first { $0.url.isCRAM && $0.assembly == artifact.assembly }
             // The lab's genome stays (its CRAM, or its BAM): every build of yours on any reference can go, built again from it
             // when needed. Haplogroups and statistics stay in the database. The lab's original comes first.
             let isBuild = [ArtifactStage.bam37, .bamLab, .bamT2T].contains(artifact.stage)
                 || (artifact.stage == .cram && !Pipelines.isLabCopy(artifact.url))
             if isBuild, let lab = genomeBAM {
                 let again: String = switch artifact.stage {
-                case .bamT2T where AssemblyPart.isCandidates(artifact.assembly): "Align Candidates to T2T (bwa mem)"
-                case .bamT2T: "Build T2T with bwa mem (\(minutes(lab.input.size, perGB: 3.7)))"
+                case .bamT2T where AssemblyPart.isCandidates(artifact.assembly): "Align Candidates to T2T (bwa-mem4)"
+                case .bamT2T: "Build T2T with bwa-mem4 (\(minutes(lab.input.size, perGB: 1.3)))"
                 case .cram: "Archive as CRAM again from a build"
                 default: "Fast Build \(artifact.assembly) (\(minutes(lab.input.size, perGB: 0.5)))"
                 }
@@ -174,19 +177,22 @@ public enum StorageAdvisor {
                 // minibwa reads the whole genome again: PersonC's 0.7 GB of candidates took about 55 minutes.
                 add(.reproducible, "Haplogroup candidates, picked from the reads, which stay.",
                     "Run › Pick Haplogroup Candidates (\(minutes(bytes, perGB: 80)))", suggested: true)
+            case .bam37 where isCRAM, .bamLab where isCRAM, .bamT2T where isCRAM:
+                add(.kept, "Your \(artifact.assembly) build: the reads with their reference, in about half a BAM’s space. Exports, haplogroups, and Health Reports are read from it.",
+                    "Build CRAM (\(minutes(bytes, perGB: 1.4)))", suggested: false)
             case .bam37, .bamLab:
                 if let cram {
                     add(.reproducible, "Kept as \(cram.url.lastPathComponent), which holds the same reads in about half the space.",
-                        "Make FASTQ from BAM or CRAM, or use the CRAM as it is", suggested: true)
+                        "Make FASTQ from BAM or CRAM, or use the CRAM as it is", suggested: cram.stage == .cram)
                 } else {
                     add(.kept, "The build microarray files and candidates come from. Archive it as CRAM to keep it in half the space.",
                         "Fast Build GRCh37 (\(minutes(bytes, perGB: 0.8)))", suggested: false)
                 }
             case .bamT2T:
                 if let cram {
-                    add(.reproducible, "Kept as \(cram.url.lastPathComponent).", nil, suggested: true)
+                    add(.reproducible, "Kept as \(cram.url.lastPathComponent).", nil, suggested: cram.stage == .cram)
                 } else {
-                    add(.kept, "The T2T build the haplogroups are read from.", "Align Candidates to T2T (bwa mem)", suggested: false)
+                    add(.kept, "The T2T build the haplogroups are read from.", "Align Candidates to T2T (bwa-mem4)", suggested: false)
                 }
             case .cram, .export, .yfull:
                 add(.kept, artifact.stage == .cram && Pipelines.isLabCopy(artifact.url)
@@ -209,7 +215,8 @@ public enum StorageAdvisor {
         var result: [URL] = []
         for folder in Set(folders.map(\.standardizedFileURL)) {
             let items = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
-            result += items.filter { $0.lastPathComponent.hasPrefix("genacgt-") || $0.lastPathComponent.contains("_partial.") }
+            // A cut-off build that can go on is no leftover: Make shows it with its size, to continue or delete.
+            result += items.filter { InputScanner.isWorkFolderName($0.lastPathComponent) && CarryOn.read($0) == nil || InputScanner.isPartialFileName($0.lastPathComponent) }
         }
         return result
     }

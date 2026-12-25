@@ -1,36 +1,23 @@
 #!/bin/zsh
-# Builds the built-in SNP panel for Microarray Export. Only rsID, chromosome, and
-# position are kept (GRCh37); genotypes are never kept.
+# Builds the built-in SNP panel for Microarray Export from a raw data file you own (23andMe, AncestryDNA, MyHeritage,
+# FamilyTreeDNA). Only rsID, chromosome, and position are kept (GRCh37): never a genotype, a name, or the file's name.
 #
-# Usage: scripts/build_manifest.sh --wgsextract [WGSExtract folder]
-#          WGS Extract's 23andMe V5 chip template (GPL-3, https://wgsextract.github.io):
-#          reference/microarray/raw_file_templates/body/23andMe_V5.txt, ~638,000 SNPs.
-#          Looks in ~/GenomeData/WGSExtractv4 and ~/WGSExtractv4 when no folder is given.
-#        scripts/build_manifest.sh <raw-data.txt|.zip|.gz> [panel-name]
-#          A raw data file you own (23andMe, AncestryDNA, MyHeritage, FamilyTreeDNA).
+# Usage: scripts/build_manifest.sh <raw-data.txt|.zip|.gz> [panel-name]
+#
+# The panel GenACGT ships, 23andMe_v5_GRCh37, is the SNP list of a 23andMe v5 raw data file of the author's own,
+# exported in February 2020 (638,573 SNPs; until 24 December 2026 it was WGS Extract's template, GPL-3).
 #
 # Writes BundledResources/manifests/<panel-name>.tsv.gz; ./build.sh puts it in the app.
 set -euo pipefail
 here=${0:A:h:h}
 out="$here/BundledResources/manifests"
 
-if [[ ${1:-} == --wgsextract ]]; then
-  wgs=${2:-}
-  if [[ -z $wgs ]]; then
-    for candidate in ~/GenomeData/WGSExtractv4 ~/WGSExtractv4 ~/Applications/WGSExtractv4; do
-      [[ -d $candidate ]] && { wgs=$candidate; break; }
-    done
-  fi
-  raw="${wgs:-}/reference/microarray/raw_file_templates/body/23andMe_V5.txt"
-  [[ -f $raw ]] || { echo "WGS Extract's 23andMe_V5 template not found (give the WGSExtract folder as the second argument)"; exit 1; }
-  name=23andMe_v5_GRCh37
-  note="WGS Extract template 23andMe_V5.txt, GPL-3, https://wgsextract.github.io"
-else
-  raw=${1:?usage: build_manifest.sh --wgsextract [folder] | <raw-data file> [panel-name]}
-  [[ -f $raw ]] || { echo "no such file: $raw"; exit 1; }
-  name=${2:-23andMe_v5_GRCh37}
-  note="raw data file ${raw:t}"
-fi
+raw=${1:?usage: build_manifest.sh <raw-data file> [panel-name]}
+[[ -f $raw ]] || { echo "no such file"; exit 1; }
+name=${2:-23andMe_v5_GRCh37}
+maker=$( { case $raw in *.zip) unzip -p "$raw";; *.gz) gzip -dc "$raw";; *) cat "$raw";; esac } 2>/dev/null | head -20 |
+  grep -oiE "23andMe|AncestryDNA|MyHeritage|Family ?Tree ?DNA" | head -1 || true)
+note="the SNP list of a raw data file of our own${maker:+, $maker}; rsID, chromosome, and position only"
 
 reader=(cat "$raw")
 [[ $raw == *.zip ]] && reader=(unzip -p "$raw")
@@ -63,7 +50,7 @@ target="$out/$name.tsv.gz"
 count=$(gzip -dc "$target" | grep -vc '^#' || true)
 if (( count == 0 )); then
   rm -f "$target"
-  echo "no SNPs found in $raw: nothing written"
+  echo "no SNPs found: nothing written"
   exit 1
 fi
 echo "wrote $target: $count SNPs, $build"

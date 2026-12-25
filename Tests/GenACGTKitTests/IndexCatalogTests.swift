@@ -111,3 +111,31 @@ import Testing
         }
     }
 }
+
+/// samtools-rs' minibwa builds every minibwa index, in blocks (-l) below 64 GB: minibwa itself is built without that builder
+/// (its GPL part, `make gpl=0`), and the files are the same byte for byte (docs/PERFORMANCE.md, 24 December 2026).
+@Test func thePortBuildsTheMinibwaIndexInBlocksOnAMacWithLessMemory() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "index-step-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let fasta = folder.appending(path: "tiny.fa")
+    try Data(">chr1\nACGTACGT\n".utf8).write(to: fasta)
+    let reference = ReferenceGuardian.inspect(fasta: fasta)
+    func bin(_ name: String) -> URL { URL(fileURLWithPath: "/tools/\(name)") }
+    let own = ToolSet(samtools: bin("samtools"), bcftools: bin("bcftools"), mem4: bin("bwa-mem4"), minibwa: bin("minibwa"), environment: [:])
+    func command(_ tools: ToolSet, gigabytes: UInt64) throws -> ToolCommand {
+        let step = try #require(Pipelines.referenceSteps(reference, tools: tools, engine: .minibwa, memory: gigabytes << 30).last)
+        #expect(step.allowsSwap && step.title.hasPrefix("Build the minibwa index"))
+        guard case .chains(let chains, _) = step.work else { throw CocoaError(.featureUnsupported) }
+        return try #require(chains.first?.commands.first)
+    }
+    let port = bin("samtools-rs/minibwa")
+    for on in [true, false] {   // whatever the switch for the mapping says
+        let tools = own.with(minibwaRS: port, on: on)
+        #expect(try command(tools, gigabytes: 24) == ToolCommand(port, ["index", "-l", fasta.path, fasta.path]))
+        #expect(try command(tools, gigabytes: 128) == ToolCommand(port, ["index", fasta.path, fasta.path]))
+    }
+    // Without the port: minibwa's own builder, which has no -l and says so with "using swap".
+    #expect(try command(own, gigabytes: 24) == ToolCommand(bin("minibwa"), ["index", fasta.path, fasta.path]))
+    #expect(IndexTime.minibwaText(port: nil, memory: 24 << 30).hasSuffix("using swap") && !IndexTime.minibwaText(port: port, memory: 24 << 30).contains("swap"))
+}

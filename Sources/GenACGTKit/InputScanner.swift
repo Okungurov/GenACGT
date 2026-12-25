@@ -43,8 +43,10 @@ public enum InputScanner {
 
     /// A run's work folder (genacgt-<run>): beside Results when Temp has no room. Never Source, never a kit's file (its collate
     /// parts are BAMs that name their chromosomes and need no reference of their own).
+    /// Told by the whole name, "genacgt-" (or the speed test's "genacgt-speedtest-") and eight hex digits: these folders are
+    /// cleared away by themselves, and a folder of the person's such as genacgt-notes must never be.
     public static func isWorkFolderName(_ name: String) -> Bool {
-        name.hasPrefix("genacgt-")
+        name.wholeMatch(of: /genacgt-(speedtest-)?[0-9A-Fa-f]{8}/) != nil
     }
 
     /// A build's file while it is written (x_GRCh38_partial.bam, in the kit's results root, which is Source for a kit whose

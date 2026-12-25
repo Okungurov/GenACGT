@@ -326,7 +326,7 @@ struct AlignmentStatsTests {
             + "chr1\t1\t1000\t90\t900\t90\t2.0\t35\t58\nchr2\t1\t1000\t60\t500\t50\t1.0\t35\t55\n"
             + "chrX\t1\t500\t20\t250\t50\t0.5\t35\t50\nchrY\t1\t500\t5\t50\t10\t0.1\t30\t20\n"
         let contigs = AlignmentStats.merge(coverage: coverage, into: AlignmentStats.parse(idxstats: idxstats).contigs)
-        let stats = AlignmentStats(contigs: contigs, isFull: true)
+        let stats = AlignmentStats(contigs: contigs, isFull: true, measuredAt: Date(timeIntervalSince1970: 1_766_000_000))
         #expect(stats.primary.first?.breadth == 0.9)
         #expect(abs((stats.breadth ?? 0) - 1700.0 / 3000) < 1e-9)
         #expect(abs((stats.meanDepth ?? 0) - (2000.0 + 1000 + 250 + 50) / 3000) < 1e-9)
@@ -355,6 +355,20 @@ struct CRAMStatsTests {
     @Test func fullStatsWithoutCoverageRowsAreNotTrusted() {
         let empty = AlignmentStats(contigs: [.init(name: "chr1", length: 100, mapped: 5, unmapped: 0)], isFull: true)
         #expect(!empty.hasCoverageRows)
+    }
+
+    /// Statistics are kept packed; a row an earlier GenACGT wrote is plain JSON and reads the same.
+    @Test func keptStatsReadBackPackedAndPlain() throws {
+        let contigs = (1...200).map {
+            AlignmentStats.Contig(name: "chr\($0)", length: 1_000 * $0, mapped: 5 * $0, unmapped: 0, coveredBases: 900 * $0, meanDepth: 30)
+        }
+        let stats = AlignmentStats(contigs: contigs, isFull: true, measuredAt: Date(timeIntervalSince1970: 1_766_000_000))
+        let kept = try stats.kept()
+        let plain = try #require(Deflate.unpackKept(kept))
+        #expect(plain.first == UInt8(ascii: "{") && kept.count < plain.count / 2)
+        #expect(AlignmentStats.read(kept: kept) == stats)
+        #expect(AlignmentStats.read(kept: plain) == stats)
+        #expect(AlignmentStats.read(kept: Data([1, 2, 3])) == nil)
     }
 }
 
@@ -445,7 +459,7 @@ struct CPULoadTests {
     @Test func estimatesFromTheShippedRun() throws {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appending(path: "BundledResources/speedbook/speedbook.json")
-        let runs = SpeedBook.read(url)
+        let runs = SpeedBook.read(url).filter { $0.facts?.generation == nil }
         let run = try #require(runs.first { $0.engine == .minibwa && $0.facts?.builtOn == "GRCh38" })
         #expect(run.facts?.lab == "Nebula" && run.facts?.sourceBuild == "T2T" && run.facts?.paired == true)
         let estimate = SpeedBook.estimate(gigabases: run.gigabases, engine: .minibwa, target: "GRCh37", source: "cram", threads: 17,
@@ -454,6 +468,32 @@ struct CPULoadTests {
         let kind = runs.filter { $0.chip == "Apple M5 Pro" && $0.engine == .minibwa && $0.target == "GRCh37" }.count
         #expect(abs(estimate.seconds - run.seconds) / run.seconds < 0.34, "estimated \(Int(estimate.seconds)) s against \(Int(run.seconds)) s")
         #expect(estimate.basis == .sameChip(chip: "Apple M5 Pro", runs: kind))
+    }
+
+    /// A first build with today's tools is told by the builds of 23 December 2026, not by November's (twice as long): on both
+    /// chips measured, and on one never measured, where a stronger Mac's time comes out shorter.
+    @Test func todaysToolsAreToldByTheirOwnBuilds() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "BundledResources/speedbook/speedbook.json")
+        let runs = SpeedBook.read(url), today = "minibwa-rs+samtools-rs+bins"
+        let measured = runs.filter { $0.facts?.generation == today }
+        #expect(measured.count == 4)
+        func estimate(_ run: SpeedRun, on profile: HardwareProfile) -> SpeedBook.Estimate {
+            SpeedBook.estimate(gigabases: run.gigabases, engine: .minibwa, target: "GRCh37", source: run.source, threads: profile.totalCores,
+                               profile: profile, local: [], bundled: runs, generation: today)
+        }
+        let m1Pro = HardwareProfile(chip: "Apple M1 Pro", model: "Mac", totalCores: 10, performanceCores: 8, efficiencyCores: 2,
+                                    physicalMemory: 16 << 30)
+        for run in measured {
+            let own = estimate(run, on: run.chip == m1Pro.chip ? m1Pro : m5Pro)
+            #expect(abs(own.seconds - run.seconds) / run.seconds < 0.2, "\(run.chip) \(run.source): \(Int(own.seconds)) s against \(Int(run.seconds)) s")
+        }
+        let m4Max = HardwareProfile(chip: "Apple M4 Max", model: "Mac", totalCores: 16, performanceCores: 12, efficiencyCores: 4,
+                                    physicalMemory: 48 << 30)
+        let slow = try #require(measured.first { $0.chip == m1Pro.chip })
+        let carried = estimate(slow, on: m4Max)
+        #expect(carried.seconds < slow.seconds && carried.seconds > slow.seconds / 5, "\(Int(carried.seconds)) s")
+        if case .otherMacs(let count, _) = carried.basis { #expect(count == 4) } else { Issue.record("basis \(carried.basis)") }
     }
 }
 

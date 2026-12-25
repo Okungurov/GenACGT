@@ -86,8 +86,9 @@ done < <(by_name -name ".genacgt-download-*" -o -name ".*.fa.download*" -o -name
 genomes=(); while IFS= read -r p; do [[ -n "$p" ]] && genomes+=("$p"); done < <(by_name \
   -name hs37d5.fa -o -name human_g1k_v37.fasta -o -name hg19.fa -o -name hg38.fa -o -name "GCA_000001405.15_GRCh38_*analysis_set.fna" \
   -o -name GRCh38_full_analysis_set_plus_decoy_hla.fa -o -name GRCh38.d1.vd1.fa -o -name "chm13v2.0*.fa" -o -name "*.mbw" -o -name "*.l2b")
-# Homebrew's records of GenACGT (its formula's keg, its cask's): gone only with `brew uninstall genacgt` (or --cask),
-# which Uninstall leaves to the person. A link to the app in Applications whose app is gone.
+# Homebrew's records of GenACGT (its formula's keg, its cask's): Uninstall of a Homebrew copy runs `brew uninstall` itself
+# (17 December 2026; before, it left them: an M1's test showed `brew list` still naming GenACGT). One still here means brew
+# could not run (missing, locked, failed) or the copy was not Homebrew's: `brew uninstall genacgt` (or --cask) then.
 for p in /opt/homebrew/Cellar/genacgt /usr/local/Cellar/genacgt /opt/homebrew/Caskroom/genacgt /usr/local/Caskroom/genacgt; do
   [[ -e "$p" ]] && note "$(size "$p")  $p  (Homebrew still lists GenACGT: brew uninstall genacgt, or --cask)"
 done

@@ -2,7 +2,7 @@
 # Uploads files into a Zenodo draft (never publishes it), then compares Zenodo's MD5 and size of each with the local file's.
 #
 #   tools/zenodo_upload.sh <deposition id> <file> [<file> …]
-#   tools/zenodo_upload.sh 24241986 /Volumes/External/genacgt-references/*.gz /Volumes/External/genacgt-references/{SOURCES.md,manifest.tsv}
+#   tools/zenodo_upload.sh 24241986 $GENACGT_DATA_HOME/references/mirror/*.gz $GENACGT_DATA_HOME/references/mirror/{SOURCES.md,manifest.tsv}
 #
 # The token is read from ~/.zenodo_token (a personal token with deposit:write) and never printed. A file already in the
 # draft with the same MD5 is not sent again; one there with another MD5 is replaced. Each upload is tried three times.

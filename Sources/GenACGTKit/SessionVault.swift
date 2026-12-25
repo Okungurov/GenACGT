@@ -243,13 +243,97 @@ public final class SessionVault {
     }
 
     /// Deletes the session and its folder choices. Files on disk stay.
-    /// Health data under the kit's folders goes with it (the kit's findings are not kept once the kit is gone).
-    public func delete(_ id: UUID) throws {
+    /// Health data under the kit's folders goes with it (the kit's findings are not kept once the kit is gone); with
+    /// `results`, everything else kept of its files too (`removeKitResults`: statistics, haplogroups and their reads,
+    /// indexes), the person's choice when deleting (16 December 2026). Kept, they come back if the kit is added again.
+    public func delete(_ id: UUID, results: Bool = false) throws {
         try atomically {
             try removeHealthResults(for: id)
+            if results { try removeKitResults(for: id) }
             try update(id, "DELETE FROM sessions WHERE id = ?", [.text(id.uuidString)])
         }
         incrementalVacuum()
+    }
+
+    /// The kit's paths: its Source folder (the lab's files and the GenACGT folders beside them) and every file recorded for it.
+    private func kitPaths(for id: UUID) throws -> (prefixes: [String], files: Set<String>) {
+        let source = try folderMap(for: id)[id]?[.input]?.path
+        let records = try artifacts(for: id)
+        let files = Set(records.flatMap { [$0.path] + $0.companions })
+        return (source.map { [$0.hasSuffix("/") ? $0 : $0 + "/"] } ?? [], files)
+    }
+
+    /// The folders that hold this kit's files and no other's: its Source, the folder chosen for its results, or its own
+    /// folder in the shared Results. Never the shared folders themselves (Results, Reference, Temp: every session holds
+    /// them). By the paths alone, so no disk is woken.
+    static func ownFolders(of session: WGSSession) -> [String] {
+        let source = session.folders[.input]?.url.standardizedFileURL
+        var own = [source, session.chosenResultsFolder?.standardizedFileURL].compactMap { $0?.path }
+        // A kit from before results went beside Source (`resultsLayout`): <Results>/<its folder>.
+        if session.overrides[WGSSession.resultsPlaceKey] == nil, let source, let shared = session.folders[.output]?.url.standardizedFileURL {
+            let base = shared.pathComponents, inside = source.pathComponents
+            let name = inside.count > base.count && Array(inside.prefix(base.count)) == base ? inside[base.count] : source.lastPathComponent
+            own.append(shared.appending(path: name).path)
+        }
+        return own.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
+    }
+
+    /// The rows kept of this kit's files: a file some kit has a record of is that kit's; another is the kit's whose own
+    /// folder holds it most closely; one in no kit's folder and gone from its place is this kit's when only this kit has a
+    /// record of that name (a kit moved to another disk: its results still say where it was).
+    private func resultRows(of id: UUID, kinds: [String]? = nil) throws -> [Int64] {
+        let sessions = try allSessions()
+        var recorded: [String: Set<UUID>] = [:], names: [String: Set<UUID>] = [:]
+        for session in sessions {
+            for path in try artifacts(for: session.id).flatMap({ [$0.path] + $0.companions }) {
+                recorded[path, default: []].insert(session.id)
+                names[(path as NSString).lastPathComponent, default: []].insert(session.id)
+            }
+        }
+        let folders = sessions.flatMap { session in Self.ownFolders(of: session).map { (prefix: $0, id: session.id) } }
+        // A blank session has nothing of its own.
+        guard folders.contains(where: { $0.id == id }) || recorded.values.contains(where: { $0.contains(id) }) else { return [] }
+        let rows = try query("SELECT rowid, kind, name, path, inode, size FROM file_results WHERE path != ''") {
+            (rowid: $0.int64(0), kind: $0.text(1), name: $0.text(2), path: $0.text(3), inode: $0.int64(4), size: $0.int64(5))
+        }
+        return rows.filter { row in
+            if let kinds, !kinds.contains(row.kind) { return false }
+            if let kits = recorded[row.path] { return kits.contains(id) }
+            let holding = folders.filter { row.path.hasPrefix($0.prefix) }
+            if let closest = holding.map(\.prefix.count).max() {
+                return holding.contains { $0.prefix.count == closest && $0.id == id }
+            }
+            return names[row.name] == [id] && !Self.lives(path: row.path, inode: row.inode, size: row.size)
+        }.map(\.rowid)
+    }
+
+    /// Removes every result kept of the kit's files (`resultRows`). Readings shared by several files
+    /// (kind ypileup, by their bytes) stay: `collectPileups` takes them once no record names them.
+    public func removeKitResults(for id: UUID) throws {
+        try atomically {
+            for row in try resultRows(of: id) { try execute("DELETE FROM file_results WHERE rowid = ?", [.int(row)]) }
+        }
+    }
+
+    /// Indexes kept for files no kit holds any more (a kit deleted, a file gone from every kit's folders): at launch.
+    /// A kit's file in cold storage keeps its index: it lies under that kit's Source or is one of its records.
+    @discardableResult
+    public func removeOrphanIndexes() throws -> Int {
+        let ids = try allSessions().map(\.id)
+        var prefixes: [String] = [], files = Set<String>()
+        for id in ids {
+            let paths = try kitPaths(for: id)
+            prefixes += paths.prefixes
+            files.formUnion(paths.files)
+        }
+        let rows = try query("SELECT rowid, path, inode, size FROM file_results WHERE kind = 'index'") { ($0.int64(0), $0.text(1), $0.int64(2), $0.int64(3)) }
+        let orphans = rows.filter { row in
+            !files.contains(row.1) && !prefixes.contains(where: row.1.hasPrefix) && !Self.lives(path: row.1, inode: row.2, size: row.3)
+        }
+        guard !orphans.isEmpty else { return 0 }
+        try atomically { for row in orphans { try execute("DELETE FROM file_results WHERE rowid = ?", [.int(row.0)]) } }
+        incrementalVacuum()
+        return orphans.count
     }
 
     /// Gives the pages deletes freed back to the disk, a part of the file at a time (seconds, no rewrite of the whole file);
@@ -320,6 +404,7 @@ public final class SessionVault {
     /// Runs still marked running when the app starts were cut off: mark them interrupted.
     @discardableResult
     public func markInterruptedRuns() throws -> Int {
+        lock.lock(); defer { lock.unlock() }
         try execute("UPDATE runs SET status = ?, finished_at = ?, message = ? WHERE status = ?",
                     [.text(RunRecord.Status.interrupted.rawValue), .real(Date.now.timeIntervalSince1970),
                      .text("GenACGT quit while this run was going."), .text(RunRecord.Status.running.rawValue)])
@@ -337,11 +422,14 @@ public final class SessionVault {
 
     /// Sets or (with nil) clears one hand-corrected fact.
     public func setOverride(_ id: UUID, key: String, value: String?) throws {
-        var current = try session(id: id).overrides
-        current[key] = value.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
-        let json = String(decoding: try JSONEncoder().encode(current), as: UTF8.self)
-        try update(id, "UPDATE sessions SET overrides = ?, updated_at = ? WHERE id = ?",
-                   [.text(json), .real(Date.now.timeIntervalSince1970), .text(id.uuidString)])
+        // Read and written in one step: another thread's fact set between the two would be lost.
+        try atomically {
+            var current = try session(id: id).overrides
+            current[key] = value.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+            let json = String(decoding: try JSONEncoder().encode(current), as: UTF8.self)
+            try update(id, "UPDATE sessions SET overrides = ?, updated_at = ? WHERE id = ?",
+                       [.text(json), .real(Date.now.timeIntervalSince1970), .text(id.uuidString)])
+        }
     }
 
     public func setKitCard(_ id: UUID, _ card: KitCard?) throws {
@@ -375,6 +463,19 @@ public final class SessionVault {
     public func updateArtifactPaths(_ id: UUID, path: String, companions: [String]) throws {
         let json = String(decoding: (try? JSONEncoder().encode(companions)) ?? Data("[]".utf8), as: UTF8.self)
         try execute("UPDATE artifacts SET path = ?, companions = ? WHERE id = ?", [.text(path), .text(json), .text(id.uuidString)])
+    }
+
+    /// Two records of one file, left when files were moved or renamed to one place: the newer stays (`addArtifact` does the
+    /// same for a file written again). After the moves, not in each: a file may take the name another is about to leave.
+    @discardableResult
+    public func mergeRepeatedArtifacts() throws -> Int {
+        lock.lock(); defer { lock.unlock() }
+        try execute("""
+            DELETE FROM artifacts WHERE deleted_at IS NULL AND EXISTS (
+                SELECT 1 FROM artifacts AS b WHERE b.session_id = artifacts.session_id AND b.path = artifacts.path AND b.deleted_at IS NULL
+                AND (b.created_at > artifacts.created_at OR (b.created_at = artifacts.created_at AND b.rowid > artifacts.rowid)))
+            """)
+        return Int(sqlite3_changes(db))
     }
 
     public func markArtifactDeleted(_ id: UUID, at date: Date = .now) throws {
@@ -587,14 +688,6 @@ public final class SessionVault {
         }
     }
 
-    /// A gone file's newest result by its name, replaced (placed again from what was kept): its identity stays.
-    public func updateFileResult(_ kind: String, named name: String, _ data: Data) throws {
-        try execute("""
-            UPDATE file_results SET data = ?, saved_at = ? WHERE rowid = (SELECT rowid FROM file_results WHERE kind = ? AND name = ?
-            ORDER BY saved_at DESC LIMIT 1)
-            """, [.blob(data), .real(Date.now.timeIntervalSince1970), .text(kind), .text(name)])
-    }
-
     // MARK: Moved files
 
     /// A result whose file is not at the path it was kept under: its row, and the inode and size its file had.
@@ -628,6 +721,17 @@ public final class SessionVault {
                 try execute("UPDATE file_results SET path = ? WHERE rowid = ?", [.text(path), .int(rowid)])
             }
         }
+    }
+
+    /// The results kept under a kit's old place say the new one (Move Whole Kit, a kit found moved by hand). On another disk
+    /// the files have other inodes, so `missingResults` can't find them; their name and size still do (`fileResult`).
+    public func repointResults(from old: String, to new: String) throws {
+        let prefix = old.hasSuffix("/") ? old : old + "/", place = new.hasSuffix("/") ? new : new + "/"
+        guard prefix != place else { return }
+        let rows = try query("SELECT rowid, path, inode, size FROM file_results WHERE substr(path, 1, ?) = ?",
+                             [.int(Int64(prefix.unicodeScalars.count)), .text(prefix)]) { ($0.int64(0), $0.text(1), $0.int64(2), $0.int64(3)) }
+        try repointResults(Dictionary(uniqueKeysWithValues: rows.filter { !Self.lives(path: $0.1, inode: $0.2, size: $0.3) }
+            .map { ($0.0, place + $0.1.dropFirst(prefix.count)) }))
     }
 
     // MARK: Shared results
@@ -682,18 +786,13 @@ public final class SessionVault {
     /// The kinds that hold a person's health data (findings, the reads they came from, PharmCAT's and AlphaMissense's reports).
     public static let healthKinds = ["health", "healthreads", "pharmcat", "alphamissense"]
 
-    /// Removes a session's health data from every file under its folders: on withdrawal of consent, and when the kit is deleted.
-    /// Matches by the path the results were kept under, so a file moved since is not found (its results follow a move later).
+    /// Removes a kit's health data, of every file of it: on withdrawal of consent, and when the kit is deleted.
+    /// This kit's only (`resultRows`): the folders a session holds include the shared Results, so going by them took every
+    /// kit's findings there, even when a blank session was dropped, and left those of a kit whose results are elsewhere
+    /// (23 December 2026).
     public func removeHealthResults(for id: UUID) throws {
-        let roots = try folderMap(for: id)[id]?.values.map(\.path) ?? []
         try atomically {
-            for root in roots {
-                let prefix = root.hasSuffix("/") ? root : root + "/"
-                for kind in Self.healthKinds {
-                    try execute("DELETE FROM file_results WHERE kind = ? AND substr(path, 1, ?) = ?",
-                                [.text(kind), .int(Int64(prefix.unicodeScalars.count)), .text(prefix)])
-                }
-            }
+            for row in try resultRows(of: id, kinds: Self.healthKinds) { try execute("DELETE FROM file_results WHERE rowid = ?", [.int(row)]) }
         }
     }
 

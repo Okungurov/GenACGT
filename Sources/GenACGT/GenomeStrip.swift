@@ -16,10 +16,14 @@ struct GenomeStrip: View {
     nonisolated private static let gap: CGFloat = 2
 
     /// The width of one letter's band.
-    nonisolated private static let band: CGFloat = 2
+    nonisolated private static let band: CGFloat = 3
 
     var body: some View {
-        let letters = Nucleotide.allCases.map(Palette.nucleotide)
+        let colours = DNAStrands.colours
+        // The reference's own bases where they can be read (`ReferenceBases`: one a megabase), else the pattern.
+        let real: [String: [Nucleotide?]] = Dictionary(uniqueKeysWithValues: genome.chromosomes.compactMap { chromosome in
+            ReferenceBases.shared.bases(assembly: genome.assembly, chromosome: chromosome.name).map { (chromosome.name, $0) }
+        })
         Canvas { context, size in
             let layout = Self.layout(genome, width: size.width)
             let empty = Color(nsColor: .quaternaryLabelColor)
@@ -30,8 +34,9 @@ struct GenomeStrip: View {
                 bar.clip(to: shape)
                 do {
                     func fill(_ spans: [ClosedRange<Int>], opacity: Double) {
-                        // Neighbouring pieces as one stretch, in thin bands of A, C, G, T in a sequence's mixed order, each
-                        // band's letter fixed by its place on the bar, so a stretch that grows keeps the bands it had.
+                        // Neighbouring pieces as one stretch, in thin bands: the reference's real base at each band's place
+                        // when its FASTA can be read, else A, C, G, T in a mixed order fixed by the band's place; either way a
+                        // stretch that grows keeps the bands it had.
                         for span in Self.joined(spans) {
                             let from = frame.minX + frame.width * CGFloat(span.lowerBound - 1) / CGFloat(chromosome.length)
                             let to = max(from + 1, frame.minX + frame.width * CGFloat(span.upperBound) / CGFloat(chromosome.length))
@@ -39,9 +44,25 @@ struct GenomeStrip: View {
                             stripe.clip(to: Path(CGRect(x: from, y: frame.minY, width: to - from, height: frame.height)))
                             var index = Int(((from - frame.minX) / Self.band).rounded(.down))
                             var x = frame.minX + CGFloat(index) * Self.band
+                            // Both strands (`DNAStrands`, GenACGT's one rule for progress): the base on top, its partner
+                            // under it, A with T and C with G, each a link of its own.
+                            let row = (frame.height - 1) / 2
+                            let samples = real[chromosome.name]
                             while x < to {
-                                stripe.fill(Path(CGRect(x: x, y: frame.minY, width: Self.band, height: frame.height)),
-                                            with: .color(letters[Self.letter(chromosome.name, index)].opacity(opacity)))
+                                // The real base under this band's middle; a gap in the reference (N: a centromere, a
+                                // telomere) stays the empty bar's grey.
+                                let base: Nucleotide?
+                                if let samples, !samples.isEmpty {
+                                    let share = min(0.999_999, max(0, (x + Self.band / 2 - frame.minX) / frame.width))
+                                    base = samples[Int(share * CGFloat(samples.count))]
+                                } else {
+                                    base = Nucleotide.allCases[Self.letter(chromosome.name, index)]
+                                }
+                                guard let base else { x += Self.band; index += 1; continue }
+                                stripe.fill(Path(CGRect(x: x, y: frame.minY, width: Self.band - 0.5, height: row)),
+                                            with: .color((colours[base] ?? .gray).opacity(opacity)))
+                                stripe.fill(Path(CGRect(x: x, y: frame.minY + row + 1, width: Self.band - 0.5, height: row)),
+                                            with: .color((colours[DNAStrands.partner(base)] ?? .gray).opacity(opacity)))
                                 x += Self.band
                                 index += 1
                             }
@@ -51,9 +72,9 @@ struct GenomeStrip: View {
                     fill(chromosome.running, opacity: 0.4)
                 }
                 if frame.width >= 14 {
-                    // Being read: bold; read whole: primary; not yet: secondary.
-                    let label = Text(chromosome.name).font(.caption2.weight(chromosome.running.isEmpty ? .regular : .bold))
-                        .foregroundStyle(chromosome.running.isEmpty && chromosome.fraction < 1 ? .secondary : .primary)
+                    // Being read: primary; the others secondary (their bars say how far each is).
+                    let label = Text(chromosome.name).font(.own(.caption2))
+                        .foregroundStyle(chromosome.running.isEmpty ? .secondary : .primary)
                     context.draw(label, at: CGPoint(x: frame.midX, y: Self.barHeight + Self.labelHeight / 2 + Self.gap), anchor: .center)
                 }
             }

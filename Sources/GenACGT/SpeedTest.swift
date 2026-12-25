@@ -5,7 +5,7 @@ import os
 import GenACGTKit
 
 /// This Mac's speed test (Kit `Calibration`): once, a minute or so after the first launch when nothing else runs, and from
-/// Performance › Measure This Mac’s Speed (⌃⇧⌘M) or Settings › Performance. Its score sits beside the shipped ones
+/// Performance › Measure This Mac’s Speed (⌃⇧⌘M) or Developer › Hardware. Its score sits beside the shipped ones
 /// (BundledResources/speedbook/calibration.json, the M5 Pro's and the M1 Pro's), and `ChipSpeed` takes their factors in place of
 /// its table: a build or step timed on one of those Macs is carried here by the two scores (28 November 2026: the table put an
 /// M1 Pro's T2T build at 11,393 s, it took 15,822).
@@ -32,6 +32,22 @@ final class SpeedTest {
         local = Calibration.read(Self.localBook)
         shipped = Self.bundledBook.map(Calibration.read) ?? []
         ChipSpeed.calibrate(with: local + shipped)
+        useMinibwaSettings()
+    }
+
+    /// The minibwa settings for this Mac (Kit `MinibwaSettings`): measured ones, else by its own speed test and memory.
+    private func useMinibwaSettings() {
+        let profile = HardwareProfile.current()
+        let memoryGB = Int(profile.physicalMemory >> 30)
+        let own = local.filter { $0.chip == profile.chip && $0.memoryGB == memoryGB && $0.version == Calibration.version }.max { $0.date < $1.date }
+        MinibwaSettings.use(.pick(chip: profile.chip, memoryGB: memoryGB, gpu: own?.gpuSeconds))
+    }
+
+    /// True until this Mac has a score, and, when no whole build was measured on its chip, one that tried the GPU.
+    func isNeeded(chip: String, tools: ToolSet?) -> Bool {
+        guard latest(chip: chip) != nil else { return true }
+        guard !MinibwaSettings.isMeasured(chip), tools?.useMinibwaRS == true else { return false }
+        return !local.contains { $0.chip == chip && $0.version == Calibration.version && $0.gpuSeconds != nil }
     }
 
     /// This chip's latest score of the current test, its own or shipped.
@@ -43,6 +59,7 @@ final class SpeedTest {
         Calibration.record(score, in: Self.localBook)
         local = Calibration.read(Self.localBook)
         ChipSpeed.calibrate(with: local + shipped)
+        useMinibwaSettings()
     }
 }
 
@@ -51,13 +68,13 @@ extension AppModel {
 
     /// Once, from the main window: a Mac with no score of its own (or the shipped one for its chip) is measured when quiet.
     func scheduleSpeedTest() {
-        guard !Store.isOverridden, speedTest.scheduled == nil, speedTest.latest(chip: hardware.profile.chip) == nil else { return }
+        guard !Store.isOverridden, speedTest.scheduled == nil, speedTest.isNeeded(chip: hardware.profile.chip, tools: toolSet) else { return }
         speedTest.scheduled = Task { [weak self] in
             // After the launch's own work (the open kit's first analysis, the tree check at 20 s).
             try? await Task.sleep(for: .seconds(90))
             while !Task.isCancelled {
                 guard let self else { return }
-                if speedTest.latest(chip: hardware.profile.chip) != nil { return }
+                if !speedTest.isNeeded(chip: hardware.profile.chip, tools: toolSet) { return }
                 if isQuietForSpeedTest {
                     startSpeedTest()
                     return
@@ -93,7 +110,7 @@ extension AppModel {
                 }
                 speedTest.keep(score)
                 runs.estimatesChanged()
-                Self.speedLog.notice("Speed test: minibwa \(score.minibwaSeconds, format: .fixed(precision: 2)) s, bwa \(score.bwaSeconds, format: .fixed(precision: 2)) s for \(score.megabases) Mbp; factor \(ChipSpeed.factor(score.chip), format: .fixed(precision: 2))")
+                Self.speedLog.notice("Speed test: minibwa \(score.minibwaSeconds, format: .fixed(precision: 2)) s for \(score.megabases) Mbp; factor \(ChipSpeed.factor(score.chip), format: .fixed(precision: 2))")
             } catch {
                 guard let self else { return }
                 speedTest.stage = nil
@@ -114,6 +131,7 @@ extension AppModel {
         guard let stage = speedTest.stage else { return nil }
         let percent = Int((stage.start * 100).rounded())
         return Activity(kind: "Speed test", line: "Speed test · \(percent)% · \(stage.rawValue)", fraction: stage.start,
-                        help: "Measuring this Mac’s speed once, so build times are estimated for it: the bundled aligners on a small made-up genome, then Temp’s disk. About a minute; a run started now stops it. Settings › Performance shows the result.")
+                        help: "Measuring this Mac’s speed once, so build times are estimated for it: the bundled aligners on a small made-up genome, with and without the GPU, then Temp’s disk. About a minute; a run started now stops it. Developer › Hardware shows the result.",
+                        step: stage.rawValue, live: .init(name: "Speed test", word: "Speed"))
     }
 }

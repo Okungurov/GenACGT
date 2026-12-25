@@ -36,6 +36,17 @@ public enum UninstallSweeper {
         [ -L "$l" ] && [ ! -e "$l" ] && /bin/rm -f -- "$l"
       done
     fi
+    # A copy Homebrew installed: Homebrew keeps a record of its own (the formula's keg in the Cellar and its opt link, or the
+    # cask's folder in the Caskroom), so `brew list` would go on naming GenACGT and `brew reinstall` would bring it back.
+    # `brew uninstall` takes that record away (never --zap: what GenACGT kept is the person's to keep). It gets a minute; if
+    # brew is missing, locked, or fails, everything above is done all the same and the sheet's words say what is left.
+    if [ -n "${GENACGT_BREW:-}" ] && [ -x "$GENACGT_BREW" ]; then
+      HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_COLOR=1 HOMEBREW_NO_INSTALL_CLEANUP=1 \
+        "$GENACGT_BREW" uninstall "--${GENACGT_BREW_KIND:-formula}" --force "${GENACGT_BREW_NAME:-genacgt}" >/dev/null 2>&1 &
+      bp=$!
+      n=0; while kill -0 "$bp" 2>/dev/null && [ "$n" -lt 300 ]; do sleep 0.2; n=$((n+1)); done
+      kill -0 "$bp" 2>/dev/null && kill "$bp" 2>/dev/null
+    fi
     # Every other copy Launch Services still lists by these identifiers (an older build, one on another disk): its record
     # only, no file is touched.
     lsreg=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
@@ -52,11 +63,20 @@ public enum UninstallSweeper {
 
     /// The process that sweeps: `domains` are forgotten by the settings service and the privacy database (none in a
     /// test), `paths` removed. Only paths the footprint calls its own are passed on.
-    public static func process(appPID: Int32, domains: [String], paths: [URL], footprint: AppFootprint, bundle: URL? = nil) -> Process {
+    public static func process(appPID: Int32, domains: [String], paths: [URL], footprint: AppFootprint, bundle: URL? = nil,
+                               homebrew: HomebrewInstall? = nil) -> Process {
         let process = Process()
+        var environment = ProcessInfo.processInfo.environment
+        // A copy Homebrew installed: its own record goes last, by `brew uninstall` (17 December 2026, the person's test on an M1:
+        // Uninstall left the formula in `brew list`).
+        if let homebrew {
+            environment["GENACGT_BREW"] = homebrew.brew.path
+            environment["GENACGT_BREW_KIND"] = homebrew.kind == .formula ? "formula" : "cask"
+            environment["GENACGT_BREW_NAME"] = AppUpdate.brewName
+            process.environment = environment
+        }
         // Only an app bundle named for GenACGT (or the earlier name) is ever removed this way.
         if let bundle, bundle.pathExtension == "app", bundle.lastPathComponent.hasPrefix("GenACGT") {
-            var environment = ProcessInfo.processInfo.environment
             // The app itself, not a link to it in Applications (the formula's app lies in Homebrew's Cellar).
             let app = bundle.resolvingSymlinksInPath().standardizedFileURL
             environment["GENACGT_APP"] = app.path

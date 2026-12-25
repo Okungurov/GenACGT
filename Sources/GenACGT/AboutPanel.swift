@@ -12,7 +12,20 @@ enum AboutPanel {
     static func show() {
         // The name stands in the credits, in GenACGT's own type (BrandFont); the panel's own bold system name is left out.
         NSApp.orderFrontStandardAboutPanel(options: [.credits: credits, .applicationName: "", .applicationVersion: AppUpdater.shownText])
+        // macOS writes the version and the copyright in its own type: in Jost with the rest of the panel, at their own size.
+        if TypeStore.shared.isOwn {
+            for window in NSApp.windows where window is NSPanel {
+                let lines = lines(under: window.contentView)
+                guard lines.contains(where: { $0.stringValue.contains(AppUpdater.shownText) }) else { continue }
+                for line in lines { line.font = line.font.map { BrandFont.text(size: $0.pointSize) } }
+            }
+        }
         NSApp.activate()
+    }
+
+    private static func lines(under view: NSView?) -> [NSTextField] {
+        guard let view else { return [] }
+        return (view as? NSTextField).map { [$0] } ?? view.subviews.flatMap { lines(under: $0) }
     }
 
     /// GenACGT's name as it writes it (`Wordmark`): Jost Light, each G, A, C, T in its base's colour, "en" in the label's.
@@ -38,10 +51,14 @@ enum AboutPanel {
     /// The panel's text, in the system's label colours so it reads in light and dark.
     static var credits: NSAttributedString {
         let text = NSMutableAttributedString()
-        let size = NSFont.smallSystemFontSize
+        let size = NSFont.smallSystemFontSize, own = TypeStore.shared.isOwn
+        func font(bold: Bool) -> NSFont {
+            if own { return BrandFont.text(size: size, emphasized: bold) }
+            return bold ? .boldSystemFont(ofSize: size) : .systemFont(ofSize: size)
+        }
         func add(_ string: String, bold: Bool = false, secondary: Bool = false, link: URL? = nil) {
             var attributes: [NSAttributedString.Key: Any] = [
-                .font: bold ? NSFont.boldSystemFont(ofSize: size) : NSFont.systemFont(ofSize: size),
+                .font: font(bold: bold),
                 .foregroundColor: secondary ? NSColor.secondaryLabelColor : NSColor.labelColor,
             ]
             if let link { attributes[.link] = link }
@@ -69,15 +86,15 @@ enum AboutPanel {
         add(", without which GenACGT would not exist.\n\n", secondary: true)
         works("Programs it carries", [
             ("samtools, bcftools, htslib", "https://www.htslib.org", "the samtools team, Genome Research Ltd.; MIT/Expat"),
+            ("samtools-rs", "https://github.com/gecube/samtools-rs", "George Gaál; samtools, bcftools and minibwa ported to Rust; MIT"),
             ("libdeflate, inside htslib and GenACGT", "https://github.com/ebiggers/libdeflate", "Eric Biggers; MIT"),
-            ("bwa", "https://github.com/lh3/bwa", "Heng Li; GPL-3.0"),
-            ("minibwa", "https://github.com/lh3/minibwa", "Heng Li and Nils Homer, Dana-Farber Cancer Institute; MIT, with Wong Chi Kwong’s bwtgen, N. Jesper Larsson’s QSufSort, Ilya Grebnov’s libsais and Microsoft’s mimalloc: GPL-3.0 as built"),
+            ("bwa-mem4", "https://github.com/IPNP-BIPN/bwa-mem4", "Benjamin Demaille; bwa mem in Rust, with changes of GenACGT’s; MIT"),
+            ("minibwa", "https://github.com/lh3/minibwa", "Heng Li and Nils Homer, Dana-Farber Cancer Institute; MIT, with Ilya Grebnov’s libsais (Apache-2.0) and Microsoft’s mimalloc (MIT)"),
         ])
         works("Data it carries", [
             ("YFull YTree and MTree", "https://www.yfull.com", "YFull; CC BY 4.0"),
             ("YBrowse Y SNP positions", "https://ybrowse.org", "Thomas Krahn, YSEQ; CC BY 4.0"),
-            ("yleaf’s tables", "https://github.com/genid/Yleaf", "Ralf, Montiel González, Zhong, Kayser, Erasmus MC, on ISOGG’s tree; GPL-3.0"),
-            ("the 23andMe v5 template", "https://wgsextract.github.io", "WGS Extract; GPL-3.0"),
+            ("somalier’s sites", "https://github.com/brentp/somalier", "Brent Pedersen; MIT"),
             ("PhyloTree 17", "https://github.com/genepi/phylotree-rcrs-17", "Mannis van Oven; rCRS-oriented by haplogrep’s team, Innsbruck; MIT"),
             ("GRCh38 to CHM13 chain", "https://github.com/marbl/CHM13", "Telomere-to-Telomere Consortium; CC0"),
             ("liftOver chains", "https://hgdownload.soe.ucsc.edu/downloads.html#liftover", "UCSC Genome Browser"),
@@ -91,7 +108,7 @@ enum AboutPanel {
             ("ClinVar", "https://www.ncbi.nlm.nih.gov/clinvar/", "NCBI and its submitters; public domain"),
             ("PharmCAT", "https://pharmcat.org", "PharmGKB/ClinPGx; MPL-2.0, with CPIC’s CC0 and ClinPGx’s CC BY-SA 4.0 guidance, DPWG’s through it"),
             ("Eclipse Temurin", "https://adoptium.net", "Eclipse Adoptium; GPL-2.0 with the Classpath Exception"),
-            ("Cyrius", "https://github.com/Illumina/Cyrius", "Xiao Chen et al., Illumina; GPL-3.0"),
+            ("Cyrius", "https://github.com/Illumina/Cyrius", "Xiao Chen et al., Illumina; PolyForm Strict 1.0.0"),
             ("AlphaMissense", "https://zenodo.org/records/10813168", "Google DeepMind; CC BY 4.0"),
             ("Orphanet", "https://www.orpha.net", "INSERM; CC BY 4.0"),
             ("UniProt", "https://www.uniprot.org", "the UniProt Consortium; CC BY 4.0"),

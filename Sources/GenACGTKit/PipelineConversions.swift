@@ -40,7 +40,7 @@ extension Pipelines {
                         let sample = card[.kitID].map { LabProvenance.sampleFields($0, in: line) } ?? []
                         return LabProvenance.setting(fields + sample, in: line)
                     }
-                    if !kept.contains(where: { $0.hasPrefix("@CO\t" + LabProvenance.labHeaderPrefix) }) {
+                    if !kept.contains(where: LabProvenance.isCarried) {
                         var lab: [String] = []
                         if let labHeaderSource, labHeaderSource != file {
                             let read = ForensicsReader.output(tools.samtools, ["view", "-H", "--no-PG", labHeaderSource.path], environment: tools.environment, limit: 64 << 20)
@@ -106,10 +106,11 @@ extension Pipelines {
                     if !FileManager.default.fileExists(atPath: index.path) { HaplogroupFinder.restoreIndex(for: bam, to: index) }
                     if !FileManager.default.fileExists(atPath: index.path) {
                         try FileManager.default.createDirectory(at: HaplogroupFinder.indexCache, withIntermediateDirectories: true)
-                        let part = index.path + ".part"
-                        try? FileManager.default.removeItem(atPath: part)
+                        // A search of the same file may be making it too (`HaplogroupFinder.indexedPath`).
+                        let part = index.path + ".\(UUID().uuidString.prefix(8)).part"
+                        defer { try? FileManager.default.removeItem(atPath: part) }
                         try await context.run([CommandChain([ToolCommand(tools.samtools, ["index", "-@", threads, "-o", part, bam.path])])], parallel: 1)
-                        try FileManager.default.moveItem(atPath: part, toPath: index.path)
+                        if !FileManager.default.fileExists(atPath: index.path) { try FileManager.default.moveItem(atPath: part, toPath: index.path) }
                     }
                     HaplogroupFinder.keepIndex(index, for: bam)
                     input = bam.path + "##idx##" + index.path
@@ -118,14 +119,16 @@ extension Pipelines {
                     + ["-o", output.path, input] + regions)])], parallel: 1)
             }, weight: Cost.scanPerGB),
             .run("Index", ToolCommand(tools.samtools, ["index", "-@", threads, output.path]), weight: Cost.indexPerGB * 0.1),
-            PipelineStep("Record the YFull file", .task { context in
+            PipelineStep("Record the haplogroup data", .task { context in
                 context.log("\(output.lastPathComponent): \(InputScanner.size(output).formatted(.byteCount(style: .file)))")
                 try record(ProducedArtifact(stage: .yfull, assembly: assembly, path: output.path,
                                             companions: [output.path + ".bai"], coverage: coverage), log: log)
             }, weight: 0),
         ]
-        return PipelinePlan(kind: .yfull, title: "Cut Y and MT for YFull", steps: steps, outputs: [],
-                            environment: tools.environment, workingDirectory: folders.results, logURL: log)
+        var plan = PipelinePlan(kind: .yfull, title: "Cut Haplogroup Data (Y and MT)", steps: steps, outputs: [],
+                                environment: tools.environment, workingDirectory: folders.results, logURL: log)
+        plan.partials = [output, URL(fileURLWithPath: output.path + ".bai")]
+        return plan
     }
 
     /// The Y and MT contigs as the file names them ("chrY", "chrM" or "Y", "MT").

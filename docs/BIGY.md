@@ -12,7 +12,7 @@ Measured 20 November 2026 on one Big Y-700 kit (Person D: `0026-….bam`, `varia
   4,963 `0/1`, 1,969 `1/1`. Read as the reads at the Y markers, it gives the same Y as the BAM.
   FILTER is `PASS` on 149,428 lines; the other 32,929 (18%) name the test they failed (`QUAL=16.571722`, `GTL=0.457575`,
   `DP=1;…`): the readme says they are kept "for your informational purposes only". Since 14 December 2026 (Valery
-  Metov's review) only `PASS` (or `.`) lines are read, and only inside `regions.bed`: R-FT9334 (yleaf R-S3366) as before,
+  Metov's review) only `PASS` (or `.`) lines are read, and only inside `regions.bed`: R-FT9334 as before,
   on YTree as of that day.
 - `regions.bed`: 23,441 stretches, 14.87 Mb (26% of chrY's 57.2 Mb length) that passed FTDNA's checks. Reads outside it are
   QC-failed (flag 0x200: 2,948,259 of 7,518,144, the same size as the reads outside the BED). Inside, 29.9x on average,
@@ -25,8 +25,8 @@ or more is called Big Y-700 (`BigYVCF.test`), a first guess: no Big Y-500 has be
 
 ## The Y from the VCF and from the BAM
 
-R-FT9334 on YFull's YTree 14.06 from the VCF, from the BAM on GRCh38, and from the BAM realigned to T2T. yleaf R-S3366,
-chip R-CTS3402 on every one.
+R-FT9334 on YFull's YTree 14.06 from the VCF, from the BAM on GRCh38, and from the BAM realigned to T2T;
+at a chip's level R-CTS3402 on every one.
 
 ## GRCh38 to T2T: why a Big Y is limited
 
@@ -117,6 +117,22 @@ From the MolGen forum (forum.molgen.org, topic 15017 "BigY или WGS?", read 20
     So the Y depth alone (`KitQuality.plentyY`) says too little about a capture: the share of the Y read matters.
   - **A 30x genome on hg19:** 99.71% of YFull's hg19 region, 40 no calls, 3,098 positive: a whole genome reads all of
     the region its build has, whichever build.
+
+- **The same sheet's other tabs** (read 17 December 2026; on 12 December only its first tab was read):
+  - **One man, his Y moved from GRCh38/hg19 to T2T by YFull's upgrade** (tab @gecube, four men, YFull's upgrade reports
+    old against new): positive SNPs 2,760–2,862 → 2,912–3,107 (+5–9%), negative about the same, no calls 750–1,074 →
+    1,360–1,435; novel SNPs 6–32 → 21–49, best quality 0–13 → 2–23, one-read 3–7 → 5–14; length covered 17.9–19.8 Mb
+    (76–84% of the old region) → 22.5–29.9 Mb (36–48% of T2T's longer Y), so 14–67% more bases although the share falls;
+    length for age 8.34–8.44 Mb before and after; mean depth 3–10% lower, median the same. The same-person answer the
+    first tab could only give across different people: T2T adds a few percent of tree SNPs and several times the novel
+    ones, more of them thin, and nothing for a branch's age.
+  - **Strelka** (tab Strelka, Genopoisk's Y capture): eight theytree reports with Coverage 23.7–38.5 and Depth 10–70, and
+    ten YFull reports with Coverage 2–22.2 and Depth 2 (the sheet's columns, units not given; Coverage reads as the share
+    of the Y in percent); a line "Panel TYT" gives 49.5 and 53.8 Mbp. Strelka's spread is wide, as the first tab's good
+    and failed ones (26% and 3% of the Y).
+  - **MyHeritage's low pass** (tab MH, 15 theytree reports): Coverage 43.5–93.8 (median 68), Depth 1 in ten, 2 in four,
+    3 in one; the first tab's 2.2x genome read 53% of the Y on T2T. A low pass places a man on the tree's upper part with
+    half to most of the Y touched once.
 
 So: 7–10% fewer positions the haplogroup tree uses (GRCh38, same-sample comparisons: 7–9% fewer positive SNPs, 3–5% fewer
 called in all, about 21% less covered length), 18–24% less covered Y in our strict measurement on T2T, about a third less

@@ -41,10 +41,10 @@ enum Snapshot {
             model.hardware.simulate(memory: model.hardware.memory)
             for mode in ["light", "dark"] {
                 NSApp.appearance = NSAppearance(named: mode == "light" ? .aqua : .darkAqua)
-                // APP_SNAPSHOT_WIDTH=900: the main window that wide, to see how the page fits a small window.
-                if let width = ProcessInfo.processInfo.environment["APP_SNAPSHOT_WIDTH"].flatMap(Double.init),
-                   let main = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) {
-                    main.setContentSize(NSSize(width: width, height: main.contentLayoutRect.height))
+                // APP_SNAPSHOT_WIDTH=900, APP_SNAPSHOT_HEIGHT=1200: the main window that large, to see how the page fits it.
+                let asked = ["APP_SNAPSHOT_WIDTH", "APP_SNAPSHOT_HEIGHT"].map { ProcessInfo.processInfo.environment[$0].flatMap(Double.init) }
+                if asked != [nil, nil], let main = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) {
+                    main.setContentSize(NSSize(width: asked[0] ?? main.contentLayoutRect.width, height: asked[1] ?? main.contentLayoutRect.height))
                 }
                 // APP_SNAPSHOT_SESSION=<name>: that session instead of the first.
                 let wanted = ProcessInfo.processInfo.environment["APP_SNAPSHOT_SESSION"]
@@ -67,11 +67,11 @@ enum Snapshot {
             }
             if only == nil || only?.contains("settings") == true {
                 let main = NSApp.windows.first { $0.canBecomeMain && !$0.isSheet }
-                // References shows an index offered for download: the seed's bwa index, as the list would offer one.
+                // References shows an index offered for download: the seed's bwa-mem4 index, as the list would offer one.
                 if let folder = model.sharedFolder(.reference) {
                     model.indexDownloads.override = IndexCatalog(indexes: ReferenceGuardian.fastaFiles(in: folder).map {
                         IndexCatalog.Entry(fasta: $0.lastPathComponent, fastaBytes: InputScanner.size($0), fastaMD5: "", engine: AlignerEngine.bwaMem.rawValue,
-                                           tool: "bwa", url: URL(fileURLWithPath: "/dev/null"), bytes: 3_100_000_000, sha256: "", files: [:])
+                                           tool: "bwa-mem4", url: URL(fileURLWithPath: "/dev/null"), bytes: 3_100_000_000, sha256: "", files: [:])
                     })
                 }
                 openSettings()
@@ -123,7 +123,7 @@ enum Snapshot {
         model.selection = .session(session)
         await model.workspaceLoaded()
         func sheetWindow() -> NSWindow? { NSApp.windows.first { $0.isSheet && $0.isVisible } }
-        if only?.contains("at-work") ?? false { await atWorkGIF(model: model, session: session, dir: dir) }
+        if only?.contains("at-work") ?? false { await atWork(model: model, dir: dir) }
         // source-gone / source-back: the kit's Source folder taken away (its disk unplugged, the folder deleted), then put back
         // at its path: the page says it is gone, then reads it again by itself (no Change… needed).
         if only?.contains("source-gone") ?? false, let folder = model.selectedSession?.folders[.input]?.url,
@@ -132,7 +132,11 @@ enum Snapshot {
             try? FileManager.default.removeItem(at: aside)
             if (try? FileManager.default.moveItem(at: folder, to: aside)) != nil {
                 try? await Task.sleep(for: .seconds(4))
-                capture(to: "\(dir)/source-gone-light.png", window: main)
+                for mode in ["dark", "light"] {
+                    NSApp.appearance = NSAppearance(named: mode == "light" ? .aqua : .darkAqua)
+                    try? await Task.sleep(for: .seconds(0.8))
+                    capture(to: "\(dir)/source-gone-\(mode).png", window: main)
+                }
                 print("SOURCE-GONE inputs \(model.workspace?.inputs.count ?? -1)")
                 try? FileManager.default.moveItem(at: aside, to: folder)
                 try? await Task.sleep(for: .seconds(8))
@@ -231,7 +235,7 @@ enum Snapshot {
                     sheet.title = "Export Health Report"
                     sheet.contentView = NSHostingView(rootView: NavigationStack {
                         ExportHealthReportSheet(document: document, sessionID: session.id, folder: HealthReportWindow.defaultFolder(session)) { _ in }
-                    }.environment(model))
+                    }.environment(model).themed())
                     sheet.center()
                     sheet.makeKeyAndOrderFront(nil)
                     try? await Task.sleep(for: .seconds(1.2))
@@ -243,14 +247,13 @@ enum Snapshot {
             model.withdrawHealthConsent(session)
             FileResults.remove("health", for: source.url)
         }
-        // haplo-header: the session header once a Y and an mtDNA haplogroup are found (yleaf only, no YFull tree).
+        // haplo-header: the session header once a Y and an mtDNA haplogroup are found (the chip's level too).
         if only?.contains("haplo-header") ?? true, let workspace = model.workspace, let source = model.statsStore.current(workspace) {
-            let y = YHaplogroup(haplogroup: "E1b1b1a1b1a", short: "E-V13", notBelow: ["L17"], quality: 0.99, deepest: "E1b1b1a1b1a", calledMarkers: 64161, derivedMarkers: 1262)
-            var shown = HaplogroupResults(y: y, mt: MTHaplogroup(haplogroup: "N1a1a1a1", quality: 0.91, variants: 38))
+            var shown = HaplogroupResults(mt: MTHaplogroup(haplogroup: "N1a1a1a1", quality: 0.91, variants: 38))
             shown.yfull = YFullHaplogroup(branch: "E-Y328283", path: ["E-V13", "E-Z1057", "E-Y328283"], derived: 36, ancestral: 0, pathAgreement: 0.97,
                                           notIn: [], unread: 0, tmrca: 200, treeVersion: "14.06.0")
             shown.chip = "23andMe v5"
-            shown.yChip = y
+            shown.yChip = YChipLevel("E-V13")
             // The mitochondrion on YFull's MTree, and the chip's name haplogrep gave on PhyloTree: "N1a1a1>N1a1a1a1".
             shown.mtYFull = try? JSONDecoder().decode(YFullMTHaplogroup.self, from: JSONSerialization.data(withJSONObject: [
                 "branch": "N1a1a1a1", "treeVersion": "1.04", "derived": 38, "ancestral": 0, "notIn": [String](), "walk": YFullMTHaplogroup.currentWalk,
@@ -283,7 +286,7 @@ enum Snapshot {
                 model.showsEditSheet = false
                 try? await Task.sleep(for: .seconds(0.6))
             }
-            if only?.contains("stats-sheet") ?? true {
+            if (only?.contains("stats-sheet") ?? true), let kit = model.workspace, !StatsSource.all(kit).isEmpty {
                 for _ in 0..<50 where model.statsStore.stats.isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
                 model.statsStore.showsTable = true
                 try? await Task.sleep(for: .seconds(1))
@@ -385,22 +388,35 @@ enum Snapshot {
                 }
                 let regions = Pipelines.genomeRegions(contigs)
                 let rows: [(String, Int)] = [("T2T", 40), ("GRCh38", 90), ("GRCh37", 130), ("hg19", regions.count)]
+                // APP_SNAPSHOT_REFERENCE=<folder>: the strips take the real bases of the FASTAs there (read only).
+                if let folder = ProcessInfo.processInfo.environment["APP_SNAPSHOT_REFERENCE"], !folder.isEmpty {
+                    ReferenceBases.shared.folder = { URL(fileURLWithPath: folder) }
+                    for row in rows { _ = ReferenceBases.shared.bases(assembly: row.0, chromosome: "1") }
+                    for _ in 0..<50 where ReferenceBases.shared.bases(assembly: "T2T", chromosome: "1") == nil {
+                        try? await Task.sleep(for: .seconds(0.2))
+                    }
+                }
                 let view = VStack(alignment: .leading, spacing: Space.md) {
                     ForEach(rows, id: \.0) { row in
                         let map = GenomeProgress.pieces(regions, contigs: contigs, finished: row.1, parallel: 12, assembly: row.0)
                         VStack(alignment: .leading, spacing: Space.xs) {
                             Text("\(row.0) · \(map.currentText.map { "reading \($0)" } ?? "done")").font(.callout)
+                            // Above the genome strip the run's share in its build's colour, as the run card draws it.
                             ProgressView(value: Double(row.1) / Double(regions.count)).tint(ReferenceBuild(text: row.0)?.color)
                             GenomeStrip(genome: map)
                         }
                     }
+                    // Every kind of test, as a row of Previous Kits and as the header draw them.
+                    ForEach([false, true], id: \.self) { large in
+                        HStack(spacing: Space.sm) {
+                            ForEach([("WGS", TestKind.genome), ("lpWGS", .lowPass), ("Chip", .chip), ("Big Y-700", .yOnly(.grch38)), ("Strelka", .yOnly(.t2t)), ("Y cut", .yOnly(nil)), ("Capture", .capture), ("WGS", .cutOut), ("WGS", .mixed)], id: \.1) { text, kind in
+                                TestKindLabel(text: text, kind: kind, large: large).fixedSize()
+                            }
+                        }
+                    }
                 }
                 .overlay(alignment: .topTrailing) {
-                    // The tests' colours beside the builds', as TestKindBadge draws them.
                     HStack(spacing: Space.xs) {
-                        ForEach([("WGS", TestKind.genome), ("WGS", .lowPass), ("Chip", .chip), ("Big Y-700", .onBuild(.grch38)), ("Capture", .capture), ("Strelka", .onBuild(.t2t)), ("WGS", .mixed), ("WGS", .cutOut)], id: \.1) { text, kind in
-                            Text(text).font(.caption2.weight(.bold)).foregroundStyle(Palette.test(kind))
-                        }
                         ForEach(ReferenceBuild.allCases, id: \.self) { BuildTag(build: $0) }
                     }
                     .padding(Space.margin)
@@ -455,6 +471,20 @@ enum Snapshot {
                 about?.close()
                 try? await Task.sleep(for: .seconds(0.6))
             }
+            // shortcuts: the Keyboard Shortcuts window, one command with its own keys and one refused the keys typed.
+            if only?.contains("shortcuts") ?? true {
+                ShortcutRow.all().first { $0.title == "Keyboard Shortcuts…" }?.run()
+                MenuKeys.shared.set(MenuKey("j"), for: "Open Kit…")
+                KeyRecorder.shared.start("New Session")
+                KeyRecorder.shared.problem = "⌘J is “Open Kit…”. Type other keys, or Esc."
+                try? await Task.sleep(for: .seconds(1))
+                let window = NSApp.windows.first { $0.isVisible && $0.title == "Keyboard Shortcuts" }
+                capture(to: "\(dir)/shortcuts-\(mode).png", window: window)
+                KeyRecorder.shared.stop()
+                MenuKeys.shared.resetAll()
+                window?.close()
+                try? await Task.sleep(for: .seconds(0.6))
+            }
             if only?.contains("uninstall-sheet") ?? true {
                 model.showsUninstall = true
                 try? await Task.sleep(for: .seconds(1))
@@ -494,6 +524,22 @@ enum Snapshot {
                 capture(to: "\(dir)/kitstable-sheet-\(mode).png", window: sheetWindow())
                 model.showsKitsTable = false
                 try? await Task.sleep(for: .seconds(0.6))
+            }
+            // Best of Each Test, as its popover shows it, and the sheet that names a person's kits.
+            if only?.contains("person-best") ?? false, let named = model.sessions.compactMap({ model.kitCard(for: $0)[.person] }).first {
+                let kits = model.kits(of: named)
+                model.namingPerson = kits.map(\.id)
+                try? await Task.sleep(for: .seconds(1))
+                capture(to: "\(dir)/person-name-\(mode).png", window: sheetWindow())
+                model.namingPerson = nil
+                try? await Task.sleep(for: .seconds(0.6))
+                let view = PersonBestView(name: named, best: model.best(of: kits)) { _ in }.environment(model).themed()
+                    .background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, mode == "light" ? .light : .dark)
+                let renderer = ImageRenderer(content: view)
+                renderer.scale = 2
+                if let image = renderer.cgImage {
+                    try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/person-best-\(mode).png"))
+                }
             }
             // Make's three sheets: fastq-sheet, bam-sheet, export-sheet.
             for sheet in MakeSheet.allCases where only?.contains("\(sheet.rawValue)-sheet") ?? true {
@@ -583,17 +629,18 @@ enum Snapshot {
     /// permission for the app that started this one (your terminal, or Claude).
     /// Without it, falls back to drawing the view hierarchy, which leaves
     /// sidebars and glass blank.
-    /// at-work: GenACGT at work as a person sees it (6 December 2026, the person's wish: one picture, in the program, not
-    /// the Dock and the chromosomes apart): the main window on a desktop while a GRCh38 build reads the genome, its run card's
-    /// chromosomes filling in orange, and below it a Dock whose GenACGT icon sequences its ladder, then comes to rest on
-    /// A C G T as the build ends (at-work.gif). The window is the real one, captured frame by frame while a stand-in run's
-    /// progress is set for each frame; the Dock and the desktop are drawn around it (no wallpaper of Apple's).
+    /// at-work: what `tools/readme_picture.sh` makes the README's picture and GIF of (24 December 2026, the person's choice of one
+    /// picture for all): the main window while a T2T build goes, one kit of every kind of test under it, the Live Activity's
+    /// card and the Dock. The window is the real one and the card's words are what the app would send; the run is posed
+    /// (`RunController.pose`), so its times are those of a whole genome and not of a stand-in that takes six seconds. Written to
+    /// `at-work/`: window-<light|dark>-NNN.png, dock-NNN.png, frames.json.
     @MainActor
-    private static func atWorkGIF(model: AppModel, session first: UUID, dir: String) async {
-        NSApp.appearance = NSAppearance(named: .aqua)
-        guard let window = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) else { return }
-        window.setContentSize(NSSize(width: 1080, height: 760))
-        window.center()
+    private static func atWork(model: AppModel, dir: String) async {
+        guard let window = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }),
+              let kit = model.sessions.first(where: { $0.name == SeedData.atWorkKit }) else { print("SNAPSHOT at-work needs APP_SEED_AT_WORK=1"); return }
+        let folder = "\(dir)/at-work"
+        try? FileManager.default.removeItem(atPath: folder)
+        try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
         // The bottom bar names the YFull trees the haplogroups are read with: in the test store, the versions the app ships.
         if let shipped = model.tools.haplogroupData {
             let data = model.yfull.data
@@ -603,83 +650,131 @@ enum Snapshot {
                 try? FileManager.default.copyItem(at: from, to: to)
             }
         }
-        // A seed kit whose haplogroups are found (the title bar shows them), not one with problems to show.
-        var session = first
-        if let pilot = model.sessions.first(where: { $0.name.contains("NA12878") }) {
-            session = pilot.id
-            model.selection = .session(pilot.id)
-            await model.workspaceLoaded()
-            try? await Task.sleep(for: .seconds(1))
-        }
-        let lengths = [248_956_422, 242_193_529, 198_295_559, 190_214_555, 181_538_259, 170_805_979, 159_345_973, 145_138_636, 138_394_717,
-                       133_797_422, 135_086_622, 133_275_309, 114_364_328, 107_043_718, 101_991_189, 90_338_345, 83_257_441, 80_373_285,
-                       58_617_616, 64_444_167, 46_709_983, 50_818_468, 156_040_895, 57_227_415, 16_569]
-        let contigs = zip(BuildDetector.primaryOrder, lengths).map { Contig(name: "chr" + $0.0, length: $0.1) }
-        let regions = Pipelines.genomeRegions(contigs)
-        // The frame's share of the genome, set by the loop below and shown by the run as it would show a build's.
-        let shown = OSAllocatedUnfairLock(initialState: 0)
-        let total = regions.count
-        var plan = PipelinePlan(kind: .prepare, title: "Build GRCh38 with minibwa", steps: [
-            PipelineStep("Align PersonA's reads with minibwa", .task { context in
-                var last = -1
-                while last < total {
-                    let done = shown.withLock { $0 }
-                    if done != last {
-                        last = done
-                        context.progress(Double(done) / Double(total), "reading the genome",
-                                         genome: GenomeProgress.pieces(regions, contigs: contigs, finished: done, parallel: 12, assembly: "GRCh38"))
-                    }
-                    try await Task.sleep(for: .milliseconds(40))
-                }
-            }, weight: 1),
-        ], outputs: [], environment: [:], workingDirectory: URL(fileURLWithPath: "/tmp"), logURL: URL(fileURLWithPath: "/tmp/genacgt-snapshot-at-work.log"))
-        plan.reference = "GRCh38"
-        model.runs.start(plan, session: session)
-        try? await Task.sleep(for: .seconds(2))
-        // The page down to its run card, where the chromosomes fill.
-        func scrollToEnd(_ view: NSView) {
-            for sub in view.subviews {
-                if let scroll = sub as? NSScrollView, let page = scroll.documentView,
-                   page.frame.height > scroll.contentView.bounds.height + 40, scroll.frame.height > 200 {
-                    page.scroll(NSPoint(x: 0, y: page.isFlipped ? page.frame.height - scroll.contentView.bounds.height : 0))
-                }
-                scrollToEnd(sub)
-            }
-        }
-        if let content = window.contentView { scrollToEnd(content) }
-        try? await Task.sleep(for: .seconds(0.8))
+        model.selection = .session(kit.id)
+        await model.workspaceLoaded()
+        let asked = ["APP_SNAPSHOT_WIDTH", "APP_SNAPSHOT_HEIGHT"].map { ProcessInfo.processInfo.environment[$0].flatMap(Double.init) }
+        window.setContentSize(NSSize(width: asked[0] ?? 1120, height: asked[1] ?? 800))
+        window.center()
+        // Active steps aside in the title bar while the Live Activity shows, as it does here.
+        LiveActivityState.shared.isShowing = true
+        defer { LiveActivityState.shared.isShowing = false }
 
-        let pace = 0.08, fill = 6.0
-        let landing = DockReading.Landing(stoppingAt: fill)
-        let times = (0..<Int(((landing.ends + 1.2) / pace).rounded())).map { Double($0) * pace }
+        // The steps of a whole build as Build CRAM makes them, each with the minutes it takes on a 30x genome.
+        let minutes = [31.0, 8.0, 2.0]
+        let steps = zip(["Align with minibwa", "Sort, mark duplicates, and write the CRAM", "Measure coverage and name the files"], minutes)
+            .map { PipelineStep($0, .task { _ in }, weight: $1 * 60) }
+        var plan = PipelinePlan(kind: .align, title: "Build T2T CRAM with minibwa", steps: steps, outputs: [], environment: [:],
+                                workingDirectory: URL(fileURLWithPath: "/tmp"), logURL: URL(fileURLWithPath: "/tmp/genacgt-snapshot-at-work.log"))
+        plan.reference = "T2T"
+        let reads = SeedData.atWorkPairs * 2
+        let pose = { (share: Double) -> RunController.Active in
+            // Where the whole build is at that share of its time.
+            let gone = share * minutes.reduce(0, +) * 60
+            var index = 0, before = 0.0
+            while index < steps.count - 1, before + minutes[index] * 60 <= gone { before += minutes[index] * 60; index += 1 }
+            let part = min(1, (gone - before) / (minutes[index] * 60))
+            let started = Date.now.addingTimeInterval(-gone)
+            var active = RunController.Active(record: RunRecord(sessionID: kit.id, kind: .align, title: plan.title, startedAt: started), plan: plan, stepCount: steps.count)
+            active.stepIndex = index
+            active.stepTitle = steps[index].title
+            active.learned = steps.map { _ in 1 }
+            active.completedSeconds = before
+            active.clock = StepClock(started: started)
+            active.clock.nextStep(at: started.addingTimeInterval(before))
+            active.progress = RunProgress(fraction: part, detail: index == 0 ? "\(Int(Double(reads) * part).formatted()) of \(reads.formatted()) reads aligned" : nil)
+            return active
+        }
+
+        // The build in six seconds, its kit's haplogroups read after it, and the Dock's strand at rest on the icon's own letters.
+        let pace = 0.1, build = 6.4, answers = [("Y", "R-FGC5494", 1.0), ("mtDNA", "H1a1", 2.2)], beat = 0.7, end = 6.4 + 5.2
+        let landing = DockReading.Landing(stoppingAt: end)
+        let times = (0..<Int(((landing.ends + 1.4) / pace).rounded())).map { Double($0) * pace }
         let strand = DockReader.strand(haplogroupData: model.tools.haplogroupData)
         let dock = DockReader.pictures(icon: DockReader.appIcon, size: 128, at: times, strand: strand, landing: landing).dropLast()
-        let shot = "/tmp/genacgt-at-work-frame.png"
-        var windowImage: CGImage?
-        var frames: [CGImage] = []
-        for (i, time) in times.enumerated() {
-            if time <= fill || windowImage == nil {
-                shown.withLock { $0 = min(total, Int((Double(total) * time / fill).rounded())) }
-                try? await Task.sleep(for: .milliseconds(160))
-                captureQuietly(window, to: shot)
-                if let image = NSImage(contentsOfFile: shot)?.cgImage(forProposedRect: nil, context: nil, hints: nil) { windowImage = image }
+        for (i, picture) in dock.enumerated() {
+            try? picture.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(folder)/dock-\(number(i)).png"))
+        }
+        let modes = (ProcessInfo.processInfo.environment["APP_SNAPSHOT_MODES"] ?? "light,dark").split(separator: ",").map(String.init)
+        var frames: [AtWorkFrame] = []
+        for mode in modes {
+            NSApp.appearance = NSAppearance(named: mode == "light" ? .aqua : .darkAqua)
+            frames = []
+            var last: String?
+            model.runs.pose(pose(0))
+            try? SeedData.atWorkFacts(kit.id, found: false, in: model.vault)
+            model.reload()
+            try? await Task.sleep(for: .seconds(1.5))
+            var isFound = false
+            for (i, time) in times.enumerated() {
+                let share = time / build
+                var frame = AtWorkFrame(time: time)
+                if share < 1 {
+                    model.runs.pose(pose(share))
+                } else if model.runs.active != nil {
+                    model.runs.pose(nil)
+                }
+                #if canImport(ActivityKit, _version: 313)
+                if #available(macOS 27.3, *) {
+                    // The strand's own pace on the card, and what the app would say at this moment.
+                    let flow = time * LiveGroup.fastest
+                    var state: WorkAttributes.ContentState?
+                    if share < 1, let activity = model.baseActivity(at: .now) {
+                        state = WorkLiveActivity.state(of: activity, now: .now)
+                        frame.left = activity.left
+                    } else if share >= 1 {
+                        state = WorkAttributes.ContentState(kind: "Haplogroup", title: "Haplogroups", short: "Y mt", kit: SeedData.atWorkKitID, build: ReferenceBuild.t2t.rawValue,
+                                                            outcome: time < end ? .running : .done)
+                        state?.answers = answers.map { name, value, at in
+                            var answer = WorkAttributes.Answer(name: name)
+                            let since = time - build - at
+                            if since >= 0 { answer.value = value; answer.out = min(answer.all, Int(since / beat)) }
+                            return answer
+                        }
+                    }
+                    state?.flow = min(flow, end * LiveGroup.fastest)
+                    state?.flowing = time < end
+                    frame.card = state.flatMap { try? JSONEncoder().encode($0) }
+                }
+                #endif
+                if !isFound, time >= build + answers[1].2 {
+                    isFound = true
+                    try? SeedData.atWorkFacts(kit.id, found: true, in: model.vault)
+                    model.reload()
+                }
+                // The window stands still while the haplogroups come out on the card.
+                if share < 1.1 || last == nil || (time >= build + answers[1].2 && time < build + answers[1].2 + 0.35) {
+                    try? await Task.sleep(for: .milliseconds(180))
+                    let name = "window-\(mode)-\(number(i)).png"
+                    captureQuietly(window, to: "\(folder)/\(name)")
+                    if FileManager.default.fileExists(atPath: "\(folder)/\(name)") { last = name }
+                }
+                frame.window = last.map { $0.replacingOccurrences(of: "-\(mode)-", with: "-MODE-") }
+                frame.dock = "dock-\(number(min(i, dock.count - 1))).png"
+                frames.append(frame)
             }
-            guard let windowImage, i < dock.count, let icon = dock[dock.index(dock.startIndex, offsetBy: i)].cgImage else { continue }
-            if let frame = desktopFrame(window: windowImage, dockIcon: icon) { frames.append(frame) }
+            model.runs.pose(nil)
         }
-        shown.withLock { $0 = total }
-        try? await Task.sleep(for: .seconds(1))
-        try? FileManager.default.removeItem(atPath: shot)
-        let path = "\(dir)/at-work.gif"
-        guard let gif = CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL, UTType.gif.identifier as CFString, frames.count, nil) else { return }
-        CGImageDestinationSetProperties(gif, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
-        for frame in frames {
-            CGImageDestinationAddImage(gif, frame, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: pace]] as CFDictionary)
-        }
-        if CGImageDestinationFinalize(gif) { print("SNAPSHOT \(path) (\(frames.count) frames)") }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        try? encoder.encode(frames).write(to: URL(fileURLWithPath: "\(folder)/frames.json"))
+        print("SNAPSHOT \(folder) (\(frames.count) frames)")
     }
 
-    /// The window as screencapture takes it, with its shadow, no sound or log line.
+    /// One moment of the README's GIF, for `tools/readme_scene.swift`.
+    private struct AtWorkFrame: Encodable {
+        var time: Double
+        /// The window's picture, MODE standing for light or dark.
+        var window: String?
+        var dock: String?
+        /// The run's seconds left, and the Live Activity's state as JSON.
+        var left: Double?
+        var card: Data?
+    }
+
+    private static func number(_ i: Int) -> String { String(format: "%03d", i) }
+
+    /// The window as screencapture takes it, with its shadow, no sound or log line; without Screen Recording permission, or on a
+    /// locked Mac, drawn from its views.
     private static func captureQuietly(_ window: NSWindow, to path: String) {
         try? FileManager.default.removeItem(atPath: path)
         let shot = Process()
@@ -687,49 +782,10 @@ enum Snapshot {
         shot.arguments = ["-x", "-l", String(window.windowNumber), path]
         try? shot.run()
         shot.waitUntilExit()
-    }
-
-    /// One frame of the desktop: a plain gradient, the window high in the middle, and a Dock along the bottom with a few of
-    /// macOS's own apps and GenACGT's icon at work, its running dot below it. 960 points wide, drawn at 1x for the GIF's size.
-    private static func desktopFrame(window: CGImage, dockIcon: CGImage) -> CGImage? {
-        let width = 960, height = 700
-        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        context.interpolationQuality = .high
-        let colors = [CGColor(srgbRed: 0.42, green: 0.55, blue: 0.78, alpha: 1), CGColor(srgbRed: 0.74, green: 0.66, blue: 0.80, alpha: 1)] as CFArray
-        if let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: colors, locations: [0, 1]) {
-            context.drawLinearGradient(gradient, start: CGPoint(x: 0, y: CGFloat(height)), end: CGPoint(x: CGFloat(width), y: 0), options: [])
-        }
-        // The window (captured at 2x with its shadow), scaled to fit above the Dock.
-        let scale = min(Double(width - 60) / Double(window.width), Double(height - 130) / Double(window.height))
-        let w = Double(window.width) * scale, h = Double(window.height) * scale
-        context.draw(window, in: CGRect(x: (Double(width) - w) / 2, y: 104, width: w, height: h))
-        // The Dock: a light, rounded shelf with Finder, Safari, Mail, Notes, System Settings, then GenACGT.
-        let apps = ["/System/Library/CoreServices/Finder.app", "/Applications/Safari.app", "/System/Applications/Mail.app",
-                    "/System/Applications/Notes.app", "/System/Applications/System Settings.app"]
-        let icon = 56.0, gap = 8.0, count = Double(apps.count + 1)
-        let shelfWidth = count * icon + (count + 1) * gap + 10
-        let shelf = CGRect(x: (Double(width) - shelfWidth) / 2, y: 14, width: shelfWidth, height: icon + 2 * gap + 6)
-        context.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.42))
-        context.addPath(CGPath(roundedRect: shelf, cornerWidth: 20, cornerHeight: 20, transform: nil))
-        context.fillPath()
-        context.setStrokeColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.55))
-        context.setLineWidth(1)
-        context.addPath(CGPath(roundedRect: shelf.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 20, cornerHeight: 20, transform: nil))
-        context.strokePath()
-        var x = shelf.minX + gap + 5
-        let y = shelf.minY + gap + 4
-        for app in apps {
-            if let image = NSWorkspace.shared.icon(forFile: app).cgImage(forProposedRect: nil, context: nil, hints: nil) {
-                context.draw(image, in: CGRect(x: x, y: y, width: icon, height: icon))
-            }
-            x += icon + gap
-        }
-        context.draw(dockIcon, in: CGRect(x: x, y: y, width: icon, height: icon))
-        // The running app's dot.
-        context.setFillColor(CGColor(srgbRed: 0.15, green: 0.15, blue: 0.18, alpha: 0.8))
-        context.fillEllipse(in: CGRect(x: x + icon / 2 - 2, y: shelf.minY + 3, width: 4, height: 4))
-        return context.makeImage()
+        guard !FileManager.default.fileExists(atPath: path), let view = window.contentView?.superview ?? window.contentView,
+              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
     }
 
     private static func capture(to path: String, window: NSWindow? = nil) {

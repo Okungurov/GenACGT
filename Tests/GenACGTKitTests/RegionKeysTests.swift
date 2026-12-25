@@ -35,17 +35,14 @@ struct RegionKeysTests {
 
     @Test("The extra Y sites from positions alone are the markers' ones, lifted to GRCh37 too")
     func extraSitesFromPositions() {
-        let yleaf = [YMarker(name: "M1", haplogroup: "A", position: 2_781_404, ancestral: "G", derived: "C"),
-                     YMarker(name: "M2", haplogroup: "B", position: 0, ancestral: "A", derived: "G")]
         let yfull = [YFullMarker(node: 1, name: "Y1", position: 2_781_442, ancestral: "C", derived: "T"),
                      YFullMarker(node: 2, name: "Y2", position: 2_781_404, ancestral: "G", derived: "C"),
                      YFullMarker(node: 3, name: "Y3", position: 9_000_000, ancestral: "A", derived: "T")]
         let chain = ChainFile(text: "chain 100 chrY 57227415 + 2000000 3000000 chrY 59373566 + 2100000 3100000 1\n1000000\n")
         for build in [GenomeBuild.grch38, .grch37, .t2t] {
-            let old = VCFPanel.extraSites(build: build, mitochondrionLength: 16_569, yleaf: yleaf, yfull: yfull,
+            let old = VCFPanel.extraSites(build: build, mitochondrionLength: 16_569, yfull: yfull,
                                           chainHg38ToHg19: build == .grch37 ? chain : nil)
-            let new = VCFPanel.extraSites(build: build, mitochondrionLength: 16_569, yleafPositions: yleaf.map(\.position),
-                                          yfullPositions: yfull.map(\.position), chainHg38ToHg19: build == .grch37 ? chain : nil)
+            let new = VCFPanel.extraSites(build: build, mitochondrionLength: 16_569, yfullPositions: yfull.map(\.position), chainHg38ToHg19: build == .grch37 ? chain : nil)
             #expect(new.map(\.chrom) == old.map(\.chrom))
             #expect(new.map(\.position) == old.map(\.position))
         }

@@ -22,8 +22,6 @@ struct Theme: Identifiable, Hashable {
 
     /// For `.tint`. nil keeps the system accent.
     var tint: Color? { shades.map { Color(hex: $0.base) } }
-    /// The flat accent color.
-    var accent: Color { tint ?? .accentColor }
     /// Accent-colored text and symbols on a plain or tinted background: the
     /// deep shade in light mode, the light shade in dark mode, so both read.
     var accentText: Color { shades.map { Color(light: $0.deep, dark: $0.light) } ?? .accentColor }
@@ -93,13 +91,11 @@ final class ThemeStore {
 
 /// Accent tokens for views. Never hard-code an accent hex in a view.
 enum Palette {
-    static var accent: Color { ThemeStore.shared.theme.accent }
     static var accentText: Color { ThemeStore.shared.theme.accentText }
-    static var onAccent: Color { ThemeStore.shared.theme.onAccent }
 }
 
 extension View {
-    /// Applies the chosen accent to everything below. Put it on every scene's root.
+    /// Applies the chosen accent and type (`TypeStore`) to everything below. Put it on every scene's root.
     func themed() -> some View {
         modifier(Themed())
     }
@@ -109,7 +105,7 @@ private struct Themed: ViewModifier {
     private var store = ThemeStore.shared
 
     func body(content: Content) -> some View {
-        content.tint(store.theme.tint)
+        content.tint(store.theme.tint).buttonStyle(OwnButton()).modifier(OwnBody())
     }
 }
 

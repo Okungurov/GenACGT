@@ -10,10 +10,10 @@
 #   markdup samtools markdup of the sorted part, once
 #
 #   tools/bench_build.sh <bam-or-cram> --reference GRCh38.fa [--region chr20] [--threads "4 6 8 10"]
-#                        [--sort-threads "4 8"] [--sort-memory "256M 512M 768M"] [--beside 8] [--engine minibwa|bwa]
+#                        [--sort-threads "4 8"] [--sort-memory "256M 512M 768M"] [--beside 8] [--engine minibwa|bwa-mem4]
 #                        [--nice 0|10] [--temp DIR] [--out FILE] [--samtools PATH] [--aligner PATH]
 #
-# --reference  the FASTA the build aligns to, with its minibwa index (.mbw, .l2b) or bwa's beside it. A CRAM is read with it too
+# --reference  the FASTA the build aligns to, with its minibwa index (.mbw, .l2b) or bwa-mem4's beside it. A CRAM is read with it too
 #              (--source-reference for a CRAM made on another FASTA).
 # --region     the slice: a chromosome of the file. chr20 is about 2% of a genome (a 30x kit: about 20 million pairs, a few minutes
 #              per setting); chr1 about 8%.
@@ -40,8 +40,8 @@ done
 [ -x "$samtools" ] && [ -x "$aligner" ] || { echo "no samtools or $engine at $bin"; exit 2; }
 case "$engine" in
   minibwa) [ -f "$ref.mbw" ] && [ -f "$ref.l2b" ] || { echo "no minibwa index beside $ref (.mbw, .l2b)"; exit 2; };;
-  bwa) [ -f "$ref.bwt" ] || { echo "no bwa index beside $ref"; exit 2; };;
-  *) echo "--engine minibwa or bwa"; exit 2;;
+  bwa-mem4) [ -f "$ref.bwt.2bit.64" ] || { echo "no bwa-mem4 index beside $ref"; exit 2; };;
+  *) echo "--engine minibwa or bwa-mem4"; exit 2;;
 esac
 [ -n "$srcref" ] || srcref="$ref"
 

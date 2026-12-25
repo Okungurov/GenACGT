@@ -18,7 +18,7 @@ Only requests for public data, made when you ask for them, when a kit you open n
 The server that answers sees your IP address and what was asked for, as with any download, and is told nothing about a
 kit.
 
-- Downloads in Settings › References and Settings › Health: reference genomes and aligner indexes (Zenodo, NCBI, EBI,
+- Downloads in Settings › Genomes and Settings › Health: reference genomes and aligner indexes (Zenodo, NCBI, EBI,
   UCSC, the T2T Consortium on AWS, the NCI GDC), the YFull and YBrowse data, ClinVar, PharmCAT and its Java (GitHub,
   Adoptium), Cyrius (the Python Package Index), AlphaMissense (Zenodo).
 - The reference genome a kit's BAM or CRAM is aligned to, when the Reference Genome folder doesn't have it: fetched by

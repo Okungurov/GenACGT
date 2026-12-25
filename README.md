@@ -6,15 +6,16 @@
 </h1>
 
 **[Download GenACGT](https://github.com/Okungurov/GenACGT/releases/latest)**: on the release page, under Assets, choose
-`GenACGT-<version>.zip` (about 27 MB; it unpacks to GenACGT.app). The green Code button and "Source code (zip)" give
+`GenACGT-<version>.zip` (about 34 MB; it unpacks to GenACGT.app). The green Code button and "Source code (zip)" give
 the source, not the app. With Homebrew, see [Install](#install). Needs a Mac with Apple silicon and macOS 26 or later.
 
-> **Beta.** GenACGT 26.1 is a beta: it works on the kits it was tried on, but not yet on many Macs or many labs' files.
+> **Beta.** GenACGT is a beta: it works on the kits it was tried on, but not yet on many Macs or many labs' files.
 > Check what matters against another tool, and report what goes wrong in [Issues](https://github.com/Okungurov/GenACGT/issues).
 
 GenACGT is a native macOS app for whole-genome sequencing (WGS) kits. You point it at a lab's files, and it
 measures what they hold: coverage, sex, quality, the Y and mitochondrial haplogroups, and known health variants.
-It builds reference-aligned BAMs and makes the raw-data files that genealogy services take.
+It aligns the reads to a reference genome, keeps the result as a CRAM (about half a BAM's size), and makes the
+raw-data files that genealogy services take.
 
 It runs only on your Mac. There is no server and no account, and GenACGT uploads nothing. The results sit in one
 local database, and the files it makes sit beside your kit.
@@ -22,42 +23,34 @@ local database, and the files it makes sit beside your kit.
 ## What it looks like
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/health-report-dark.png">
-  <img alt="The Health Report window: findings with their sources, and medicines as the guidelines word them" src="docs/images/health-report-light.png" width="680">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/at-work-dark.png">
+  <img alt="GenACGT building a T2T CRAM: the Live Activity's card with the time left, the kit's window with the run, previous kits of every kind of test under it, and the Dock" src="docs/images/at-work-light.png" width="760">
 </picture>
 
-The Health Report window, which you turn on yourself in Settings › Health. The kit is a public example (GIAB's HG002)
-and the findings in the picture are made up to show the layout, not a real person's results. Every line names its
-source and links to it; the medicines are the CPIC and DPWG guidelines' words, not GenACGT's advice.
+A build at work, with made-up kits: the kit's own page with its files and the run, and under it the kits you opened
+before. GenACGT reads whole genomes, low-pass genomes, Big Y, chip files, and ancient-DNA capture kits. One person's
+tests stand together under their name, with the best answer of each. The window's frame and the run wear the build's
+colour: T2T red, GRCh38 orange, GRCh37 blue.
 
-### Your kits stay yours
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/kits-family-dark.png">
-  <img alt="Kits: a made-up family, a low-pass genome, a Big Y-700 and an ancient-DNA capture kit, each kept as a card in the local database" src="docs/images/kits-family-light.png" width="680">
-</picture>
-
-Every kit you open becomes a card in a database on your own Mac: lab, kit ID, build, coverage, haplogroups. The card
-stays when the big files go to cold storage (an archive disk, or a CRAM kept elsewhere), so the kit is still there,
-and its health report can still be updated. The kits above are made up (Test 1 and 2 a father and son; then a
-low-pass genome, a Big Y-700 and a skull's capture kit) to show that GenACGT reads these tests too.
+Every kit is kept in a database on your own Mac: lab, kit ID, build, coverage, haplogroups. A kit stays in the list when
+its big files go to cold storage (an archive disk, or a CRAM kept elsewhere).
 
 ### At work
 
-<img alt="GenACGT building GRCh38: the run's card fills the chromosomes in orange while the Dock icon sequences its ladder, then comes to rest on A C G T as the build ends" src="docs/images/at-work.gif" width="760">
+<img alt="The same build from start to end: the bases run through the Live Activity and the Dock icon, the time left counts down, then the Y and mitochondrial haplogroups come out letter by letter" src="docs/images/at-work.gif" width="760">
 
-While GenACGT builds, a run's card fills the genome chromosome by chromosome in its build's colour (GRCh38 orange,
-T2T red, GRCh37 blue), and the Dock icon sequences its ladder at a pace that follows the Mac's load, coming to rest on
-the icon's own A C G T when the work ends. The bottom bar names the YFull trees the haplogroups are read with.
+The same build from start to end, sped up to a quarter of a minute. The Live Activity in the menu bar (macOS 27.3 and later) has the
+time left and the step it is at; the Dock icon sequences its ladder and comes to rest on the icon's own A C G T. After the
+build the haplogroups are read, and come out letter by letter. The bottom bar names the YFull trees they are read with.
 
 ## Requirements
 
 - macOS 26 or later, on Apple silicon (arm64).
-- Enough disk for the references and the work. A whole-genome BAM needs about 1 GB of temporary space per
-  gigabase of reads (about 100 GB for a 30x genome), besides the reads and the new BAM. Keep the temporary
-  folder (Temp) on the Mac's internal disk: some external SSDs (QLC ones) slow down once their cache is full,
+- Enough disk for the references and the work. A build of a 38.6x genome took 133 GB at its peak, its finished 60 GB
+  CRAM counted, besides the lab's own files. GenACGT says before a build when the disk is too full for it. Keep the
+  temporary folder (Temp) on the Mac's internal disk: some external SSDs (QLC ones) slow down once their cache is full,
   and a whole genome then sorts several times slower.
-- Memory: 16 GB builds, but slowly.
+- Memory: 16 GB is enough (How long it takes, below); with more, more runs side by side.
 - Optional: the Xcode Command Line Tools for Cyrius (CYP2D6), whose Python it uses. PharmCAT (medicine advice)
   runs on its own Java, which GenACGT downloads with it. GenACGT says what to install when it needs it.
 
@@ -72,9 +65,12 @@ the icon's own A C G T when the work ends. The bottom bar names the YFull trees 
   base quality, sex, and whether a sample holds more than one person's DNA. Each check says what it found and
   why it matters.
 - **Finds haplogroups.** The Y haplogroup is called on YFull's tree, and the mitochondrial one on YFull's
-  MTree. Both are kept with the kit and updated when the trees change.
-- **Builds alignments.** GRCh37, GRCh38, and T2T-CHM13 BAMs, with minibwa (or bwa mem where you choose it), and
-  a CRAM archive.
+  MTree, from the reads or from a whole-genome VCF. Both are kept with the kit and updated when the trees change.
+- **Builds alignments.** GRCh38 with minibwa, T2T-CHM13 with bwa-mem4 (or the
+  other where you choose it), from the lab's FASTQ, BAM, or CRAM, whatever genome that was aligned to, written straight
+  to a CRAM; hold Option (⌥) in the Build window for a BAM. A part of minibwa's work runs on the Mac's GPU where that was
+  measured to be faster, with the same reads in the same places. A build that was cut off (a crash, a flat battery) goes on from
+  what it had finished: the FASTQ lanes already aligned, or the parts of a lab's BAM or CRAM.
 - **Exports.** 23andMe v5 raw data, a GEDmatch file, a VCF in the panel's format, and a whole-genome VCF or gVCF
   for health reports. `docs/EXPORTS.md` says what each one is for and who takes it.
 - **Reports health, only if you turn it on.** GenACGT comes without ClinVar, PharmCAT, or AlphaMissense: you choose
@@ -83,6 +79,11 @@ the icon's own A C G T when the work ends. The bottom bar names the YFull trees 
   at ClinVar's sites, the medicine advice from PharmCAT, and AI predictions from AlphaMissense. Every finding
   says how sure it is. It is for research and education: it shows what public databases say about your genome,
   and it is not for medical decisions. A report is not a diagnosis: take it to a doctor or a genetic counsellor.
+- **Puts a person's tests together.** A whole genome, a chip, and a Big Y of one person stand as one group, with the
+  best answer of each test in one summary. GenACGT compares the kits' DNA on your Mac and asks when two look like the
+  same person, or when one name covers two people; it never joins them by itself.
+- **Shows its work.** On macOS 27.3 and later a build, a reading or an export stands in the menu bar as a Live Activity,
+  with what is being done, the time left, and the haplogroup as it is found.
 - **Keeps each kit's history.** What was added, read, found, moved, or sent to the Trash, and each haplogroup's
   change, with the date.
 
@@ -108,6 +109,20 @@ the health report reads ClinVar's, it finds 97.0% of the indels; the 3% it misse
 repeats) are the limit of the caller it uses, bcftools. A neural-network caller running on the Mac's GPU and Neural
 Engine is the next step for them. `docs/VALIDATION.md` has the method and the numbers.
 
+## How long it takes
+
+Whole builds to GRCh38, from the lab's file to a finished CRAM (aligned, sorted, duplicates marked), measured on
+24 December 2026, one run each:
+
+| Mac | Kit | From | Time |
+|---|---|---|---|
+| M5 Pro, 18 cores, 24 GB | 27.5x | FASTQ, 68 GB | 23 min |
+| M5 Pro, 18 cores, 24 GB | 38.6x | CRAM, 56 GB | 25 min |
+| M1 Pro, 10 cores, 16 GB | 25.8x | CRAM | 44 min |
+
+On both Macs a part of minibwa's work ran on the GPU. Another Mac takes its GPU only with 24 GB of memory or more and when
+GenACGT's own speed test (the Developer window, ⌥⌘,) shows a gain; else it aligns on the CPU. `docs/PERFORMANCE.md` has the steps.
+
 ## Built on the work of others
 
 GenACGT is a small app on top of decades of other people's work, given away to everyone. It would be nothing without
@@ -120,13 +135,18 @@ them. Thank you.
   his way in it, and read GenACGT's code through: his review of December 2026 made it safer and more exact, and his
   per-locus quality reference is the ground of how GenACGT judges the Y's markers.
 - **Heng Li**, for [bwa](https://github.com/lh3/bwa) and [minibwa](https://github.com/lh3/minibwa) (with Nils Homer),
-  which align every genome GenACGT builds, and **the samtools team** (Genome Research Ltd.) for
+  the beginning of every genome GenACGT builds, **Benjamin Demaille** for [bwa-mem4](https://github.com/IPNP-BIPN/bwa-mem4),
+  bwa mem's alignment in a fraction of its time, and **the samtools team** (Genome Research Ltd.) for
   [samtools, bcftools and htslib](https://www.htslib.org), through which every file is read, sorted and called.
+- **George Gaál** ([gecube](https://github.com/gecube)), for [samtools-rs](https://github.com/gecube/samtools-rs), a
+  port of samtools, bcftools and minibwa to Rust: every build and every reading runs on it now, with the same records
+  as the originals, and it is why they are this fast on a Mac. Every question put to George came back as a release.
+- **Brent Pedersen**, for [somalier](https://github.com/brentp/somalier), whose sites tell two tests of one person.
 - **[YFull](https://www.yfull.com)**, for the open [YTree](https://github.com/YFullTeam/YTree) and
   [MTree](https://github.com/YFullTeam/MTree), and **Thomas Krahn** ([YSEQ](https://www.yseq.net)) for
   [YBrowse](https://ybrowse.org): every haplogroup GenACGT names stands on them.
 - **Erasmus MC** (Arwin Ralf, Diego Montiel González, Kaiyin Zhong, Manfred Kayser) for
-  [yleaf](https://github.com/genid/Yleaf), whose method GenACGT's Y call is ported from; **Mannis van Oven** for
+  [yleaf](https://github.com/genid/Yleaf), which read GenACGT's Ys until December 2026; **Mannis van Oven** for
   [PhyloTree](https://www.phylotree.org) and the **haplogrep** team in Innsbruck for its
   [rCRS-oriented copy](https://github.com/genepi/phylotree-rcrs-17).
 - **The Telomere-to-Telomere Consortium** ([T2T-CHM13](https://github.com/marbl/CHM13)), **the Genome Reference
@@ -137,7 +157,7 @@ them. Thank you.
   ([AlphaMissense](https://zenodo.org/records/10813168)), **Orphanet** and **UniProt**, for what the health report
   reads; **[Genome in a Bottle](https://www.nist.gov/programs-projects/genome-bottle)** (NIST), for the truth sets
   that check it.
-- **Owen Earl** for [Jost](https://indestructibletype.com/Jost.html), the type of GenACGT's name.
+- **Owen Earl** for [Jost](https://indestructibletype.com/Jost.html), the type GenACGT is set in.
 
 `docs/CREDITS.md` lists every one of them with its authors, the paper to cite, and its licence; `Licenses/NOTICES.txt`
 travels inside the app. If you use GenACGT's results in your work, please cite the tools and data they come from.
@@ -159,7 +179,7 @@ turns it off), so Homebrew always knows the version you have. If Homebrew says t
 GenACGT is signed ad hoc, not with an Apple Developer ID, and is not notarized by Apple. Homebrew marks what a cask
 downloads as quarantined, and macOS would then refuse an app without Apple's signature until Open Anyway; GenACGT's
 cask takes that mark off the app it has just installed, since you asked for it with that command. GenACGT cannot be in
-the App Store at all, since it carries GPL-3 tools (bwa, minibwa) and installs PharmCAT and Cyrius when you ask for
+the App Store at all, since it installs PharmCAT and Cyrius when you ask for
 health reports.
 
 Installed earlier with `brew install okungurov/genacgt/genacgt` (the formula, in Homebrew's own folder)? Move to the
@@ -180,32 +200,36 @@ Or, in Terminal, take away the mark:
 xattr -dr com.apple.quarantine /Applications/GenACGT.app
 ```
 
-Each update of this kind is a new download and asks once more. The source and every build step are in this
-repository, so you can check what you run, or build it yourself (below): a build made on your Mac opens without this.
+From then on GenACGT updates itself from the release's zip, with no question from macOS. It takes only a zip signed with
+its author's own key (the `.zip.sig` beside it on the release page), so another file put there in its place is refused.
+
+The source and every build step are in this repository, so you can check what you run, or build it yourself (below): a
+build made on your Mac opens without this.
 
 ### From source
 
-samtools, bcftools and bwa are built first, from their release tarballs, into one prefix: the commands are in
+samtools and bcftools are built first, from their release tarballs, into one prefix: the commands are in
 `docs/TOOLS.md` (How they are built). Then:
 
 ```sh
 git clone https://github.com/Okungurov/GenACGT GenACGT
 cd GenACGT
 TOOL_PREFIX=$HOME/Library/Caches/genacgt-build/prefix-1.25 scripts/bundle_binaries.sh --open
-# builds minibwa from its pinned commit, copies the four tools into BundledResources, builds the app, installs it in /Applications
+# builds minibwa, bwa-mem4 and samtools-rs from their pinned commits, copies them and the other two into BundledResources,
+# builds the app, installs it in /Applications. bwa-mem4 and samtools-rs need Rust's cargo (https://rustup.rs)
 ```
 
 The steps that need data from outside the repository:
 
 ```sh
-scripts/build_manifest.sh --wgsextract [WGS Extract folder]   # the 23andMe v5 panel for exports
-scripts/bundle_haplogroups.sh [WGS Extract folder]            # the yleaf tables and the haplogroup data
+scripts/build_manifest.sh <raw data file>   # the 23andMe v5 panel for exports, from a 23andMe v5 file of your own
+scripts/bundle_haplogroups.sh               # the MTree, PhyloTree, rCRS and the GRCh38 to T2T chain, from their homes
+scripts/bundle_yfull.sh                     # YFull's YTree and YBrowse's positions, as GenACGT downloaded them
 ```
 
-Both scripts take their files from [WGS Extract](https://wgsextract.github.io), a separate GPL-3 program, which is
-not in this repository. Both stop with an error that names the missing file when the folder is not there. Without
-their output, the app has no 23andMe v5 panel (for microarray exports) and no yleaf marker lists (the Y search uses them). Of the bundled tools, samtools, bcftools and bwa are built
-as `docs/TOOLS.md` says and minibwa by `scripts/bundle_binaries.sh`; their licences are in `Licenses/`.
+The first keeps a file's rsIDs, chromosomes and positions, never a genotype; without it the app has no panel for
+microarray exports. Without the other two it names no haplogroups. Of the bundled tools, samtools and bcftools are built
+as `docs/TOOLS.md` says, minibwa, bwa-mem4 and samtools-rs by `scripts/bundle_binaries.sh`; their licences are in `Licenses/`.
 
 To run the tests:
 
@@ -234,7 +258,7 @@ GenACGT › Uninstall GenACGT… removes the app, its database, its settings, it
 was given, and leaves your kits and whatever you choose to keep. `brew uninstall genacgt` removes only the app, so use
 Uninstall first. `tools/leftovers.sh` lists what, if anything, is left.
 
-Downloads are made when you ask for them, in Settings › References and Settings › Health: the reference genomes, the
+Downloads are made when you ask for them, in Settings › Genomes and Settings › Health: the reference genomes, the
 YFull trees and YBrowse's positions, ClinVar, PharmCAT and its Java, Cyrius, and AlphaMissense. One comes by itself:
 when a kit's BAM or CRAM is aligned to a genome the Reference Genome folder doesn't have, that genome is fetched as the
 kit opens (from the Trash when it is there, else from GenACGT's mirror on Zenodo or the genome's own source), since a

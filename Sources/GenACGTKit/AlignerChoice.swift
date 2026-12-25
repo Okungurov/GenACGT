@@ -1,13 +1,13 @@
 import Foundation
 
-/// Which aligner builds a BAM. GenACGT has its own pick (`pick`), the same for every build, and the person can choose
-/// another in Build BAM, per build; a choice is held to what this copy of GenACGT can run:
-///   - minibwa: every build, when bundled, and GenACGT's pick for each: on T2T too it reads YFull's markers as bwa mem
-///     does, in a third of the time (docs/VALIDATION.md: HG002, and two MGI kits in docs/CANDIDATES.md).
-///   - bwa mem: every build, always.
+/// Which aligner builds a BAM. GenACGT has its own pick for each build (`pick`), and the person can choose another in
+/// Build CRAM with ⌥ held, for that build alone; a choice is held to what this copy of GenACGT can run:
+///   - minibwa: every build, when bundled; GenACGT's pick for GRCh38.
+///   - bwa-mem4, bwa mem's own records: GRCh38 and T2T, whose indexes GenACGT has ready to download; GenACGT's pick for
+///     T2T (25 December 2026, the person's word: 38 by minibwa, T2T by bwa-mem4), whose Y goes to YFull.
 public enum AlignerChoice {
     /// The aligner of the T2T that the file for YFull is cut from (minibwa's candidates, or a small kit's every read):
-    /// bwa mem, whatever is chosen for whole builds. In Y's repeats it places reads with more confidence (on PersonC 4
+    /// bwa mem's records (bwa-mem4), whatever is chosen for whole builds. In Y's repeats it places reads with more confidence (on PersonC 4
     /// markers under 4 reads at MAPQ 20+ against 28), the candidates take it 12 minutes, and YFull's filters are not known.
     public static let yfullEngine: AlignerEngine = .bwaMem
 
@@ -21,13 +21,13 @@ public enum AlignerChoice {
         public var isAvailable: Bool { unavailable == nil }
     }
 
-    /// GenACGT's own pick for every whole build (hg19, GRCh37, GRCh38, T2T-CHM13): minibwa when bundled, else bwa mem.
-    /// Build BAM's choice per build can say bwa mem, and the T2T the file for YFull is cut from is always bwa mem's (`yfullEngine`).
-    public static func pick(minibwaBundled: Bool) -> AlignerEngine { minibwaBundled ? .minibwa : .bwaMem }
+    /// GenACGT's own pick for a whole build: bwa-mem4 for T2T, minibwa for the others when it is bundled.
+    /// The T2T the file for YFull is cut from is always bwa-mem4's work (`yfullEngine`).
+    public static func pick(for build: GenomeBuild?, minibwaBundled: Bool) -> AlignerEngine { build != .t2t && minibwaBundled ? .minibwa : .bwaMem }
 
     /// Every aligner, GenACGT's pick first, then the others in a fixed order; those that can't run say why.
-    public static func options(minibwaBundled: Bool) -> [Option] {
-        let pick = pick(minibwaBundled: minibwaBundled)
+    public static func options(for build: GenomeBuild?, minibwaBundled: Bool) -> [Option] {
+        let pick = pick(for: build, minibwaBundled: minibwaBundled)
         let all: [Option] = [AlignerEngine.minibwa, .bwaMem].map { engine in
             Option(engine: engine, unavailable: whyNot(engine, minibwaBundled: minibwaBundled), isDefault: engine == pick)
         }
@@ -35,9 +35,9 @@ public enum AlignerChoice {
     }
 
     /// The aligner a build runs with: the person's choice when it can run here, else GenACGT's pick.
-    public static func resolve(_ preferred: AlignerEngine?, minibwaBundled: Bool) -> AlignerEngine {
+    public static func resolve(_ preferred: AlignerEngine?, for build: GenomeBuild?, minibwaBundled: Bool) -> AlignerEngine {
         if let preferred, whyNot(preferred, minibwaBundled: minibwaBundled) == nil { return preferred }
-        return pick(minibwaBundled: minibwaBundled)
+        return pick(for: build, minibwaBundled: minibwaBundled)
     }
 
     static func whyNot(_ engine: AlignerEngine, minibwaBundled: Bool) -> String? {
@@ -50,9 +50,9 @@ extension AlignerEngine {
     public var about: String {
         switch self {
         case .minibwa:
-            "bwa mem’s successor by the same author: about three times faster here; against GIAB’s truth set its calls are as good as bwa mem’s."
+            "bwa mem’s successor by the same author, and the faster of the two: against GIAB’s truth set its calls are as good as bwa mem’s."
         case .bwaMem:
-            "The aligner clinical pipelines and GIAB’s benchmarks are built on: three times slower; it finds 0.1% more variants. The T2T for YFull is always its work."
+            "bwa mem in Rust, with the same records to the byte: the aligner clinical pipelines and GIAB’s benchmarks are built on. About a tenth slower; it finds 0.1% more variants. The T2T of the haplogroup data is always its work. For GRCh38 and T2T."
         }
     }
 }

@@ -1,0 +1,1 @@
+Build GRCh38 with minibwa|succeeded|1797517654.9216762|1797518884.9197002|["~\/genacgt-tests\/kits\/seqcom-test\/seqcom-test-GenACGT-BAM\/seqcom-test_Lab_seqcom_GRCh38_4.6x.bam"]

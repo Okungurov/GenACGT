@@ -18,15 +18,15 @@ struct ActivityWindow: View {
                     Divider()
                 }
                 if log.running.isEmpty && log.done.isEmpty {
-                    ContentUnavailableView("Nothing Has Run Yet", systemImage: "gearshape.2",
+                    NothingHere("Nothing Has Run Yet", systemImage: "gearshape.2",
                                            description: Text("The tools GenACGT starts (samtools, bcftools, the aligners, PharmCAT) show here while they work."))
                 } else {
                     List {
-                        Section(log.running.isEmpty ? "Nothing running now" : "Running now") {
+                        Section(own: log.running.isEmpty ? "Nothing running now" : "Running now") {
                             ForEach(log.running) { ToolRow(entry: $0, date: context.date) }
                         }
                         if !log.done.isEmpty {
-                            Section("Finished") {
+                            Section(own: "Finished") {
                                 ForEach(log.done) { ToolRow(entry: $0, date: context.date) }
                             }
                         }
@@ -78,18 +78,19 @@ private struct ActivitySummary: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
             HStack(spacing: Space.sm) {
-                Text(activity.kind).font(.headline)
+                Text(Palette.bases(in: activity.kind)).font(.strong(.body))
                 Text(activity.line).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
-            // A run's bar in its build's colour (its letter of ACGT); the rest red, as Active is while GenACGT works.
-            let tint = (activity.reference ?? activity.genome?.assembly.flatMap(ReferenceBuild.init(text:)))?.color ?? .red
-            if let fraction = activity.fraction {
+            // GenACGT's rule for progress: a stretch of DNA (`DNAProgressBar`); where the genome strip shows the DNA, the bar
+            // above it is the whole run's share in its build's colour (16 December 2026, the person's choice).
+            if activity.genome != nil, let fraction = activity.fraction {
+                let tint = (activity.reference ?? activity.genome?.assembly.flatMap(ReferenceBuild.init(text:)))?.color ?? .red
                 ProgressView(value: min(max(fraction, 0), 1)).tint(tint)
             } else {
-                ProgressView().progressViewStyle(.linear).tint(tint)
+                DNAProgressBar(activity.fraction)
             }
             if let genome = activity.genome { GenomeStrip(genome: genome) }
-            Text(activity.help).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            Text(activity.help).font(.own(.caption)).foregroundStyle(.secondary).textSelection(.enabled)
             if let cancel = activity.cancel {
                 Button("Cancel Move", role: .destructive, action: cancel)
                     .help("Stops the copy after the piece in progress. The part copied is removed; the original stays where it was. Files already moved stay moved.")
@@ -108,22 +109,22 @@ private struct ToolRow: View {
         VStack(alignment: .leading, spacing: Space.xs) {
             HStack(spacing: Space.sm) {
                 Image(systemName: symbol).foregroundStyle(color)
-                Text(entry.title).fontWeight(.semibold)
+                Text(entry.title).font(.own(.body))
                 Text(ToolDescription.of(entry)).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: Space.sm)
                 Text(duration).monospacedDigit().foregroundStyle(.secondary)
             }
             if let purpose = entry.purpose {
-                Text(purpose).font(.caption).foregroundStyle(.secondary)
+                Text(purpose).font(.own(.caption)).foregroundStyle(.secondary)
             }
             if entry.isRunning, let read = readShare {
                 HStack(spacing: Space.sm) {
-                    ProgressView(value: read).tint(.red)
+                    DNAProgressBar(read)
                     Text("\(Int((read * 100).rounded()))% of \(entry.file?.lastPathComponent ?? "the file") read")
-                        .font(.caption).monospacedDigit().foregroundStyle(.secondary).fixedSize()
+                        .font(.own(.caption)).monospacedDigit().foregroundStyle(.secondary).fixedSize()
                 }
             }
-            Text(entry.command)
+            Text(verbatim: entry.command)
                 .font(.caption.monospaced())
                 .foregroundStyle(.secondary)
                 .lineLimit(entry.isRunning ? 4 : 2)
@@ -134,6 +135,7 @@ private struct ToolRow: View {
             }
         }
         .padding(.vertical, Space.xs)
+        .ownLabel()
         .contextMenu {
             Button("Copy Command") { HeaderCopy.copy(entry.command) }
             if let file = entry.file { Button("Show \(file.lastPathComponent) in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) } }
@@ -157,7 +159,7 @@ private struct ToolRow: View {
 
     private var symbol: String {
         if entry.isRunning { return "gearshape.fill" }
-        return entry.status == 0 ? "checkmark.circle.fill" : "xmark.circle.fill"
+        return entry.status == 0 ? "checkmark.circle.fill" : "xmark.octagon.fill"
     }
 
     private var color: Color {
@@ -180,7 +182,7 @@ enum ToolDescription {
             return "reads a sample of the reads"
         case "samtools coverage": return "reads the whole file: depth on every chromosome"
         case "samtools mpileup":
-            return args.contains("-l") ? "reads the Y markers (yleaf and YFull)" : "reads allele balance in one window (mixed-sample check)"
+            return args.contains("-l") ? "reads the Y markers (YFull’s tree)" : "reads allele balance in one window (mixed-sample check)"
         case "samtools index": return "builds the file’s index"
         case "samtools faidx": return "takes a sequence from the reference"
         case "samtools sort": return "sorts the reads by position"
@@ -192,11 +194,14 @@ enum ToolDescription {
         case "samtools flagstat": return "sums up the alignment"
         case "bcftools mpileup": return args.contains(where: { $0 == "chrM" || $0 == "MT" }) ? "reads the mitochondrion’s bases" : "reads the bases at each site"
         case "bcftools call": return "calls the variants"
+        case "bcftools mpileup-call": return "piles the reads up and calls every base (samtools-rs)"
         case "bcftools consensus": return "writes the mtDNA sequence with its variants"
         case "bcftools index": return "indexes the variants"
-        case "minibwa", "minibwa map", "bwa", "bwa mem": return "aligns the reads to the reference"
-        case "bwa index", "minibwa index": return "indexes the reference for the aligner"
+        case "minibwa", "minibwa map", "bwa-mem4", "bwa-mem4 mem": return "aligns the reads to the reference"
+        case "bwa-mem4 index", "minibwa index": return "indexes the reference for the aligner"
         case "genacgt-bins split": return "lays the aligned reads out in bins by position"
+        case "genacgt-bins parts": return "lays the source’s reads out in parts, a pair in one part"
+        case "genacgt-bins pairs": return "puts read pairs together for the aligner"
         case "genacgt-bins cat": return "joins the bins in order"
         case "genacgt-bins drain": return "hands a sorted bin on in its turn"
         case "java_home": return "finds Java for PharmCAT"

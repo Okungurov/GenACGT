@@ -10,16 +10,25 @@ enum MakeSheet: String, Identifiable, CaseIterable {
     var task: String {
         switch self {
         case .fastq: "Make FASTQ"
-        case .bam: "Build BAM"
+        case .bam: AppModel.buildsCRAM ? "Build CRAM" : "Build BAM"
         case .export: "Export"
         }
     }
 
-    var symbol: String {
+    /// Under the tile's sign: what comes out. The section's title says Make already (the person's, 23 December 2026).
+    var product: String {
         switch self {
-        case .fastq: "doc.text"
-        case .bam: "square.stack.3d.up"
-        case .export: "square.and.arrow.up"
+        case .fastq: "FASTQ"
+        case .bam: AppModel.buildsCRAM ? "CRAM" : "BAM"
+        case .export: "Export"
+        }
+    }
+
+    var sign: SignView.Sign {
+        switch self {
+        case .fastq: .file(.fastq)
+        case .bam: .file(AppModel.buildsCRAM ? .cram : .bam)
+        case .export: .mark(.export)
         }
     }
 
@@ -34,13 +43,13 @@ enum MakeSheet: String, Identifiable, CaseIterable {
 }
 
 extension AppModel {
-    /// Opens a Make sheet for the open kit. A chip test has no reads to make anything from.
     /// Run › Export: the Export sheet with one file ticked.
     func openExport(only item: String) {
         exportOnly = item
         openMake(.export)
     }
 
+    /// Opens a Make sheet for the open kit. A chip test has no reads to make anything from.
     func openMake(_ sheet: MakeSheet) {
         guard selectedSession != nil, let workspace else { return }
         if workspace.isChipSession {
@@ -57,25 +66,15 @@ extension AppModel {
     }
 
     /// Every aligner on this Mac, GenACGT's pick first; those that can't run say why (`AlignerChoice`).
-    var alignerOptions: [AlignerChoice.Option] { AlignerChoice.options(minibwaBundled: minibwaBundled) }
+    func alignerOptions(for build: GenomeBuild?) -> [AlignerChoice.Option] { AlignerChoice.options(for: build, minibwaBundled: minibwaBundled) }
 
-    /// The aligner a build runs with: the one chosen in Build BAM when it can run here, else GenACGT's pick. Every build
-    /// asks here: the menus, the chains, Needs BAM, and the sheet.
-    func engine(for target: GenomeBuild?) -> AlignerEngine {
-        let preferred = target.flatMap { alignerPreference[$0.rawValue] }.flatMap(AlignerEngine.init(rawValue:))
-        return AlignerChoice.resolve(preferred, minibwaBundled: minibwaBundled)
-    }
-
-    /// Remembers the aligner for a build; GenACGT's own pick is remembered as no choice, so a later change of the pick
-    /// reaches the person who never chose.
-    func chooseAligner(_ engine: AlignerEngine, for build: GenomeBuild) {
-        let pick = alignerOptions.first { $0.isDefault }?.engine
-        alignerPreference[build.rawValue] = engine == pick ? nil : engine.rawValue
-    }
+    /// The aligner a build runs with: GenACGT's pick. The menus, the chains, Needs BAM, and the sheet ask here; another one is
+    /// taken in Build CRAM with ⌥ held, for that build alone, and is not remembered (25 December 2026).
+    func engine(for target: GenomeBuild?) -> AlignerEngine { AlignerChoice.pick(for: target, minibwaBundled: minibwaBundled) }
 
     // MARK: Builds
 
-    /// One whole-genome build Build BAM starts: where to, and with which aligner.
+    /// One whole-genome build Build CRAM starts: where to, and with which aligner.
     struct BuildPick: Identifiable, Equatable {
         var target: BuildTarget
         var engine: AlignerEngine
@@ -118,9 +117,10 @@ extension AppModel {
         let threads = buildPlan(engine: pick.engine, reference: reference).threads
         let estimate = SpeedBook.estimate(gigabases: gbp, engine: pick.engine, target: SpeedBook.target(pick.build), source: kind, threads: threads,
                                           profile: hardware.profile, local: SpeedBook.read(RunController.localSpeedBook),
-                                          bundled: RunController.bundledSpeedBook.map(SpeedBook.read) ?? [])
+                                          bundled: RunController.bundledSpeedBook.map(SpeedBook.read) ?? [],
+                                          generation: toolSet.map { SpeedBook.generation(tools: $0) })
         // The index not here: downloaded when the mirror has it (minutes), else built here once.
-        let hasIndex = pick.engine == .minibwa ? reference.hasMinibwaIndex : reference.hasBWAIndex
+        let hasIndex = pick.engine == .minibwa ? reference.hasMinibwaIndex : reference.hasMem4Index
         let mirror = hasIndex ? nil : indexDownloads.entry(for: reference, engine: pick.engine).flatMap { $0.isPublished ? $0 : nil }
         let index = mirror.map { DownloadSpeed.seconds($0.bytes) } ?? Self.indexSeconds(pick.engine, reference: reference)
         return BuildEstimate(seconds: estimate.seconds, basis: estimate.basis, indexSeconds: index, threads: threads)
@@ -132,9 +132,9 @@ extension AppModel {
         let memory = ProcessInfo.processInfo.physicalMemory
         let has: Bool = switch engine {
         case .minibwa: reference.hasMinibwaIndex
-        case .bwaMem: reference.hasBWAIndex
+        case .bwaMem: reference.hasMem4Index
         }
-        let blocks = engine == .minibwa && IndexTime.minibwaInBlocks(memory: memory, minibwa: IndexTime.bundledMinibwa)
+        let blocks = engine == .minibwa && IndexTime.minibwaInBlocks(memory: memory, port: IndexTime.bundledPort)
         return (has ? 0 : IndexTime.seconds(engine, memory: memory, inBlocks: blocks) * share)
             + (reference.hasFAI ? 0 : IndexTime.seconds(nil, memory: memory, inBlocks: false) * share)
     }
@@ -146,13 +146,13 @@ extension AppModel {
         return minutes % 60 == 0 ? "about \(minutes / 60) h" : "about \(minutes / 60) h \(minutes % 60) min"
     }
 
-    /// Build BAM: one build starts at once; several go into the queue, each started when the one before succeeded.
-    func startBuilds(_ picks: [BuildPick], from input: BuildInput) {
+    /// The Build sheet: one build starts at once; several go into the queue, each started when the one before succeeded.
+    func startBuilds(_ picks: [BuildPick], from input: BuildInput, asBAM: Bool = false) {
         guard let first = picks.first, !runs.isBusy else { return }
         errorMessage = nil
-        guard picks.count > 1 else { return startBuild(first.target, from: input, engine: first.engine) }
+        guard picks.count > 1 else { return startBuild(first.target, from: input, engine: first.engine, asBAM: asBAM) }
         for pick in picks {
-            chainStep(pick.title, chain: "Build BAM") { $0.startBuild(pick.target, from: input, engine: pick.engine) }
+            chainStep(pick.title, chain: asBAM ? "Build BAM" : MakeSheet.bam.task) { $0.startBuild(pick.target, from: input, engine: pick.engine, asBAM: asBAM) }
         }
         runs.startQueue()
     }

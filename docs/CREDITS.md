@@ -16,8 +16,8 @@ Notices (⌥⌘L) shows the folder. The source of each program shipped as a bina
 - **Oleg Kungurov**: the idea, the design, every decision, and the testing on real kits (M5 Pro and M1 Pro).
 - **Claude (Anthropic)**: wrote the code with the author, in [Claude Code](https://claude.com/claude-code).
 
-GenACGT is free software under the GNU General Public License, version 3 (`LICENSE`), the licence of WGS Extract, bwa,
-yleaf and Cyrius, which it ships or builds on.
+GenACGT is free software under the GNU General Public License, version 3 (`LICENSE`), the licence of
+Cyrius, which it builds on, and of WGS Extract, whose idea it carries on.
 
 ## Thank you, Randy Harr
 
@@ -26,14 +26,12 @@ GenACGT would not exist without **[WGS Extract](https://wgsextract.github.io)** 
 into this at all. WGS Extract showed what a person can do with their own sequencing data on their own computer, and
 that is the idea GenACGT carries on. Thank you, Randy.
 
-What GenACGT takes from WGS Extract (GPL-3):
+What GenACGT owes to WGS Extract:
 
-- yleaf's marker lists and prediction tables in the WGS Extract edition, which GenACGT's Swift port of yleaf reads
-  (`scripts/bundle_haplogroups.sh`).
-- The 23andMe v5 chip template GenACGT's microarray export is built on (`scripts/build_manifest.sh --wgsextract`).
-- The GRCh38 to CHM13 (T2T) chain shipped with WGS Extract.
-- WGS Extract's settings for the mitochondrion's pileup, and its Stats page as the model for GenACGT's statistics; the
-  Stats reports WGS Extract wrote beside a BAM are read and kept.
+- Its settings for the mitochondrion's pileup, and its Stats page as the model for GenACGT's statistics; the Stats
+  reports WGS Extract wrote beside a BAM are read and kept.
+- Until 24 December 2026 GenACGT also carried its 23andMe v5 template and its edition of yleaf's tables (GPL-3). The
+  template is made from the author's own 23andMe file since, and the Y is read on YFull's tree alone.
 
 ## Thank you, Valery Metov
 
@@ -61,20 +59,26 @@ Thank you, Valery.
 
 ## Thank you
 
+- **Benjamin Demaille**, for [bwa-mem4](https://github.com/IPNP-BIPN/bwa-mem4): bwa mem's alignment in Rust, eight times as
+  fast on a Mac, which reads the Y and the mitochondrion for YFull's file.
 - **Heng Li**, for [bwa](https://github.com/lh3/bwa), [minibwa](https://github.com/lh3/minibwa) (with **Nils Homer**),
   the beginning of [samtools](https://github.com/samtools/samtools), and so much of the field's tools. Every genome
   GenACGT builds is aligned by his work.
 - **The samtools team** at the Wellcome Sanger Institute (Genome Research Ltd.), among them James Bonfield, Petr
   Danecek, Rob Davies, John Marshall, Valeriu Ohan, Andrew Whitwham and Shane McCarthy, for samtools, bcftools and
   htslib: every file GenACGT reads, sorts, indexes and calls goes through them.
+- **George Gaál** ([gecube](https://github.com/gecube)), for [samtools-rs](https://github.com/gecube/samtools-rs):
+  samtools, bcftools and minibwa ported to Rust, function by function, with the same output, faster on a Mac, and with
+  a part of the aligning on its GPU. Since December 2026 GenACGT runs it for every build and every reading; the C
+  programs it follows stay beside it, one switch away.
 - **[YFull](https://www.yfull.com)** and its team, for the [YTree](https://github.com/YFullTeam/YTree) and the
   [MTree](https://github.com/YFullTeam/MTree), open for everyone: every Y and mitochondrion GenACGT places stands on
   them, and on the thousands of people who sent their sequences to be read.
 - **Thomas Krahn** and [YSEQ](https://www.yseq.net), for [YBrowse](https://ybrowse.org), the positions of the Y's
   SNPs, and for allowing GenACGT to carry a copy.
 - **Arwin Ralf, Diego Montiel González, Kaiyin Zhong and Manfred Kayser** (Erasmus MC), for
-  [yleaf](https://github.com/genid/Yleaf), whose method GenACGT's Y call is ported from, and the
-  [ISOGG](https://isogg.org/tree/) volunteers whose Y-DNA tree yleaf's tables name.
+  [yleaf](https://github.com/genid/Yleaf), and the [ISOGG](https://isogg.org/tree/) volunteers whose Y-DNA tree its
+  tables name: a port of yleaf read GenACGT's Ys beside YFull's tree until 24 December 2026.
 - **Hansi Weissensteiner, Sebastian Schönherr, Lukas Forer** and the team of the Institute of Genetic Epidemiology,
   Medical University of Innsbruck, for [haplogrep](https://github.com/genepi/haplogrep3), which named GenACGT's
   mitochondria until 15 November 2026, and its [rCRS-oriented PhyloTree](https://github.com/genepi/phylotree-rcrs-17).
@@ -89,20 +93,20 @@ Thank you, Valery.
   Chen** and colleagues at Illumina, for Cyrius; **Google DeepMind**, for AlphaMissense under an open licence;
   **Orphanet** (INSERM) and **the UniProt Consortium**, for the tables the health report leans on.
 - **Genome in a Bottle** (NIST, Justin Zook and colleagues), for the truth sets that keep GenACGT honest.
-- **Owen Earl** (indestructible type*), for [Jost](https://indestructibletype.com/Jost.html), in which GenACGT's name
-  is set.
-- **Ilya Grebnov** (libsais), **Daan Leijen** and Microsoft (mimalloc), **Wong Chi Kwong** (bwtgen) and **N. Jesper
-  Larsson** with **Kunihiko Sadakane** (QSufSort), whose code lives inside minibwa.
+- **Owen Earl** (indestructible type*), for [Jost](https://indestructibletype.com/Jost.html), in which GenACGT is
+  set.
+- **Ilya Grebnov** (libsais), **Daan Leijen** and Microsoft (mimalloc), whose code lives inside minibwa.
 
 ## Programs shipped in the app
 
 | Program | Authors | Licence | Cite |
 |---|---|---|---|
 | [samtools](https://github.com/samtools/samtools) 1.25, [bcftools](https://github.com/samtools/bcftools) 1.25 | the samtools team (Genome Research Ltd.), begun by Heng Li | MIT/Expat; bcftools built without GSL, so not GPL | Danecek et al., [Twelve years of SAMtools and BCFtools](https://doi.org/10.1093/gigascience/giab008), GigaScience 2021 |
+| [samtools-rs](https://github.com/gecube/samtools-rs) 0.2.3 | George Gaál | MIT; derived from htslib, samtools, bcftools and minibwa, whose notices go with it (`BundledResources/samtools-rs/THIRD_PARTY_NOTICES.md`); its minibwa with GenACGT's changes, same licence (`scripts/patches`) | |
 | [htslib](https://github.com/samtools/htslib) 1.25, inside samtools and bcftools | Genome Research Ltd. and others | MIT/Expat; its cram/ parts Modified 3-Clause BSD | Bonfield et al., [HTSlib](https://doi.org/10.1093/gigascience/giab007), GigaScience 2021 |
 | [libdeflate](https://github.com/ebiggers/libdeflate) 1.27, inside htslib and GenACGT itself | Eric Biggers; Google LLC | MIT | |
-| [bwa](https://github.com/lh3/bwa) 0.7.19 (bwa mem) | Heng Li | GPL-3 | Li and Durbin, [Bioinformatics 2009](https://doi.org/10.1093/bioinformatics/btp324); Li, [BWA-MEM, arXiv:1303.3997](https://arxiv.org/abs/1303.3997) |
-| [minibwa](https://github.com/lh3/minibwa) 0.7-r429 | Heng Li and Nils Homer (Dana-Farber Cancer Institute) | MIT; built with bwtgen (Wong Chi Kwong, GPL-2.0 or later) for `index -l`, with QSufSort (N. Jesper Larsson), [libsais](https://github.com/IlyaGrebnov/libsais) (Ilya Grebnov, Apache-2.0) and [mimalloc](https://github.com/microsoft/mimalloc) (Microsoft, MIT): the binary as a whole is GPL-3 | Li and Homer, [Fast genomic read alignment with minibwa, arXiv:2606.15357](https://arxiv.org/abs/2606.15357) |
+| [bwa-mem4](https://github.com/IPNP-BIPN/bwa-mem4) 4.5.0 (bwa mem's alignment) | Benjamin Demaille | MIT, with the notices of BWA-MEM2 (Intel Corporation, Heng Li) and BWA-MEM3 (Fulcrum Genomics, Nils Homer) and of its crates (`Licenses/`); with GenACGT's changes (`scripts/patches`) | Li, [BWA-MEM, arXiv:1303.3997](https://arxiv.org/abs/1303.3997); Li and Durbin, [Bioinformatics 2009](https://doi.org/10.1093/bioinformatics/btp324) |
+| [minibwa](https://github.com/lh3/minibwa) 0.7-r429 | Heng Li and Nils Homer (Dana-Farber Cancer Institute) | MIT; with [libsais](https://github.com/IlyaGrebnov/libsais) (Ilya Grebnov, Apache-2.0) and [mimalloc](https://github.com/microsoft/mimalloc) (Microsoft, MIT); built without its GPL part (bwtgen) | Li and Homer, [Fast genomic read alignment with minibwa, arXiv:2606.15357](https://arxiv.org/abs/2606.15357) |
 
 The programs load only the libraries macOS itself provides: [zlib](https://zlib.net) (Jean-loup Gailly, Mark Adler),
 [bzip2](https://sourceware.org/bzip2/) (Julian Seward), [liblzma](https://tukaani.org/xz/) (Lasse Collin and the XZ
@@ -113,13 +117,10 @@ Foundation). GenACGT carries none of them, but its tools could not run without t
 
 | Font | Authors | Licence |
 |---|---|---|
-| [Jost](https://github.com/indestructible-type/Jost) Light, a geometric sans in the spirit of Futura: the name GenACGT in the About panel, the health report PDF's title, and this repository's heading | The Jost Project Authors (Owen Earl, [indestructible type*](https://indestructibletype.com/Jost.html)) | SIL Open Font License 1.1 |
+| [Jost](https://github.com/indestructible-type/Jost), a geometric sans in the spirit of Futura: the whole app (Settings › General › Appearance › Font offers the Mac's own instead), the health report PDF's titles, and this repository's heading. Light as its authors made it; Regular and Medium with a lower line, named "Jost GenACGT" (`tools/make_jost.py`) | The Jost Project Authors (Owen Earl, [indestructible type*](https://indestructibletype.com/Jost.html)) | SIL Open Font License 1.1 |
 
 ## Methods ported into GenACGT
 
-- **[yleaf](https://github.com/genid/Yleaf) 2.2** (Erasmus MC; Arwin Ralf, Diego Montiel González, Kaiyin Zhong,
-  Manfred Kayser), GPL-3: GenACGT's Y call is a Swift port of its marker pileup and QC-1/2/3 tree walk. Ralf et al.,
-  [Mol Biol Evol 2018](https://doi.org/10.1093/molbev/msy032).
 - **[haplogrep](https://github.com/genepi/haplogrep3)** (Hansi Weissensteiner, Sebastian Schönherr, Lukas Forer and
   team, Medical University of Innsbruck) named the mitochondrion until 15 November 2026; GenACGT now names it on
   YFull's MTree, and calls kept from before still carry haplogrep's name. What a chip test reports for a mitochondrion
@@ -135,10 +136,10 @@ Foundation). GenACGT carries none of them, but its tools could not run without t
 | [YTree](https://github.com/YFullTeam/YTree) and [MTree](https://github.com/YFullTeam/MTree) (both ship; newer ones downloaded) | [YFull](https://www.yfull.com) | CC BY 4.0 | Adamov et al., Russian Journal of Genetic Genealogy 7(1), 2015 |
 | Y SNP positions, snps_hg38.vcf.gz (ships joined with the YTree; a newer one downloaded) | [YBrowse](https://ybrowse.org) (Thomas Krahn, [YSEQ](https://www.yseq.net)) | CC BY 4.0, as Thomas Krahn confirmed by email on 23 November 2026; he allows shipping a current copy, updated at most once a day | |
 | [PhyloTree 17, rCRS-oriented](https://github.com/genepi/phylotree-rcrs-17) (ships) | Mannis van Oven ([PhyloTree](https://www.phylotree.org) Build 17, 2015); haplogrep's team, Institute of Genetic Epidemiology, Innsbruck | MIT | van Oven, [FSI Genetics Suppl 2015](https://doi.org/10.1016/j.fsigss.2015.09.155); van Oven and Kayser, [Hum Mutat 2009](https://doi.org/10.1002/humu.20921) |
-| yleaf's marker lists and tables (ship) | Erasmus MC, on [ISOGG's tree](https://isogg.org/tree/); [WGS Extract](https://wgsextract.github.io)'s edition | GPL-3 | Ralf et al. 2018 |
-| The 23andMe v5 template (ships: rsID, chromosome, position only) | [WGS Extract](https://wgsextract.github.io) | GPL-3 | |
+| The SNPs two tests of one person are told by (ship): 2,379 of [somalier](https://github.com/brentp/somalier)'s sites | Brent Pedersen | MIT | Pedersen et al., [Genome Med 2020](https://doi.org/10.1186/s13073-020-00761-2) |
+| The 23andMe v5 template (ships: rsID, chromosome, position only) | the SNP list of the author's own 23andMe file (`scripts/build_manifest.sh`) | GenACGT's own | |
 | [liftOver chains](https://hgdownload.soe.ucsc.edu/goldenPath/hg19/liftOver/) (hg19 to hg38 and hg38 to hg19 ship) | UCSC Genome Browser | free for any use | Hinrichs et al., [Nucleic Acids Res 2006](https://doi.org/10.1093/nar/gkj144) |
-| GRCh38 to T2T-CHM13 v2.0 chain (ships, from WGS Extract) | [Telomere-to-Telomere Consortium](https://github.com/marbl/CHM13) | public domain (CC0); the consortium asks to be cited | Nurk et al., [Science 2022](https://doi.org/10.1126/science.abj6987) |
+| GRCh38 to T2T-CHM13 v2.0 chain (ships) | [Telomere-to-Telomere Consortium](https://github.com/marbl/CHM13) | public domain (CC0); the consortium asks to be cited | Nurk et al., [Science 2022](https://doi.org/10.1126/science.abj6987) |
 | [rCRS](https://www.ncbi.nlm.nih.gov/nuccore/NC_012920.1), the mitochondrion's reference (ships) | NCBI | public domain | Andrews et al., [Nat Genet 1999](https://doi.org/10.1038/13779) |
 | GRCh37, GRCh38 | [Genome Reference Consortium](https://www.ncbi.nlm.nih.gov/grc) | public | Schneider et al., [Genome Res 2017](https://doi.org/10.1101/gr.213611.116) |
 | hs37d5, hs38DH | [1000 Genomes Project](https://www.internationalgenome.org) | public | [Nature 2015](https://doi.org/10.1038/nature15393) |
@@ -151,7 +152,7 @@ Foundation). GenACGT carries none of them, but its tools could not run without t
 | [Eclipse Temurin](https://adoptium.net) JRE 21 (downloaded with PharmCAT, its own Java) | Eclipse Adoptium | GPL-2.0 with the Classpath Exception | |
 | [CPIC](https://cpicpgx.org)'s guidelines (in PharmCAT's report) | CPIC | CC0 1.0 | Relling and Klein, [Clin Pharmacol Ther 2011](https://doi.org/10.1038/clpt.2010.279) |
 | [ClinPGx/PharmGKB](https://www.clinpgx.org) data, DPWG's guidance through it (in PharmCAT's report) | ClinPGx; the Dutch Pharmacogenetics Working Group (KNMP) | CC BY-SA 4.0: the health report's PDF names it | Whirl-Carrillo et al., [Clin Pharmacol Ther 2021](https://doi.org/10.1002/cpt.2350) |
-| [Cyrius](https://github.com/Illumina/Cyrius) 1.1.1 (downloaded), with pysam, numpy, scipy and statsmodels from [PyPI](https://pypi.org) | Illumina (Xiao Chen et al.); each library its own authors | GPL-3; the libraries their own licences | Chen et al., [Pharmacogenomics J 2021](https://doi.org/10.1038/s41397-020-00205-5) |
+| [Cyrius](https://github.com/Illumina/Cyrius) 1.1.1 (downloaded), with pysam, numpy, scipy and statsmodels from [PyPI](https://pypi.org) | Illumina (Xiao Chen et al.); each library its own authors | PolyForm Strict 1.0.0 (noncommercial use; not distributed with GenACGT); the libraries their own licences | Chen et al., [Pharmacogenomics J 2021](https://doi.org/10.1038/s41397-020-00205-5) |
 | Disease inheritance by gene (downloaded with ClinVar, made on the Mac from en_product6 and en_product9) | [Orphanet](https://www.orpha.net) (INSERM), [Orphadata](https://www.orphadata.com) | CC BY 4.0 | |
 | [AlphaMissense](https://zenodo.org/records/10813168) (downloaded) | Google DeepMind | CC BY 4.0 (since 13 March 2024; CC BY-NC-SA before; the table's own first lines still say CC BY-NC-SA, from its first release: the record's licence and its description, "All materials are licensed under ... CC-BY", govern, checked 5 December 2026, the file's MD5 the record's) | Cheng et al., [Science 2023](https://doi.org/10.1126/science.adg7492) |
 | Gene names for AlphaMissense (downloaded with it, made on the Mac) | [UniProt](https://www.uniprot.org) | CC BY 4.0 | The UniProt Consortium, [Nucleic Acids Res 2023](https://doi.org/10.1093/nar/gkac1052) |

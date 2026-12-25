@@ -12,16 +12,18 @@ struct FoldersSettings: View {
         Section {
             databaseRow
         } header: {
-            Text("Database")
-        } footer: {
-            Text("Every kit’s card, haplogroups, health findings, history, and the small files GenACGT keeps, in one file, \(DatabaseLocation.fileName). Keep it on this Mac or on a disk you connect: a folder that iCloud Drive or Google Drive syncs can damage it, and the file holds personal genetic data.")
+            Heading("Database")
+        } note: {
+            MoreText("All GenACGT knows of your kits, in one file. Keep it out of iCloud Drive and Google Drive: syncing can damage it.",
+                     more: "Every kit’s card, haplogroups, health findings, history, and the small files GenACGT keeps, in one file, \(DatabaseLocation.fileName). Keep it on this Mac or on a disk you connect: a folder that iCloud Drive or Google Drive syncs can damage it, and the file holds personal genetic data.")
         }
         Section {
             row(.reference, fallback: "Not chosen", move: { chosen in if CloudFolder.confirmForReferences(chosen) { moveTo = DatabaseLocation.place("Reference", in: chosen) } })
         } header: {
-            Text("Reference Genome")
-        } footer: {
-            Text("The folder with your FASTA files and their indexes, for every session. References lists what it holds. Move… carries what is in it to GenACGT/Reference in the folder you choose. A folder outside GenACGT’s own (Documents, say) is not removed by Uninstall: its files stay there, the ones GenACGT downloaded go with the switch in Uninstall.")
+            Heading("Reference Genome")
+        } note: {
+            MoreText("Your FASTA files and their indexes, for every kit.",
+                     more: "The folder with your FASTA files and their indexes, for every session. References lists what it holds. Move… carries what is in it to GenACGT/Reference in the folder you choose. A folder outside GenACGT’s own (Documents, say) is not removed by Uninstall: its files stay there, the ones GenACGT downloaded go with the switch in Uninstall.")
         }
         .alert("Move the Reference Genome folder?", isPresented: Binding(get: { moveTo != nil }, set: { if !$0 { moveTo = nil } })) {
             Button("Move") {
@@ -30,22 +32,24 @@ struct FoldersSettings: View {
             }
             Button("Cancel", role: .cancel) { moveTo = nil }
         } message: {
-            Text("Everything in \((model.sharedFolder(.reference)?.path ?? "the folder") as NSString).abbreviatingWithTildeInPath) moves to \((moveTo?.path ?? "") as NSString).abbreviatingWithTildeInPath): the FASTAs and indexes GenACGT downloaded, and yours. On the same disk it takes a moment; across disks it takes as long as copying them.")
+            Text("Everything in \(((model.sharedFolder(.reference)?.path ?? "the folder") as NSString).abbreviatingWithTildeInPath) moves to \(((moveTo?.path ?? "") as NSString).abbreviatingWithTildeInPath): the FASTAs and indexes GenACGT downloaded, and yours. On the same disk it takes a moment; across disks it takes as long as copying them.")
         }
         Section {
             row(.output, fallback: "Not chosen")
         } header: {
-            Text("Results")
-        } footer: {
-            Text("Each kit’s results (BAM, CRAM, FASTQ, exports) go beside its files, into its Source folder’s GenACGT subfolder, unless you choose another folder for that kit (Session › Choose This Kit’s Results Folder…). This folder takes them when Source can’t: a read-only folder or iCloud Drive, and kits made before this rule.")
+            Heading("Results")
+        } note: {
+            MoreText("Results go beside each kit’s own files. This folder takes them when they can’t.",
+                     more: "Each kit’s results (BAM, CRAM, FASTQ, exports) go beside its files, into its Source folder’s GenACGT subfolder, unless you choose another folder for that kit (Session › Choose This Kit’s Results Folder…). This folder takes them when Source can’t: a read-only folder or iCloud Drive, and kits made before this rule.")
         }
         Section {
             row(.scratch, fallback: "The Mac’s internal disk")
             if let temp = model.sharedFolder(.scratch) { TempDiskNote(folder: temp) }
         } header: {
-            Text("Temp")
-        } footer: {
-            Text("Temporary files while sorting, deleted when a run ends. As a rule the Mac’s internal disk is several times faster than an external one, and sorting is bound by how fast it writes, so Temp is best kept inside, with room for about twice the BAM. Without room there, the run works beside Results.")
+            Heading("Temp")
+        } note: {
+            MoreText("Work files, deleted when a run ends. Fastest on the Mac’s internal disk, with room for a build’s work: about 140 GB for a 40x genome.",
+                     more: "Temporary files while sorting, deleted when a run ends. As a rule the Mac’s internal disk is several times faster than an external one, and sorting is bound by how fast it writes, so Temp is best kept inside. Each build says what it needs before it starts. Without room there, the run works beside Results.")
         }
     }
 
@@ -62,7 +66,7 @@ struct FoldersSettings: View {
             Label {
                 VStack(alignment: .leading, spacing: 0) {
                     Text((url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
-                    Text("\(url.lastPathComponent) · \(Housekeeping.sessionDatabaseBytes.formatted(.byteCount(style: .file)))").font(.caption).foregroundStyle(.secondary)
+                    Text("\(url.lastPathComponent) · \(Housekeeping.sessionDatabaseBytes.formatted(.byteCount(style: .file)))").font(.own(.caption)).foregroundStyle(.secondary)
                 }
                 .help(url.path)
             } icon: {
@@ -77,8 +81,8 @@ struct FoldersSettings: View {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
-        panel.prompt = "Move Here"
-        panel.message = "Choose the folder the database goes into. GenACGT puts it in GenACGT/\(DatabaseLocation.folderName) there."
+        panel.prompt = said("Move Here")
+        panel.message = said("Choose the folder the database goes into. GenACGT puts it in GenACGT/\(DatabaseLocation.folderName) there.")
         guard panel.runModal() == .OK, let folder = panel.url else { return }
         if let service = DatabaseLocation.syncService(of: folder) {
             model.errorMessage = "\(service) syncs that folder. A database kept there can be damaged by the sync. Choose a folder on this Mac or on a connected disk."
@@ -169,8 +173,8 @@ private struct IndexGuide: View {
         [
             Kind(id: "Genome", what: "The reference itself: the sequence of every chromosome, in a FASTA file (.fa, .fna). Needed to read a lab’s CRAM, and for every analysis on its build.", size: "about 3 GB"),
             Kind(id: ".fai", what: "The genome’s table of contents. GenACGT makes it by itself, in seconds.", size: "a few kB"),
-            Kind(id: "minibwa", what: "Needed only to build your own BAM on the genome. Download it, or build it here (\(IndexTime.minibwaText())).", size: "about 7 GB"),
-            Kind(id: "bwa", what: "Needed for the T2T file YFull takes. On GRCh38 only if you choose bwa mem for a build.", size: "about 5.5 GB"),
+            Kind(id: "minibwa", what: "Needed only to build a CRAM or BAM of your own on the genome. Download it, or build it here (\(IndexTime.minibwaText())).", size: "about 7 GB"),
+            Kind(id: "bwa-mem4", what: "Needed for haplogroup data (the T2T file YFull takes). On GRCh38 only if you choose bwa-mem4 for a build. Ready ones to download, for these two.", size: "about 11 GB"),
         ]
     }
 
@@ -179,10 +183,10 @@ private struct IndexGuide: View {
             ForEach(kinds) { kind in
                 if kind.id != kinds.first?.id { Divider() }
                 GridRow {
-                    Text(kind.id).font(.callout.weight(.semibold)).fixedSize()
-                    Text(kind.what).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(kind.id).font(.own(.callout)).fixedSize()
+                    Text(kind.what).font(.own(.callout)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(kind.size).font(.callout).monospacedDigit().fixedSize().gridColumnAlignment(.trailing)
+                    Text(kind.size).font(.own(.callout)).monospacedDigit().fixedSize().gridColumnAlignment(.trailing)
                 }
             }
         }
@@ -191,7 +195,7 @@ private struct IndexGuide: View {
     }
 }
 
-/// Settings › References: the Reference Genome folder, the two genomes GenACGT builds on (GRCh38, then T2T-CHM13) with
+/// Settings › Genomes: the Reference Genome folder, the two genomes GenACGT builds on (GRCh38, then T2T-CHM13) with
 /// their aligner indexes, and the other genomes it only reads a lab's files with. Every download starts here and shows
 /// how far it has come on its own row; several wait in a queue.
 struct ReferencesSettings: View {
@@ -237,19 +241,20 @@ struct ReferencesSettings: View {
                     .help("The genome file itself, about 3 GB: the sequence of every chromosome (a FASTA file). ✓ here, ↓ its size to download.")
                 Text("minibwa").frame(width: ReferenceColumns.cell)
                     .help("minibwa’s index, about 7 GB: needed only to build your own BAM on this genome.")
-                Text("bwa").frame(width: ReferenceColumns.cell)
-                    .help("bwa’s index, about 5.5 GB: needed for the T2T file YFull takes; on GRCh38 only if you choose bwa mem.")
+                Text("bwa-mem4").frame(width: ReferenceColumns.cell)
+                    .help("bwa-mem4’s index, about 11 GB: needed for haplogroup data (the T2T file YFull takes); on GRCh38 only if you choose bwa-mem4.")
                 Color.clear.frame(width: ReferenceColumns.actions, height: 1)
             }
-            .font(.caption.weight(.semibold))
+            .font(.own(.caption))
             .foregroundStyle(.secondary)
             ForEach(ReferenceCatalog.main) { entry in
                 GenomeRow(entry: entry, reference: inFolder(entry), main: true) { Task { await load() } }
             }
         } header: {
             folderHeader
-        } footer: {
-            Text("GenACGT builds on these two: GRCh38 for health reports and the microarray files, T2T-CHM13 for the Y and mtDNA. Each comes from GenACGT’s mirror on Zenodo, else its official source, and is checked by MD5.")
+        } note: {
+            MoreText("GRCh38 for health and microarray files, T2T-CHM13 for the Y and mtDNA.",
+                     more: "GenACGT builds on these two: GRCh38 for health reports and the microarray files, T2T-CHM13 for the Y and mtDNA. Each comes from GenACGT’s mirror on Zenodo, else its official source, and is checked by MD5.")
         }
         Section {
             if others.isEmpty {
@@ -260,23 +265,25 @@ struct ReferencesSettings: View {
                 GenomeRow(entry: row.entry, reference: row.reference, main: false) { Task { await load() } }
             }
         } header: {
-            Text("To Read a Lab’s CRAM or BAM")
-        } footer: {
-            Text("A lab’s CRAM can’t be opened without the genome it was made on, and a lab’s BAM or CRAM on another build (37, say) is analysed with its own genome: mtDNA, health, exports. A BAM needs no genome to become FASTQ. Index one to build on it: Build BAM then offers it.")
+            Heading("To Read a Lab’s CRAM or BAM")
+        } note: {
+            MoreText("A lab’s CRAM opens only with the genome it was made on.",
+                     more: "A lab’s CRAM can’t be opened without the genome it was made on, and a lab’s BAM or CRAM on another build (37, say) is analysed with its own genome: mtDNA, health, exports. A BAM needs no genome to become FASTQ. Index one to build on it: Build CRAM then offers it.")
         }
         Section {
             Toggle("Offer to unload indexes a day after the last build", isOn: $freesIndexes)
                 .onChange(of: freesIndexes) { IndexSpace.isOn = freesIndexes }
                 .disabled(Store.isOverridden)
         } header: {
-            Text("Disk Space")
-        } footer: {
-            Text("A day after the last build that used them, and when nothing else is going on, GenACGT asks to unload the indexes its mirror has (about 7 GB each): Unload, or Keep Them, which turns this off. An unloaded index downloads again by itself with the next build that needs it. Indexes built on this Mac and the genomes always stay.")
+            Heading("Disk Space")
+        } note: {
+            MoreText("GenACGT asks first. An index of about 7 GB downloads again when a build needs it.",
+                     more: "A day after the last build that used them, and when nothing else is going on, GenACGT asks to unload the indexes its mirror has (about 7 GB each): Unload, or Keep Them, which turns this off. An unloaded index downloads again by itself with the next build that needs it. Indexes built on this Mac and the genomes always stay.")
         }
         Section {
             IndexGuide()
         } header: {
-            Text("How Indexes Work")
+            Heading("How Indexes Work")
         }
         YFullSettings()
         .task(id: folder?.path) { await load() }
@@ -286,7 +293,7 @@ struct ReferencesSettings: View {
         .onChange(of: model.referencesTakenBack) { Task { await load() } }
     }
 
-    /// The folder: Finder's icon shows it in Finder, its path (right-click: Show in Finder), the room left, and Change Folder.
+    /// The folder: its sign shows it in Finder, its path (right-click: Show in Finder), the room left, and Change Folder.
     private var folderHeader: some View {
         let exists = FileManager.default.fileExists(atPath: shownFolder.path)
         return HStack(spacing: Space.sm) {
@@ -303,12 +310,12 @@ struct ReferencesSettings: View {
             if let target = model.referenceMoveTarget {
                 ProgressView().controlSize(.small)
                 Text("Moving to \((target.path as NSString).abbreviatingWithTildeInPath)…")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    .font(.own(.caption)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     .help("The genomes and indexes are moving there; another disk takes as long as copying them")
             } else if usedBytes != nil || freeBytes != nil {
                 Text([usedBytes.map { "\($0.formatted(.byteCount(style: .file))) used" },
                       freeBytes.map { "\($0.formatted(.byteCount(style: .file))) free" }].compactMap { $0 }.joined(separator: " · "))
-                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    .font(.own(.caption)).monospacedDigit().foregroundStyle(.secondary)
                     .lineLimit(1).fixedSize()
                     .help("The folder holds \((usedBytes ?? 0).formatted(.byteCount(style: .file))): every genome, its indexes, and anything else in it. Its disk has \((freeBytes ?? 0).formatted(.byteCount(style: .file))) free. A row’s … menu moves a genome or an index to the Trash.")
             }
@@ -367,9 +374,11 @@ struct ReferencesSettings: View {
             }
             if !missing.isEmpty { found = await Task.detached(operation: read).value }
         }
-        references = found
-        freeBytes = await Task.detached { Self.free(near: folder) }.value
-        usedBytes = await Task.detached { Self.size(of: folder) }.value
+        let free = await Task.detached { Self.free(near: folder) }.value
+        let used = await Task.detached { Self.size(of: folder) }.value
+        // Another folder chosen while this one was read (a slow disk): its own read shows it.
+        guard folder == shownFolder else { return }
+        (references, freeBytes, usedBytes) = (found, free, used)
         loading = false
     }
 
@@ -474,14 +483,14 @@ private struct GenomeRow: View {
                 nameCell.frame(maxWidth: .infinity, alignment: .leading)
                 genomeCell.frame(width: ReferenceColumns.cell)
                 // Every genome in the folder can be indexed: the main ones need theirs; another one only when you build on it
-                // (Build BAM then offers it). One not here yet has nothing to index.
+                // (Build CRAM then offers it). One not here yet has nothing to index.
                 indexCell("minibwa", .minibwa).frame(width: ReferenceColumns.cell)
-                indexCell("bwa", .bwaMem).frame(width: ReferenceColumns.cell)
+                indexCell("bwa-mem4", .bwaMem).frame(width: ReferenceColumns.cell)
                 actionsMenu.frame(width: ReferenceColumns.actions)
             }
             status
         }
-        .confirmationDialog("Move \(pendingTrash?.what ?? "") to the Trash?",
+        .confirmationDialog("Move \(said(pendingTrash?.what ?? "")) to the Trash?",
                             isPresented: Binding(get: { pendingTrash != nil }, set: { if !$0 { pendingTrash = nil } }),
                             titleVisibility: .visible) {
             Button("Move to Trash", role: .destructive) {
@@ -501,7 +510,7 @@ private struct GenomeRow: View {
                 if let build { BuildTag(build: build) }
                 Text(shortName).lineLimit(1).truncationMode(.middle)
                 if isYours {
-                    Label("Yours", systemImage: "person.crop.circle").font(.caption).foregroundStyle(.secondary)
+                    Label("Yours", systemImage: "person.crop.circle").font(.own(.caption)).foregroundStyle(.secondary)
                         .help("You put this FASTA in the Reference Genome folder; GenACGT did not download it.")
                 }
             }
@@ -534,7 +543,7 @@ private struct GenomeRow: View {
         if let present {
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([present.fasta]) }
             Divider()
-            ForEach([("minibwa", AlignerEngine.minibwa), ("bwa", .bwaMem)], id: \.0) { name, engine in
+            ForEach([("minibwa", AlignerEngine.minibwa), ("bwa-mem4", .bwaMem)], id: \.0) { name, engine in
                 let files = present.indexFiles(engine)
                 if !files.isEmpty {
                     Button("Move the \(name) Index to Trash (\(bytes(files)))…") {
@@ -567,13 +576,13 @@ private struct GenomeRow: View {
     private var genomeCell: some View {
         if let entry, downloading {
             Button { model.referenceDownloads.cancel(entry) } label: {
-                Label("Stop", systemImage: "stop.circle").font(.caption)
+                Label("Stop", systemImage: "stop.circle").font(.own(.caption))
             }
             .buttonStyle(.borderless)
             .help("Stop this download")
         } else if let present {
             Label(InputScanner.size(present.fasta).formatted(.byteCount(style: .file)), systemImage: "checkmark.circle.fill")
-                .font(.caption).monospacedDigit().foregroundStyle(.green)
+                .font(.own(.caption)).monospacedDigit().foregroundStyle(.green)
                 .help("\(present.fasta.lastPathComponent) is in the folder. Right-click to move it, with its indexes, to the Trash.")
                 .contextMenu {
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([present.fasta]) }
@@ -582,10 +591,10 @@ private struct GenomeRow: View {
                 }
         } else if let entry {
             Button { model.startReferenceDownload(entry) } label: {
-                Label(entry.downloadBytes.formatted(.byteCount(style: .file)), systemImage: "arrow.down.circle.fill").font(.caption).monospacedDigit()
+                Label(entry.downloadBytes.formatted(.byteCount(style: .file)), systemImage: "arrow.down.circle.fill").font(.own(.caption)).monospacedDigit()
             }
             .buttonStyle(.borderless)
-            .foregroundStyle(main || isAskedFor ? Palette.warning : Color.primary)
+            .labelStyle(DownloadLabelStyle(isNeeded: main || isAskedFor))
             .help("Download \(entry.title): \(entry.downloadBytes.formatted(.byteCount(style: .file))), \(entry.diskBytes.formatted(.byteCount(style: .file))) once unpacked. Others wait in a queue.")
             .accessibilityLabel("Download \(entry.title)")
         }
@@ -603,10 +612,10 @@ private struct GenomeRow: View {
         let needed = isNeeded(engine)
         let optional = !needed
         if let present {
-            let ready = engine == .minibwa ? present.hasMinibwaIndex : present.hasBWAIndex
+            let ready = engine == .minibwa ? present.hasMinibwaIndex : present.hasMem4Index
             if ready {
                 Label(bytes(present.indexFiles(engine)), systemImage: "checkmark.circle.fill")
-                    .font(.caption).monospacedDigit()
+                    .font(.own(.caption)).monospacedDigit()
                     .foregroundStyle(.green)
                     .accessibilityLabel("\(name) index ready")
                     .help("\(name) index here, \(bytes(present.indexFiles(engine))). The row’s … menu, or a right-click, moves it to the Trash.")
@@ -639,19 +648,24 @@ private struct GenomeRow: View {
                 ProgressView().controlSize(.small).help("Building the \(name) index here: the Run card shows how far, and stops it.")
             } else if let mirror = model.indexDownloads.entry(for: present, engine: engine), mirror.isPublished {
                 Button { start(engine) } label: {
-                    Label(mirror.bytes.formatted(.byteCount(style: .file)), systemImage: "arrow.down.circle.fill").font(.caption).monospacedDigit()
+                    Label(mirror.bytes.formatted(.byteCount(style: .file)), systemImage: "arrow.down.circle.fill").font(.own(.caption)).monospacedDigit()
                 }
                 .buttonStyle(.borderless)
-                .foregroundStyle(needed ? Palette.warning : Color.secondary)
+                .labelStyle(DownloadLabelStyle(isNeeded: needed))
                 .help("Download the \(name) index: \(mirror.bytes.formatted(.byteCount(style: .file))), \(mirror.unpackedBytes.formatted(.byteCount(style: .file))) once unpacked. The genome is checked by MD5 first."
                       + (needed ? " Needed before the first build on it." : " Optional: only if you build on it with \(name)."))
                 .accessibilityLabel("Download the \(name) index")
+            } else if engine == .bwaMem, !BWAMem4.indexesHere(present.fasta) {
+                // Made once by GenACGT for GRCh38 and T2T: no other genome has one, and minibwa builds on it.
+                Text("—").foregroundStyle(.tertiary)
+                    .help("GenACGT has no \(name) index for this genome: builds on it use minibwa.")
+                    .accessibilityLabel("No \(name) index for this genome")
             } else {
                 Button { model.indexReference(present, engine: engine) } label: {
-                    Label("Build", systemImage: "clock").font(.caption)
+                    Label("Build", systemImage: "clock").font(.own(.caption))
                 }
                 .buttonStyle(.borderless)
-                .foregroundStyle(needed ? Palette.warning : Color.secondary)
+                .labelStyle(DownloadLabelStyle(isNeeded: needed))
                 .disabled(model.runs.isBusy || present.isPlainGzip)
                 .help("Not on GenACGT’s mirror: click to build the \(name) index here (\(engine == .minibwa ? IndexTime.minibwaText() : IndexTime.text(engine, memory: ProcessInfo.processInfo.physicalMemory, inBlocks: false))). Otherwise it is built before the first run that needs it."
                       + (optional ? " Optional: only if you build on it with \(name)." : " Needed before the first build on it."))
@@ -661,7 +675,7 @@ private struct GenomeRow: View {
         }
     }
 
-    /// What a main genome needs before its first build: minibwa (every build), and bwa on T2T (the file YFull takes).
+    /// What a main genome needs before its first build: minibwa (every build), and bwa-mem4 on T2T (the file YFull takes).
     /// Another genome needs nothing until you build on it.
     private func isNeeded(_ engine: AlignerEngine) -> Bool {
         guard main else { return false }
@@ -678,7 +692,7 @@ private struct GenomeRow: View {
     private var status: some View {
         if isAskedFor, present == nil, downloadState?.isActive != true {
             Label("Needed to read the open kit’s lab file, made on this genome.", systemImage: "exclamationmark.triangle")
-                .font(.caption).foregroundStyle(Palette.warning)
+                .warning(.caption)
         }
         if let entry, let state = downloadState {
             switch state {
@@ -687,7 +701,7 @@ private struct GenomeRow: View {
             case .choosing:
                 working("Finding the fastest source: GenACGT’s mirror or \(entry.source)…")
             case .downloading(let fraction):
-                ProgressView(value: fraction)
+                DNAProgressBar(fraction)
                 note("Downloading the genome \(percent(fraction))"
                      + (model.referenceDownloads.progress[entry.id].map { " · \($0.text)" } ?? "")
                      + (model.referenceDownloads.from[entry.id].map { " · from \($0)" } ?? "")
@@ -702,31 +716,31 @@ private struct GenomeRow: View {
                 EmptyView()
             case .failed(let why):
                 HStack(spacing: Space.sm) {
-                    Label("Not downloaded: \(why)", systemImage: "exclamationmark.triangle")
-                        .font(.caption).foregroundStyle(Palette.warning)
-                    Button("Dismiss") { model.referenceDownloads.dismiss(entry) }.font(.caption)
+                    Label("Not downloaded: \(said(why))", systemImage: "exclamationmark.triangle")
+                        .warning(.caption)
+                    Button("Dismiss") { model.referenceDownloads.dismiss(entry) }.font(.own(.caption))
                 }
             }
         }
         if let present {
             indexStatus("minibwa", .minibwa, present)
-            indexStatus("bwa", .bwaMem, present)
-            let lacking = [("minibwa", AlignerEngine.minibwa), ("bwa", .bwaMem)].filter { name, engine in
-                isNeeded(engine) && !(engine == .minibwa ? present.hasMinibwaIndex : present.hasBWAIndex)
+            indexStatus("bwa-mem4", .bwaMem, present)
+            let lacking = [("minibwa", AlignerEngine.minibwa), ("bwa-mem4", .bwaMem)].filter { name, engine in
+                isNeeded(engine) && !(engine == .minibwa ? present.hasMinibwaIndex : present.hasMem4Index)
                     && model.indexDownloads.state(present.fasta, engine) == nil && !isBuilding(name)
             }
             if !lacking.isEmpty {
                 Label("Still needed before the first build: the \(lacking.map(\.0).formatted(.list(type: .and))) index.", systemImage: "exclamationmark.triangle")
-                    .font(.caption).foregroundStyle(Palette.warning)
+                    .warning(.caption)
             }
-            if main, build == .grch38, !present.hasBWAIndex, model.indexDownloads.state(present.fasta, .bwaMem) == nil {
-                note("bwa index optional: GRCh38 builds use minibwa; bwa only if you choose bwa mem for a build.")
+            if main, build == .grch38, !present.hasMem4Index, model.indexDownloads.state(present.fasta, .bwaMem) == nil {
+                note("bwa-mem4 index optional: GRCh38 builds use minibwa; bwa-mem4 only if you choose it for a build.")
             }
             if !present.hasFAI, !present.isPlainGzip {
                 HStack(spacing: Space.sm) {
                     note("No .fai yet: every step reads the genome through it.")
                     Button("Make It") { model.indexReference(present, engine: nil) }
-                        .font(.caption)
+                        .font(.own(.caption))
                         .disabled(model.runs.isBusy)
                 }
             }
@@ -742,17 +756,17 @@ private struct GenomeRow: View {
         case .checking(let fraction)?:
             working("\(name) index: checking the genome first (MD5)" + (fraction.map { " \(percent($0))" } ?? "") + "…")
         case .downloading(let progress)?:
-            if let fraction = progress?.fraction { ProgressView(value: fraction) }
+            if let fraction = progress?.fraction { DNAProgressBar(fraction) }
             note("\(name) index: downloading" + (progress?.fraction.map { " \(percent($0))" } ?? "")
                  + (progress.map { " · \($0.text)" } ?? "")
                  + (model.indexDownloads.rate(present.fasta, engine).map { " · \(Int64($0).formatted(.byteCount(style: .file)))/s" } ?? ""))
         case .unpacking?:
             working("\(name) index: unpacking and checking it…")
         case .failed(let why)?:
-            Label("\(name) index not downloaded: \(why)", systemImage: "exclamationmark.triangle")
-                .font(.caption).foregroundStyle(Palette.warning)
+            Label("\(name) index not downloaded: \(said(why))", systemImage: "exclamationmark.triangle")
+                .warning(.caption)
         case nil:
-            let ready = engine == .minibwa ? present.hasMinibwaIndex : present.hasBWAIndex
+            let ready = engine == .minibwa ? present.hasMinibwaIndex : present.hasMem4Index
             if !ready, IndexSpace.isUnloaded(present.fasta, engine) {
                 note("\(name) index unloaded to free the room: it downloads with the next build.")
             }
@@ -763,7 +777,7 @@ private struct GenomeRow: View {
     }
 
     private func note(_ text: String) -> some View {
-        Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(text).font(.own(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     private func working(_ text: String) -> some View {
@@ -805,16 +819,33 @@ private struct TempDiskNote: View {
             switch link {
             case .usb?, .other?:
                 Label("Temp is on a USB disk: runs sort more slowly than on the internal one or a Thunderbolt disk.", systemImage: "exclamationmark.triangle")
-                    .font(.caption).foregroundStyle(Palette.warning)
+                    .warning(.caption)
             case .thunderbolt?:
                 Label("Temp is on a Thunderbolt disk. Many sort as fast as the internal disk, but a QLC SSD slows once its cache is full: a whole genome then sorts several times slower. The internal disk is the safe choice.", systemImage: "bolt.horizontal")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.own(.caption)).foregroundStyle(.secondary)
             default: EmptyView()
             }
         }
         .task(id: folder.path) {
             let url = folder
             link = await Task.detached { DiskLink.of(url) }.value
+        }
+    }
+}
+
+/// A download or a build of an index: what the first build waits for has a warning's sign, the rest is grey.
+private struct DownloadLabelStyle: LabelStyle {
+    let isNeeded: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+            if isNeeded {
+                configuration.icon.modifier(WarningSign())
+                configuration.title.foregroundStyle(.primary)
+            } else {
+                configuration.icon.foregroundStyle(.secondary)
+                configuration.title.foregroundStyle(.secondary)
+            }
         }
     }
 }

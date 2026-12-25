@@ -1,6 +1,6 @@
 #!/bin/zsh
-# The source of every program GenACGT.app carries as a binary, for a GitHub release: the GPL asks that whoever hands out
-# bwa and minibwa (GPL-3.0 as built) hands out their source too, and the MIT tools' source goes along for completeness.
+# The source of every program GenACGT.app carries as a binary, for a GitHub release: all of them are MIT, so
+# none is owed, and GenACGT (GPL-3.0) hands out the source of everything it carries all the same.
 # Reads BundledResources/MANIFEST.txt (written by scripts/bundle_binaries.sh) for the versions and minibwa's source folder.
 #
 # Usage: tools/release_sources.sh [out folder]   (default: ./release-sources; attach its files to the release)
@@ -16,9 +16,9 @@ if [[ "${1:-}" == "--check" ]]; then check=true; elif [[ -n "${1:-}" ]]; then ou
 version() { awk -F'\t' -v t="$1" '$1 == t { print $2 }' "$manifest" | grep -oE '[0-9]+(\.[0-9]+)+(-r[0-9]+)?' | head -1; }
 place() { awk -F'\t' -v t="$1" '$1 == t { print $3 }' "$manifest"; }
 
-samtools=$(version samtools); bcftools=$(version bcftools); bwa=$(version bwa)
-# bwa reports 0.7.19-r1273; its release is named 0.7.19 (GitHub's tag archive: bwa publishes no tarball asset).
-bwa=${bwa%%-r*}
+samtools=$(version samtools); bcftools=$(version bcftools)
+bwa_mem4=$(version bwa-mem4)
+bwa_mem4_commit=$(awk -F'\t' '$1 == "bwa-mem4" { n = split($3, p, "/"); print p[n] }' "$here/BundledResources/upstream.tsv")
 # minibwa's line: "0.7-r429	<its source folder> (built for macOS 26.0)". The source handed out must be the one the
 # shipped binary was built from: its MB_VERSION is the binary's own `minibwa version`, and a git checkout sits at the
 # commit upstream.tsv names (a MANIFEST written by an earlier bundling once named r421's folder for an r429 binary).
@@ -34,7 +34,13 @@ if ! fits "$minibwa_src"; then
   # scripts/bundle_binaries.sh builds the pinned commit here.
   minibwa_src=""
   for dir in ~/Library/Caches/genacgt-build/minibwa-${minibwa_commit}-macos*(N/); do fits "$dir" && { minibwa_src=$dir; break; }; done
-  [[ -n "$minibwa_src" ]] || { echo "no source folder of minibwa $minibwa (commit $minibwa_commit) found: build it with scripts/bundle_binaries.sh" >&2; exit 1; }
+  # The caches folder is swept now and then: a clean checkout of the same commit is the same source (23 December 2026).
+  if [[ -z "$minibwa_src" ]]; then
+    fresh=$(mktemp -d); trap 'rm -rf "$fresh"' EXIT
+    git clone -q https://github.com/lh3/minibwa.git "$fresh/minibwa-$minibwa_commit" && git -C "$fresh/minibwa-$minibwa_commit" checkout -q "$minibwa_commit"
+    fits "$fresh/minibwa-$minibwa_commit" && minibwa_src="$fresh/minibwa-$minibwa_commit"
+  fi
+  [[ -n "$minibwa_src" ]] || { echo "minibwa's commit $minibwa_commit is not the source of the bundled minibwa $minibwa: bundle it again with scripts/bundle_binaries.sh" >&2; exit 1; }
 fi
 
 # Release tarballs: samtools' and bcftools' each hold the htslib they were built with.
@@ -42,10 +48,13 @@ urls=(
   "https://github.com/samtools/samtools/releases/download/$samtools/samtools-$samtools.tar.bz2"
   "https://github.com/samtools/bcftools/releases/download/$bcftools/bcftools-$bcftools.tar.bz2"
   "https://github.com/samtools/htslib/releases/download/$samtools/htslib-$samtools.tar.bz2"
-  "https://github.com/lh3/bwa/archive/refs/tags/v$bwa.tar.gz"
+  "https://github.com/IPNP-BIPN/bwa-mem4/archive/$bwa_mem4_commit.tar.gz"
   # Inside htslib (MIT: no source is owed, packed so every bundled binary's source is in one place).
   "https://github.com/ebiggers/libdeflate/archive/refs/tags/v1.27.tar.gz"
 )
+# samtools-rs (MIT), when it is bundled: the source of its tag.
+samtools_rs=$(awk -F'\t' '$1 == "samtools-rs" { print $2 }' "$manifest" | grep -oE 'samtools-rs [0-9.]+' | cut -d' ' -f2 || true)
+if [[ -n $samtools_rs ]]; then urls+=("https://github.com/gecube/samtools-rs/archive/refs/tags/v$samtools_rs.tar.gz"); fi
 
 if $check; then
   for url in $urls; do
@@ -60,8 +69,12 @@ fi
 
 mkdir -p "$out"
 for url in $urls; do
-  echo "fetching ${url:t}"
-  curl -fsS -L --retry 3 -o "$out/${url:t}" "$url"
+  # A tag's archive is only called v1.27.tar.gz: named by its project (libdeflate-1.27.tar.gz); a commit's likewise.
+  file=${url:t}
+  [[ $url == */archive/refs/tags/v* ]] && file="${${url%/archive/*}:t}-${file#v}"
+  [[ $url == */archive/$bwa_mem4_commit.tar.gz ]] && file="bwa-mem4-$bwa_mem4-$file"
+  echo "fetching $file"
+  curl -fsS -L --retry 3 -o "$out/$file" "$url"
 done
 # minibwa: the very folder the bundled binary was built from (local changes included), without its build products.
 # Named by its release and commit: upstream's own MB_VERSION between tags ends in "-dirty" (r429: "0.7-r429-dirty", in
@@ -71,7 +84,12 @@ minibwa_name=${minibwa%-dirty}${minibwa_commit:+-$minibwa_commit}
 tar -C "${minibwa_src:h}" -cjf "$out/minibwa-$minibwa_name-source.tar.bz2" \
     --exclude '*.o' --exclude '*.a' --exclude 'minibwa' --exclude '.git' "${minibwa_src:t}"
 # How the binaries were made and what they are.
-cp "$here/scripts/bundle_binaries.sh" "$manifest" "$here/Licenses/NOTICES.txt" "$out/"
+cp "$here/scripts/bundle_binaries.sh" "$here/Licenses/NOTICES.txt" "$out/"
+# GenACGT's changes to bwa-mem4, and to samtools-rs' minibwa when the bundled one has them.
+cp "$here/scripts/patches/bwa-mem4-$bwa_mem4.patch" "$out/"
+if [[ -n $samtools_rs ]] && grep -q "^samtools-rs minibwa" "$manifest"; then cp "$here/scripts/patches/samtools-rs-$samtools_rs-minibwa.patch" "$out/"; fi
+# Without this Mac's folders: only where each program came from.
+sed -E -e "s#$HOME/\.claude/[^	]*/(samtools-rs-[^/]*)/bin#its own release: \\1#" -e "s#$HOME#~#g" "$manifest" > "$out/MANIFEST.txt"
 (cd "$out" && shasum -a 256 *.tar.bz2 *.tar.gz > SHA256SUMS)
 echo "sources for the release in $out:"
 ls -lh "$out"

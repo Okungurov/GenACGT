@@ -148,7 +148,7 @@ import Testing
 @Suite struct OldSidecarTests {
     @Test("An older GenACGT's results files beside a kit's file are told by name; the person's own JSON is not")
     func oldResultsFilesByName() {
-        for name in ["A-SQ3W6H73.cram.stats.json", "x.bam.haplogroups.json", "x_23andMe_v5.txt.summary.json", "k.vcf.gz.stats.json"] {
+        for name in ["A-SQ0000Z1.cram.stats.json", "x.bam.haplogroups.json", "x_23andMe_v5.txt.summary.json", "k.vcf.gz.stats.json"] {
             #expect(FileResults.isOldSidecar(URL(fileURLWithPath: "/k/\(name)")), "\(name)")
         }
         for name in ["stats.json", "report.json", "x.cram.json", "notes.stats.json", "x.cram.stats.json.bak", "x.cram"] {

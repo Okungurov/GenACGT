@@ -45,12 +45,12 @@ struct ExportSheet: View {
 
         var detail: String {
             switch self {
-            case .yfull: "The small BAM YFull asks for: chrY and chrM of the genome"
+            case .yfull: "The small BAM for YFull and sites like it: chrY and chrM of the genome"
             case .twentyThreeAndMeV5: "Raw data as 23andMe writes it; MyHeritage and FTDNA take it"
             case .gedmatch: "The same table and a .zip, as GEDmatch takes uploads"
-            case .panelVCF: "The chip’s SNPs, every Y marker (yleaf and YFull), and the whole mitochondrion, as Genotek writes it"
+            case .panelVCF: "The chip’s SNPs, every Y marker of YFull’s tree, and the whole mitochondrion, as Genotek writes it"
             case .genomeVCF: "Every variant of the genome, for health services (GenVue, Gene2Rx): .vcf.gz with its index"
-            case .genomeGVCF: "The base: every base read, so “not read” differs from “as the reference”. The microarray files and the VCF are taken from it, and the BAM is read once"
+            case .genomeGVCF: "The base: every base read, so “not read” differs from “as the reference”. The microarray files and the VCF are taken from it, and the genome is read once"
             case .cram: "The BAM in about half the space, checked against it read by read; the BAM stays"
             }
         }
@@ -61,7 +61,7 @@ struct ExportSheet: View {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .yfull: "YFull"
+            case .yfull: "Haplogroup Data"
             case .microarray: "Microarray Files"
             case .genome: "Whole Genome"
             case .archive: "Archive"
@@ -117,6 +117,8 @@ struct ExportSheet: View {
     @State private var lifted = false
     @State private var panelProblem: String?
     @State private var isPreparing = false
+    /// The panel asked for last: one read before it, done later, is not put in its place.
+    @State private var panelPass = 0
     @State private var sex: SexChoice = .automatic
     static let bedChoice = "bed-file"
     /// YFull's From when the T2T is still to build: the reads themselves.
@@ -124,9 +126,10 @@ struct ExportSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            MakeSheetHeader(sheet: .export, detail: "Files to send or keep, made from a BAM. GenACGT uploads nothing: they go to Results, and you send them where you choose.")
+            MakeSheetHeader(sheet: .export, detail: "Files to send or keep, made from a CRAM or BAM. GenACGT uploads nothing: they go to Results, and you send them where you choose.")
             Form {
-                ForEach(Kind.allCases) { group in
+                // The archive is a BAM's: without one there is nothing to say (GenACGT's builds are CRAMs already).
+                ForEach(Kind.allCases.filter { $0 != .archive || !candidates(.archive).isEmpty }) { group in
                     Section {
                         from(group)
                         ForEach(group.items) { item in
@@ -143,29 +146,29 @@ struct ExportSheet: View {
                         if group == .yfull, model.isMixedSample { splitRow }
                         if group == .microarray, !ticked(.microarray).isEmpty { panelRow }
                     } header: {
-                        Text(group.title)
+                        Heading(group.title)
                     }
                 }
                 if !arrayOutputs.isEmpty || !genomeOutputs.isEmpty {
                     Section {
                         Picker("Chromosomal sex", selection: $sex) {
-                            ForEach(SexChoice.allCases) { Text($0.title).tag($0) }
+                            ForEach(SexChoice.allCases) { Text($0.title).ownLabel().tag($0) }
                         }
                         .help("A man’s X, Y, and mitochondrion are called as one copy; a woman has no Y")
                     }
                 }
                 if !files.isEmpty {
-                    Section(files.count == 1 ? "File" : "Files") {
+                    Section(own: files.count == 1 ? "File" : "Files") {
                         ForEach(files) { file in
                             LabeledContent(file.item.title) {
-                                Text(file.name).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                                Text(verbatim: file.name).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                             }
                         }
                     }
                 }
                 let shown = findings.filter { $0.level >= .note }
                 if !shown.isEmpty {
-                    Section("Checks") { ForEach(shown) { FindingRow(finding: $0) } }
+                    Section(own: "Checks") { ForEach(shown) { FindingRow(finding: $0) } }
                 }
             }
             .formStyle(.grouped)
@@ -211,7 +214,7 @@ struct ExportSheet: View {
         }
         switch group {
         // Any file with a Y: T2T reads it best, and the candidates' build is made for this.
-        // Any file with a Y: T2T reads it best, the candidates' build (bwa mem, made for this) before a whole T2T.
+        // Any file with a Y: T2T reads it best, the candidates' build (bwa-mem4, made for this) before a whole T2T.
         case .yfull:
             let t2t = sources.filter(\.isT2T)
             return t2t.filter { AssemblyPart.isCandidates($0.assembly) } + t2t.filter { !AssemblyPart.isCandidates($0.assembly) } + sources.filter { !$0.isT2T }
@@ -233,13 +236,13 @@ struct ExportSheet: View {
     /// the candidates read a few more Y markers (`wholeMinibwaNote`).
     private var offersChain: Bool { hasFASTQ && !candidates(.yfull).contains { $0.isT2T && !isWholeMinibwaT2T($0) } }
 
-    /// A whole-genome T2T aligned by minibwa (not the candidates' bwa mem build, not a cut).
+    /// A whole-genome T2T aligned by minibwa (not the candidates' bwa-mem4 build, not a cut).
     private func isWholeMinibwaT2T(_ source: AlignedSource) -> Bool {
         source.isT2T && !AssemblyPart.isPart(source.assembly) && source.forensics?.aligner?.label.lowercased().contains("minibwa") == true
     }
 
     /// Measured on three kits (docs/CANDIDATES.md): YFull markers under 4 reads at MAPQ 20+, a whole minibwa T2T against the candidates.
-    static let wholeMinibwaNote = "Cut from the whole T2T made with minibwa: seconds. The candidates (minibwa picks, bwa mem aligns) read a few more Y markers: on PersonC (Sequencing.com, MGI) 4 under 4 reads against 28, on Illumina's HG002 5 against 71, on a YSEQ kit 130 against 134, out of about 400,000; PersonC's branch is the same either way. They take about an hour."
+    static let wholeMinibwaNote = "Cut from the whole T2T made with minibwa: seconds. The candidates (minibwa picks, bwa-mem4 aligns) read a few more Y markers: on PersonC (Sequencing.com, MGI) 4 under 4 reads against 28, on Illumina's HG002 5 against 71, on a YSEQ kit 130 against 134, out of about 400,000; PersonC's branch is the same either way. They take about an hour."
     private var usesChain: Bool { offersChain && (sourceIDs[.yfull] == Self.fastqChain || candidates(.yfull).isEmpty) }
 
     private func sourceTitle(_ source: AlignedSource) -> String {
@@ -255,10 +258,10 @@ struct ExportSheet: View {
             return candidates(.yfull).isEmpty && !offersChain ? "No BAM, CRAM, or FASTQ in this kit to cut Y and MT from" : nil
         case .microarray:
             if model.isMixedSample { return "Unusable: this sample holds more than one person’s DNA" }
-            return candidates(.microarray).isEmpty ? "Needs a whole-genome BAM: build GRCh38 first (BAM)" : nil
+            return candidates(.microarray).isEmpty ? "Needs a whole genome: build GRCh38 first (Make › CRAM)" : nil
         case .genome:
             if model.isMixedSample { return "Unusable: this sample holds more than one person’s DNA" }
-            return candidates(.genome).isEmpty ? "Needs a whole-genome BAM: build GRCh38 first (BAM)" : nil
+            return candidates(.genome).isEmpty ? "Needs a whole genome: build GRCh38 first (Make › CRAM)" : nil
         case .archive:
             return candidates(.archive).isEmpty ? "No BAM in this kit to archive" : nil
         }
@@ -269,15 +272,15 @@ struct ExportSheet: View {
     private func from(_ group: Kind) -> some View {
         let candidates = candidates(group)
         if let why = whyNot(group) {
-            Label(why, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.warning).font(.callout)
+            Label(why, systemImage: "exclamationmark.triangle").warning()
         } else if candidates.count + (group == .yfull && offersChain ? 1 : 0) > 1 {
             Picker("From", selection: Binding(get: { group == .yfull && usesChain ? Self.fastqChain : source(group)?.id ?? "" },
                                               set: { sourceIDs[group] = $0 })) {
-                ForEach(candidates) { Text(sourceTitle($0)).tag($0.id) }
-                if group == .yfull, offersChain { Text(chainTitle).tag(Self.fastqChain) }
+                ForEach(candidates) { Text(sourceTitle($0)).ownLabel().tag($0.id) }
+                if group == .yfull, offersChain { Text(chainTitle).ownLabel().tag(Self.fastqChain) }
             }
             if group == .yfull, !usesChain, offersChain, let chosen = source(.yfull), isWholeMinibwaT2T(chosen) {
-                Text(Self.wholeMinibwaNote).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(Self.wholeMinibwaNote).font(.own(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         } else {
             LabeledContent("From") {
@@ -288,8 +291,8 @@ struct ExportSheet: View {
     }
 
     private var chainTitle: String {
-        model.yfullFromWholeGenome(workspace) ? "The FASTQ: T2T of every read (bwa mem), then the cut"
-                                              : "The FASTQ: candidates (minibwa) → T2T (bwa mem), then the cut"
+        model.yfullFromWholeGenome(workspace) ? "The FASTQ: T2T of every read (bwa-mem4), then the cut"
+                                              : "The FASTQ: candidates (minibwa) → T2T (bwa-mem4), then the cut"
     }
 
     // MARK: Items
@@ -350,8 +353,8 @@ struct ExportSheet: View {
                     remake.insert(item)
                     choose(item, true)
                 }
-                .controlSize(.small)
-                .help("Make \(item.title) once more from this file; the one here is replaced")
+                .smallControls()
+                .help("Make \(said(item.title)) once more from this file; the one here is replaced")
             }
         }
     }
@@ -359,8 +362,8 @@ struct ExportSheet: View {
     /// A mixed sample: its men's Y apart, not one cut of them all.
     private var splitRow: some View {
         HStack(spacing: Space.sm) {
-            Label("This sample holds more than one person’s DNA: a cut of it mixes their Y.", systemImage: "person.2")
-                .font(.callout).foregroundStyle(Palette.warning).fixedSize(horizontal: false, vertical: true)
+            Label("This sample holds more than one person’s DNA: a cut of it mixes their Y.", systemImage: "exclamationmark.triangle")
+                .warning().fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: Space.sm)
             Button("Split Y by Man") {
                 dismiss()
@@ -376,7 +379,7 @@ struct ExportSheet: View {
         LabeledContent("SNP panel") {
             HStack(spacing: Space.sm) {
                 if isPreparing { ProgressView().controlSize(.small) }
-                Menu(panelTitle) {
+                Menu {
                     ForEach(panels) { entry in
                         Toggle(entry.isBuiltIn ? "\(entry.title) (built in)" : "\(entry.title) (imported)",
                                isOn: Binding(get: { panelChoice == entry.id }, set: { if $0 { choosePanel(entry.id) } }))
@@ -384,6 +387,8 @@ struct ExportSheet: View {
                     Divider()
                     Button(bedURL.map { "BED File: \($0.lastPathComponent)…" } ?? "BED File…") { chooseBED() }
                     Button("Import from Raw Data File…") { importRawData() }
+                } label: {
+                    Text(panelTitle).ownLabel()
                 }
                 .fixedSize()
                 .help("The positions the microarray files are read at. Import makes a panel from your own 23andMe, AncestryDNA, MyHeritage, or FTDNA raw data file; its genotypes are not kept.")
@@ -469,12 +474,15 @@ struct ExportSheet: View {
                 findings.append(GuardianFinding(level: .blocking, title: "BAM header not read yet", detail: "GenACGT is reading the header of \(source.url.lastPathComponent)."))
                 continue
             }
-            let reference = workspace.reference(matching: forensics) ?? workspace.reference
+            let reference = workspace.exportReference(forensics)
             // No reference here yet, but its build can be fetched: the export is not blocked; it fetches the genome first.
             let fetchable = reference == nil && [GenomeBuild.grch37, .grch38, .t2t].contains(forensics.identity.build ?? .ncbi36)
-            findings += workspace.findings(for: .export, session: session, input: forensics, reference: reference)
-                .filter { !(fetchable && $0.title == "No reference genome") }
-            if fetchable {
+            // With another build's genome in the folder the file was compared with that one ("Different genome builds"): the
+            // export was blocked, and its own genome never fetched.
+            if !fetchable {
+                findings += workspace.findings(for: .export, session: session, input: forensics, reference: reference)
+            } else {
+                if session.resultsFolder == nil { findings.append(SessionWorkspace.noResultsFolder) }
                 findings.append(GuardianFinding(level: .note, title: "Downloads the reference first",
                     detail: "The \(forensics.identity.build?.short ?? "") reference is not in the Reference Genome folder: GenACGT fetches it (shown in Active), then starts the export by itself."))
             }
@@ -545,7 +553,7 @@ struct ExportSheet: View {
         var jobs: [AppModel.ExportJob] = []
         let cutsFromChain = ticked(.yfull).contains(.yfull) && usesChain
         if ticked(.yfull).contains(.yfull), !usesChain, let source = source(.yfull) {
-            jobs.append(.init(title: "Cut Y and MT for YFull") { $0.startYFull(source) })
+            jobs.append(.init(title: "Cut Haplogroup Data (Y and MT)") { $0.startYFull(source) })
         }
         var requests: [(source: AlignedSource, outputs: [Pipelines.ExportOutput])] = []
         if !arrayOutputs.isEmpty, let source = source(.microarray) { requests.append((source, arrayOutputs)) }
@@ -560,7 +568,8 @@ struct ExportSheet: View {
                 // No reference yet: fetch it, then the export starts by itself (not a second click).
                 if let build = build(source), workspace.reference(for: build) == nil, let forensics = source.forensics {
                     jobs.append(.init(title: "Download the \(build.short) reference, then export") { model in
-                        model.offerReferenceDownload(build, why: "Export", startNow: true) { [self] in
+                        // The one with the file's own names of the chromosomes (chr1… is hg19's, not hs37d5's).
+                        model.offerReferenceDownload(build, chrNames: forensics.identity.naming == .ucsc, why: "Export", startNow: true) { [self] in
                             guard let workspace = model.workspace,
                                   let reference = workspace.reference(matching: forensics) ?? workspace.reference(for: build),
                                   let request = request(source, outputs: outputs, reference: reference) else { return }
@@ -579,12 +588,12 @@ struct ExportSheet: View {
                 if let artifact { model.startCRAM(artifact, replacing: replacesBAM) } else { model.startCRAM(lab: source.url, replacing: replacesBAM) }
             })
         }
-        if cutsFromChain { jobs.append(.init(title: "Build T2T and cut Y and MT for YFull") { $0.startYFullChain() }) }
+        if cutsFromChain { jobs.append(.init(title: "Build T2T and cut haplogroup data") { $0.startYFullChain() }) }
         return jobs
     }
 
     private func request(_ source: AlignedSource, outputs: [Pipelines.ExportOutput], reference given: ReferenceStatus? = nil) -> Pipelines.ExportRequest? {
-        guard let forensics = source.forensics, let reference = given ?? workspace.reference(matching: forensics) ?? workspace.reference else { return nil }
+        guard let forensics = source.forensics, let reference = given ?? workspace.exportReference(forensics) else { return nil }
         // The whole-genome VCFs read no panel: a run of them alone carries an empty one.
         let needsPanel = outputs.contains(where: \.readsPanelSites)
         guard let panel = needsPanel ? manifest : manifest ?? MicroarrayManifest.parse("") else { return nil }
@@ -665,6 +674,9 @@ struct ExportSheet: View {
         panelProblem = nil
         lifted = false
         unlifted = 0
+        isPreparing = false
+        panelPass += 1
+        let pass = panelPass
         if panelChoice == Self.bedChoice {
             guard let bedURL, let text = try? String(contentsOf: bedURL, encoding: .utf8) else { return }
             manifest = MicroarrayManifest.parse(text, fileName: bedURL.lastPathComponent)
@@ -675,12 +687,15 @@ struct ExportSheet: View {
         let build = build(source)
         isPreparing = true
         Task {
-            defer { isPreparing = false }
-            guard let panel = await Task.detached(operation: { PanelLibrary.load(entry) }).value else {
+            defer { if pass == panelPass { isPreparing = false } }
+            let loaded = await Task.detached(operation: { PanelLibrary.load(entry) }).value
+            guard pass == panelPass else { return }
+            guard let panel = loaded else {
                 panelProblem = "\(entry.title) could not be read."
                 return
             }
             let chain = build == .grch38 && panel.build == .grch37 ? await model.liftoverChain() : nil
+            guard pass == panelPass else { return }
             guard let result = panel.manifest(for: build, chain: chain) else {
                 panelProblem = "The panel is \(panel.build.title) and the BAM is \(build?.title ?? "another build"). GenACGT lifts GRCh37 panels onto GRCh38 BAMs only; use a BAM on GRCh37."
                 return
@@ -697,9 +712,9 @@ struct ExportSheet: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [UTType(filenameExtension: "bed") ?? .plainText, .plainText, .tabSeparatedText]
-        panel.title = "Choose a BED Manifest"
-        panel.message = "Chromosome, start (0-based), end, rsID, and optionally output chromosome and position."
-        panel.prompt = "Choose"
+        panel.title = said("Choose a BED Manifest")
+        panel.message = said("Chromosome, start (0-based), end, rsID, and optionally output chromosome and position.")
+        panel.prompt = said("Choose")
         guard let window = NSApp.keyWindow else { return }
         panel.beginSheetModal(for: window) { response in
             MainActor.assumeIsolated {
@@ -716,9 +731,9 @@ struct ExportSheet: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.plainText, .zip, .commaSeparatedText, .tabSeparatedText, .data]
-        panel.title = "Import a Raw Data File"
-        panel.message = "A raw data file from 23andMe, AncestryDNA, MyHeritage, or FamilyTreeDNA. GenACGT keeps rsIDs and positions, not genotypes."
-        panel.prompt = "Import"
+        panel.title = said("Import a Raw Data File")
+        panel.message = said("A raw data file from 23andMe, AncestryDNA, MyHeritage, or FamilyTreeDNA. GenACGT keeps rsIDs and positions, not genotypes.")
+        panel.prompt = said("Import")
         guard let window = NSApp.keyWindow else { return }
         panel.beginSheetModal(for: window) { response in
             MainActor.assumeIsolated {

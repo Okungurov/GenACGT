@@ -6,16 +6,20 @@ import Synchronization
 public struct ToolCommand: Sendable, Equatable {
     public var executable: URL
     public var arguments: [String]
+    /// What this command alone finds in its environment, besides the run's or in place of it (minibwa's GPU mode).
+    public var environment: [String: String]
 
-    public init(_ executable: URL, _ arguments: [String]) {
+    public init(_ executable: URL, _ arguments: [String], environment: [String: String] = [:]) {
         self.executable = executable
         self.arguments = arguments
+        self.environment = environment
     }
 
     public var name: String { executable.lastPathComponent }
     /// Shell-like text for the log.
     public var display: String {
-        ([name] + arguments).map { $0.contains(where: { " \t'\"".contains($0) }) ? "'\($0)'" : $0 }.joined(separator: " ")
+        let words = environment.map { "\($0)=\($1)" }.sorted() + [name] + arguments
+        return words.map { word in word.contains { $0.isWhitespace || $0 == "'" || $0 == "\"" } ? "'\(word)'" : word }.joined(separator: " ")
     }
 }
 
@@ -24,10 +28,14 @@ public struct CommandChain: Sendable, Equatable {
     public var commands: [ToolCommand]
     /// The last command's standard output goes here (nil: discarded).
     public var stdout: URL?
+    /// Run one after another in this chain's own place once it has ended well (a sorted bin's CRAM read back, then its bin
+    /// removed): the place goes to the next chain after them, and one failing is this piece failing.
+    public var then: [CommandChain] = []
 
-    public init(_ commands: [ToolCommand], stdout: URL? = nil) {
+    public init(_ commands: [ToolCommand], stdout: URL? = nil, then: [CommandChain] = []) {
         self.commands = commands
         self.stdout = stdout
+        self.then = then
     }
 
     public var display: String {
@@ -90,6 +98,20 @@ public struct PipelineStep: Sendable {
     }
 }
 
+/// A file's size, date and number on its disk: whether a run has touched it. nil when there is none.
+struct FileStamp: Equatable {
+    var size: Int64, seconds: Int, nanoseconds: Int, number: UInt64
+
+    init?(_ url: URL) {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return nil }
+        size = info.st_size
+        seconds = info.st_mtimespec.tv_sec
+        nanoseconds = info.st_mtimespec.tv_nsec
+        number = info.st_ino
+    }
+}
+
 /// A whole run, ready to start.
 public struct PipelinePlan: Sendable {
     public var kind: RunKind
@@ -99,7 +121,11 @@ public struct PipelinePlan: Sendable {
     public var outputs: [URL]
     /// Files a run writes in place and may leave half-written when it fails: removed when it does not succeed (30 November
     /// 2026: a failed Archive as CRAM left a 64-byte CRAM that GenACGT then showed as its own file, with no statistics).
+    /// One that was there before the run and that the run had not touched yet stays; so does one the run has recorded as made
+    /// (`ProducedArtifact`), unless the run still checks it after that (`checksWhatItRecorded`).
     public var partials: [URL] = []
+    /// The run records its file before it has checked it (a CRAM against its BAM): a failure removes it even so.
+    public var checksWhatItRecorded = false
     public var environment: [String: String]
     public var workingDirectory: URL
     public var logURL: URL
@@ -116,6 +142,12 @@ public struct PipelinePlan: Sendable {
     /// The file the build reads (a BAM or CRAM, or the first FASTQ).
     public var buildInput: URL?
     public var threads: Int = 1
+    /// What the build has aligned so far, kept so that it can go on after a crash (`CarryOn`); nil for a run that keeps no record.
+    var journal: CarryOnJournal?
+    /// The run goes on from a build cut off: its time is not a whole build's, so no speed is learned from it.
+    public var carriedOn = false
+    /// Stopped now (a quit, a full disk), the build could go on from what it has aligned.
+    public var canGoOnLater: Bool { journal?.holdsWork ?? false }
     /// The tools run at a lower priority (nice 10), so the Mac stays responsive while the person works: every run the app
     /// starts (`RunController`); tests run at normal priority.
     public var lowPriority = false
@@ -138,6 +170,8 @@ public struct PipelinePlan: Sendable {
 /// Lets a Swift step log, report progress, and run more commands.
 public struct StepContext: Sendable {
     let runner: PipelineRunner
+    /// How the run ended, for the clean-up steps of one that did not succeed (`alwaysRuns`); nil while it runs.
+    var ending: RunOutcome?
     public func log(_ line: String) { runner.sink.write(line) }
     public func progress(_ fraction: Double, _ detail: String, genome: GenomeProgress? = nil) {
         runner.sink.progress(RunProgress(fraction: fraction, detail: detail, genome: genome))
@@ -152,10 +186,12 @@ public struct StepContext: Sendable {
     public func run(_ chains: [CommandChain], parallel: Int, onPieces: @escaping @Sendable (PieceProgress) -> Void) async throws {
         try await runner.runChains(chains, parallel: parallel, onEach: onPieces)
     }
-    /// `room` is asked before each chain starts, with how many are running, and says how many may run then (at most
-    /// `parallel`, one at least): the sorted bins take turns by the memory free at that moment, not at the step's start.
-    public func runByRoom(_ chains: [CommandChain], parallel: Int, room: @escaping @Sendable (Int) -> Int) async throws {
-        try await runner.runChains(chains, parallel: parallel, room: room)
+    /// `room` is asked before each chain starts and once a second while some wait, with the chains running (their index and
+    /// when each started), and says how many may run then (at most `parallel`, one at least): the sorted bins take turns by
+    /// the memory free at that moment, not at the step's start.
+    public func runByRoom(_ chains: [CommandChain], parallel: Int, room: @escaping @Sendable ([Int: Date]) -> Int,
+                          onPieces: (@Sendable (PieceProgress) -> Void)? = nil) async throws {
+        try await runner.runChains(chains, parallel: parallel, onEach: onPieces, room: room)
     }
 }
 
@@ -210,6 +246,15 @@ public enum PipelineError: Error, LocalizedError, Equatable {
     /// The folder the run works in is gone (its disk disconnected, the folder deleted or moved): nothing in GenACGT failed.
     case folderGone(String)
 
+    /// The run itself ends (a cancel, a stop from outside, its folder gone): a step that can do without its result never
+    /// swallows these.
+    var endsTheRun: Bool {
+        switch self {
+        case .cancelled, .stopped, .folderGone: true
+        case .failed, .launch, .message: false
+        }
+    }
+
     /// What a run whose folder went says, on its card and in its log.
     public static func folderGoneText(_ path: String) -> String {
         "The run's folder is gone: \(path). Its disk was disconnected, or the folder (or one it is in) was deleted or moved while the "
@@ -238,6 +283,13 @@ final class LogSink: Sendable {
     static let repeatLimit = 20
     /// The tools' output a run's log keeps at most; the rest is counted.
     static let toolBytesLimit = 64 << 20
+    /// An aligner's line per batch (about 8,900 in one Nebula build, 23 December 2026): the log keeps one a minute, enough
+    /// to see the speed change along the run; the reads are counted from every one.
+    static let batchLineEvery: Duration = .seconds(60)
+
+    static func isBatchLine(_ line: String) -> Bool {
+        line.contains("mem_process_seqs") || line.contains("worker_pipeline") || line.hasPrefix("[M::process]")
+    }
 
     private struct State {
         var handle: FileHandle?
@@ -246,6 +298,9 @@ final class LogSink: Sendable {
         var seen: [String: Int] = [:]
         var toolBytes = 0
         var held = 0
+        /// When each stream's last batch line was written, and how many were not.
+        var batchWritten: [String: ContinuousClock.Instant] = [:]
+        var batchesLeftOut = 0
         var mostHeld: (line: String, count: Int)?
         var lastLine: [String: String] = [:]
         /// The first line of each tool that `RunFailure.explain` knows: what a failure then says.
@@ -264,7 +319,9 @@ final class LogSink: Sendable {
     }
 
     func write(_ line: String) {
-        state.withLock { $0.handle?.write(Data((line + "\n").utf8)) }
+        // `write(contentsOf:)`, never `write(_:)`: that one raises an Objective-C exception on a full disk, and the app dies
+        // with the run.
+        state.withLock { _ = try? $0.handle?.write(contentsOf: Data((line + "\n").utf8)) }
         continuation.yield(.log(line))
     }
 
@@ -302,7 +359,15 @@ final class LogSink: Sendable {
                 // Lines that differ only in their numbers (bwa's batches) are different lines; a repeat is the same text.
                 // The aligners' batch lines are never the same twice (their counts differ): kept out of the repeats, where each
                 // took a key for nothing, a whole line held for the run's length.
-                let isBatchLine = line.contains("mem_process_seqs") || line.contains("worker_pipeline") || line.hasPrefix("[M::process]")
+                let isBatchLine = Self.isBatchLine(line)
+                if isBatchLine {
+                    let now = ContinuousClock.now
+                    if let last = state.batchWritten[key], now - last < Self.batchLineEvery {
+                        state.batchesLeftOut += 1
+                        continue
+                    }
+                    state.batchWritten[key] = now
+                }
                 let count = isBatchLine ? 1 : (state.seen[entry] ?? 0) + 1
                 if !isBatchLine, state.seen.count < 200_000 || state.seen[entry] != nil { state.seen[entry] = count }
                 guard count <= Self.repeatLimit, state.toolBytes < Self.toolBytesLimit else {
@@ -312,16 +377,16 @@ final class LogSink: Sendable {
                 }
                 let bytes = Data((entry + "\n").utf8)
                 state.toolBytes += bytes.count
-                state.handle?.write(bytes)
+                try? state.handle?.write(contentsOf: bytes)
                 written.append(line)
                 if count == Self.repeatLimit {
-                    state.handle?.write(Data("[\(tool)] (the line above came \(Self.repeatLimit) times: more of it is counted, not written)\n".utf8))
+                    try? state.handle?.write(contentsOf: Data("[\(tool)] (the line above came \(Self.repeatLimit) times: more of it is counted, not written)\n".utf8))
                 }
             }
             return (written, reads, state.expectedReads)
         }
-        // bwa prints a line per batch; only the count matters on screen.
-        for line in lines where !line.contains("mem_process_seqs") && !line.hasPrefix("[M::process]") {
+        // The aligners print a line per batch; only the count matters on screen.
+        for line in lines where !Self.isBatchLine(line) {
             continuation.yield(.log("[\(tool)] \(line)"))
         }
         if let reads {
@@ -344,7 +409,10 @@ final class LogSink: Sendable {
         state.withLock { state in
             if state.held > 0 {
                 let most = state.mostHeld.map { " The most repeated, \($0.count.formatted()) times: \($0.line)" } ?? ""
-                state.handle?.write(Data("# \(state.held.formatted()) lines of the tools' output were not written (repeats, or past \(Self.toolBytesLimit >> 20) MB).\(most)\n".utf8))
+                try? state.handle?.write(contentsOf: Data("# \(state.held.formatted()) lines of the tools' output were not written (repeats, or past \(Self.toolBytesLimit >> 20) MB).\(most)\n".utf8))
+            }
+            if state.batchesLeftOut > 0 {
+                try? state.handle?.write(contentsOf: Data("# \(state.batchesLeftOut.formatted()) of the aligner's lines, one per batch, were not written: one a minute is kept.\n".utf8))
             }
             try? state.handle?.close()
             state.handle = nil
@@ -359,6 +427,8 @@ public actor PipelineRunner {
     public let plan: PipelinePlan
 
     private var running: [Int32: String] = [:]
+    /// The PIDs of each command line at work, by its own key: a cancelled task stops its own tools (`stopChain`).
+    private var chainPIDs: [UUID: [Int32]] = [:]
     private(set) var isCancelled = false
     private var isPaused = false
     /// The most memory the run's tools held together, sampled while they run (`MemoryPeak`), written at the run's end.
@@ -389,6 +459,7 @@ public actor PipelineRunner {
         defer { watcher.cancel() }
         sink.write("# GenACGT \(plan.title) — \(Date.now.formatted(date: .abbreviated, time: .standard))")
         for note in plan.notes { sink.write("# \(note)") }
+        let partialsBefore = plan.partials.map(FileStamp.init)
         var outcome: RunOutcome
         do {
             for (index, step) in plan.steps.enumerated() {
@@ -442,12 +513,14 @@ public actor PipelineRunner {
             for step in plan.steps where step.alwaysRuns {
                 if case .task(let body) = step.work {
                     sink.write("## \(step.title)")
-                    try? await body(StepContext(runner: self))
+                    try? await body(StepContext(runner: self, ending: outcome))
                 }
             }
         }
         if outcome != .succeeded {
-            for url in plan.partials where FileManager.default.fileExists(atPath: url.path) {
+            let whole = plan.checksWhatItRecorded ? [] : Set(ProducedArtifact.read(log: plan.logURL).flatMap { [$0.path] + $0.companions })
+            for (url, before) in zip(plan.partials, partialsBefore) {
+                guard let now = FileStamp(url), now != before, !whole.contains(url.path) else { continue }
                 try? FileManager.default.removeItem(at: url)
                 sink.write("Removed the half-written \(url.lastPathComponent): the run did not finish")
             }
@@ -468,6 +541,8 @@ public actor PipelineRunner {
     }
 
     var runningPIDs: [Int32] { Array(running.keys) }
+    /// The same tools with their names (for the tests).
+    var runningTools: [Int32: String] { running }
 
     /// The resident memory of every tool running now, each under its name.
     func toolSamples() -> [MemoryPeak.Sample] {
@@ -520,35 +595,55 @@ public actor PipelineRunner {
 
     /// Runs `chains` at most `parallel` at a time, in their order, the next one starting as soon as any one ends. It once
     /// waited for them in order, so a slow first piece held every core that had finished behind it idle.
+    /// `room` is asked again every `again` while chains wait, not only when one ends: a build's first, biggest bin sorted alone
+    /// for 40-69 s on the M5 with the memory for all nine free (24 December 2026).
     func runChains(_ chains: [CommandChain], parallel: Int, onEach: (@Sendable (PieceProgress) -> Void)? = nil,
-                   room: (@Sendable (Int) -> Int)? = nil) async throws {
+                   room: (@Sendable ([Int: Date]) -> Int)? = nil, again: Duration = .seconds(1)) async throws {
         let limit = max(1, parallel)
-        func allowed(_ running: Int) -> Int { min(limit, max(1, room?(running) ?? limit)) }
         var progress = PieceProgress(total: chains.count)
         var started: [Int: Date] = [:]
+        func allowed() -> Int { min(limit, max(1, room?(started.filter { progress.running.contains($0.key) }) ?? limit)) }
         var times = PieceTimes()
         let state = PieceTimes.State.now
-        try await withThrowingTaskGroup(of: Int.self) { group in
-            var next = 0
+        // A chain's index, or nil from the clock that asks for room again.
+        try await withThrowingTaskGroup(of: Int?.self) { group in
+            var next = 0, clock = false
             func startNext() {
                 guard next < chains.count else { return }
                 let index = next, chain = chains[index]
                 started[index] = .now
-                group.addTask { try await self.runChain(chain); return index }
+                group.addTask { try await self.runPiece(chain); return index }
                 progress.running.insert(index)
                 next += 1
             }
-            while next < chains.count && progress.running.count < allowed(progress.running.count) { startNext() }
+            func startMore() {
+                while next < chains.count && progress.running.count < allowed() { startNext() }
+            }
+            func setClock() {
+                guard room != nil, !clock, next < chains.count, progress.running.count < limit, !isCancelled, !Task.isCancelled else { return }
+                clock = true
+                group.addTask { try? await Task.sleep(for: again); return nil }
+            }
+            startMore()
+            setClock()
             do {
-                while let index = try await group.next() {
+                while progress.finished < chains.count, let ended = try await group.next() {
+                    guard let index = ended else {
+                        clock = false
+                        if !isPaused { startMore() }
+                        setClock()
+                        continue
+                    }
                     progress.running.remove(index)
                     progress.done.insert(index)
                     if let start = started[index] {
                         times.add(PieceTimes.label(chains[index], index: index), seconds: Date.now.timeIntervalSince(start))
                     }
-                    while next < chains.count && progress.running.count < allowed(progress.running.count) { startNext() }
+                    startMore()
+                    setClock()
                     onEach?(progress)
                 }
+                group.cancelAll()   // the clock, if it still goes
                 if let line = times.summary(start: state, end: .now) { sink.write(line) }
             } catch {
                 group.cancelAll()
@@ -562,8 +657,19 @@ public actor PipelineRunner {
         running[pid] = nil
     }
 
+    /// Stops the tools of one command line that still run (a reaped PID may be another program's by now).
+    private func stopChain(_ key: UUID) {
+        for pid in chainPIDs[key] ?? [] where running[pid] != nil { kill(pid, SIGCONT); kill(pid, SIGTERM) }
+    }
+
     private func cancelRunningAfterFailure() {
         for pid in running.keys { kill(pid, SIGCONT); kill(pid, SIGTERM) }
+    }
+
+    /// A chain and what follows it in its place (`CommandChain.then`).
+    private func runPiece(_ chain: CommandChain) async throws {
+        try await runChain(chain)
+        for next in chain.then { try await runPiece(next) }
     }
 
     private func runChain(_ chain: CommandChain) async throws {
@@ -571,14 +677,16 @@ public actor PipelineRunner {
         // A tool started in a folder that is gone does not start, and Process says only that a file does not exist: on the M1
         // the kit's folder was deleted under a T2T build, which went on 2.4 h and then said "Reinstall GenACGT".
         guard FileManager.default.fileExists(atPath: plan.workingDirectory.path) else { throw PipelineError.folderGone(plan.workingDirectory.path) }
+        let (chain, note) = SamtoolsRS.fitting(chain, memory: .current(physical: ProcessInfo.processInfo.physicalMemory))
+        if let note { sink.write(note) }
         sink.write("$ \(chain.display)")
         var processes: [Process] = []
         var stderrPipes: [Pipe] = []
         for command in chain.commands {
             let process = Process()
-            process.executableURL = command.executable
+            process.executableURL = SamtoolsRS.runnable(command.executable, command.arguments)
             process.arguments = command.arguments
-            process.environment = plan.environment
+            process.environment = plan.environment.merging(command.environment) { _, own in own }
             process.currentDirectoryURL = plan.workingDirectory
             let errors = Pipe()
             let sink = sink
@@ -617,7 +725,12 @@ public actor PipelineRunner {
         var logged: [Int] = []
         let purpose = ToolLog.purpose ?? plan.title
         defer { for id in logged { ToolLog.shared.end(id, status: -1) } }
-        let statuses = try await withThrowingTaskGroup(of: (Int, Int32, Process.TerminationReason).self) { group in
+        // A step may run two command lines side by side in tasks of its own (the streamed parts). One failing stops every tool
+        // running then (`cancelRunningAfterFailure`), but the other task may start its next one just after, before its
+        // cancelling reaches it: those tools would wait for ever on a pipe nobody opens. So a cancelled task stops its own.
+        let key = UUID()
+        defer { chainPIDs[key] = nil }
+        let statuses = try await withTaskCancellationHandler { try await withThrowingTaskGroup(of: (Int, Int32, Process.TerminationReason).self) { group in
             var results: [(Int, Int32, Process.TerminationReason)] = []
             let exits = processes.enumerated().map { index, process in
                 let (stream, continuation) = AsyncStream.makeStream(of: (Int32, Process.TerminationReason).self)
@@ -639,6 +752,7 @@ public actor PipelineRunner {
                 }
                 if plan.lowPriority { setpriority(PRIO_PROCESS, id_t(process.processIdentifier), 10) }
                 running[process.processIdentifier] = chain.commands[index].name
+                chainPIDs[key, default: []].append(process.processIdentifier)
                 logged.append(ToolLog.shared.start(chain.commands[index].executable, chain.commands[index].arguments,
                                                    pid: process.processIdentifier, purpose: purpose))
                 if isPaused { kill(process.processIdentifier, SIGSTOP) }
@@ -656,7 +770,7 @@ public actor PipelineRunner {
             }
             for try await result in group { results.append(result) }
             return results.sorted { $0.0 < $1.0 }
-        }
+        } } onCancel: { Task { await self.stopChain(key) } }
         for process in processes { running[process.processIdentifier] = nil }
         for (index, status, _) in statuses where index < logged.count {
             ToolLog.shared.end(logged[index], status: status, message: status == 0 ? nil : sink.lastLine(of: chain.commands[index].name))
@@ -672,8 +786,15 @@ public actor PipelineRunner {
            let killed = failed.first(where: { outside.contains($0.1) }) {
             throw PipelineError.stopped(command: chain.commands[killed.0].name, signal: killed.1)
         }
-        // The first failing command explains the failure best.
-        if let failure = statuses.first(where: { $0.1 != 0 }) {
+        // The culprit, not a tool that only lost its pipe because the next one ended (SIGPIPE, or its own "Broken pipe"): the
+        // first whose words GenACGT can explain, else the first.
+        func lostItsPipe(_ index: Int, _ status: Int32, _ reason: Process.TerminationReason) -> Bool {
+            reason == .uncaughtSignal && status == SIGPIPE
+                || sink.lastLine(of: chain.commands[index].name)?.localizedCaseInsensitiveContains("broken pipe") == true
+        }
+        let culprits = failed.filter { !lostItsPipe($0.0, $0.1, $0.2) }
+        if let failure = culprits.first(where: { sink.lastLine(of: chain.commands[$0.0].name).flatMap(RunFailure.explain) != nil })
+            ?? culprits.first ?? failed.first {
             let name = chain.commands[failure.0].name
             throw PipelineError.failed(command: name, status: failure.1, lastLine: sink.lastLine(of: name))
         }

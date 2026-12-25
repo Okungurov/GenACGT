@@ -99,7 +99,16 @@ public struct YFullMTree: Sendable {
                 switch reads(m) { case true?: sum.0 += 1; case false?: sum.1 += 1; sum.2 += m.recurrent ? 1 : 2; case nil: break }
             }
         }
-        struct Best { var score: Int; var derived: Int; var ancestral: Int; var path: [Int] }
+        // How often a mutation stands in the tree: two sibling branches carried alike (H2a1c on G3834A, H2a1ah on C10655T)
+        // tie on everything else, and the order of the tree's file chose, so a new tree moved the call. The rarer mutation
+        // is the better evidence (C10655T defines 3 branches, G3834A 22).
+        let slots = bases.count + 1
+        var seen = [Int](repeating: 0, count: slots * 128)
+        for node in nodes { for m in node.mutations where m.position < slots { seen[m.position * 128 + Int(m.to.asciiValue ?? 0)] += 1 } }
+        func rarity(_ node: Node) -> Double {
+            node.mutations.reduce(0) { reads($1) == true ? $0 + 1 / Double(seen[$1.position * 128 + Int($1.to.asciiValue ?? 0)]) : $0 }
+        }
+        struct Best { var score: Int; var derived: Int; var ancestral: Int; var rarity = 0.0; var path: [Int] }
         // Below a node: the best path through the children it may enter (none: the node itself ends it).
         func best(_ index: Int) -> Best {
             var chosen = Best(score: 0, derived: 0, ancestral: 0, path: [])
@@ -117,8 +126,9 @@ public struct YFullMTree: Sendable {
                 // An unread branch counts only as the way to one below it that is carried.
                 if unread, below.path.isEmpty { continue }
                 let candidate = Best(score: own.derived - own.penalty + below.score, derived: own.derived + below.derived,
-                                     ancestral: own.ancestral + below.ancestral, path: [child] + below.path)
-                if (candidate.score, candidate.derived, candidate.path.count) > (chosen.score, chosen.derived, chosen.path.count) { chosen = candidate }
+                                     ancestral: own.ancestral + below.ancestral,
+                                     rarity: rarity(nodes[child]) + below.rarity, path: [child] + below.path)
+                if (candidate.score, candidate.derived, candidate.path.count, candidate.rarity) > (chosen.score, chosen.derived, chosen.path.count, chosen.rarity) { chosen = candidate }
             }
             return chosen
         }
@@ -186,12 +196,12 @@ public struct YFullMTHaplogroup: Sendable, Equatable, Codable {
     public var tmrca: Int?
     /// Mutations of the branches below that it lacks.
     public var notIn: [String]
-    /// How the tree was walked: 5 goes through a one-mutation branch read ancestral when 3 carried mutations lie below it (X000001's
+    /// How the tree was walked: 6 settles a tie of two branches by the rarer mutation, not by their order in the file; 5 goes through a one-mutation branch read ancestral when 3 carried mutations lie below it (X000001's
     /// H1j sample reads 16223T, under N-a's T16223C); 4 counts a recurrent (!) mutation read ancestral once, not twice; 3 enters a branch whose one mutation a deeper one reverses (2 stopped at R* above H27),
     /// 2 judges each path whole (1 went one step at a time, and a tie at R sent T1a1b to P*).
     /// A call of an older walk is placed again from its variants.
     public var walk: Int? = nil
-    public static let currentWalk = 5
+    public static let currentWalk = 6
     public var isCurrentWalk: Bool { walk == Self.currentWalk }
 }
 

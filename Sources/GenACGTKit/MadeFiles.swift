@@ -25,7 +25,7 @@ public struct MadeFile: Equatable, Sendable {
             kind = (.export, tail)
         } else { return nil }
         // A FASTQ GenACGT made from a BAM or CRAM is named FASTQ where a build would stand (Dante_KIT0001_FASTQ_17.5x.R1):
-        // after an install made again it was not found, and Build BAM offered only the BAM (the M1, 26 November 2026).
+        // after an install made again it was not found, and Build CRAM offered only the BAM (the M1, 26 November 2026).
         let fastqPart = kind.0 == .fastq && name.split(separator: "_").contains("FASTQ") ? "FASTQ" : nil
         guard let assembly = AssemblyPart.assembly(inFileName: name) ?? fastqPart, let coverage = coverage(inFileName: name) else { return nil }
         let stage: ArtifactStage

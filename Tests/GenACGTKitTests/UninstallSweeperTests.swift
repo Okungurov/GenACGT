@@ -48,15 +48,13 @@ import Testing
         let app = apps.appending(path: "GenACGT.app/Contents/MacOS/GenACGT"), other = apps.appending(path: "Other.app/Contents/x")
         for url in [app, other] { try write(url) }
         let bundle = apps.appending(path: "GenACGT.app")
-        let quitting = Process()
-        quitting.executableURL = URL(fileURLWithPath: "/bin/sleep")
-        // Long enough that it is still "quitting" when looked at 300 ms on, under the other tests' load.
-        quitting.arguments = ["3"]
-        try quitting.run()
+        let quitting = try runningApp()
+        defer { quitting.terminate() }
         let sweeper = UninstallSweeper.process(appPID: quitting.processIdentifier, domains: [], paths: [], footprint: footprint, bundle: bundle)
         try sweeper.run()
         try await Task.sleep(for: .milliseconds(300))
         #expect(FileManager.default.fileExists(atPath: bundle.path), "the sweeper must wait for the app to quit")
+        quitting.terminate()
         await exited(sweeper)
         #expect(sweeper.terminationStatus == 0 && !FileManager.default.fileExists(atPath: bundle.path), "the app is gone")
         #expect(FileManager.default.fileExists(atPath: other.path), "another app stays")
@@ -84,6 +82,59 @@ import Testing
         #expect(sweeper.terminationStatus == 0 && !FileManager.default.fileExists(atPath: keg.path), "the app in the Cellar is gone")
         #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) == nil, "and the link to it")
         #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: other.path)) != nil, "another link stays")
+    }
+
+    /// A fake Homebrew whose `brew` only writes down how it was called.
+    private func fakeBrew(in root: URL, exitCode: Int = 0) throws -> (install: (HomebrewInstall.Kind) -> HomebrewInstall, calls: URL) {
+        let prefix = root.appending(path: "brewprefix"), calls = root.appending(path: "brew-calls.txt")
+        let brew = prefix.appending(path: "bin/brew")
+        try FileManager.default.createDirectory(at: brew.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "#!/bin/sh\necho \"$@\" >> '\(calls.path)'\nexit \(exitCode)\n".write(to: brew, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: brew.path)
+        return ({ HomebrewInstall(kind: $0, prefix: prefix) }, calls)
+    }
+
+    @Test func aHomebrewCopyIsUninstalledByBrewToo() async throws {
+        for kind in [HomebrewInstall.Kind.formula, .cask] {
+            let (root, footprint) = try fakeMac()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let app = root.appending(path: "Cellar/genacgt/26/GenACGT.app")
+            try write(app.appending(path: "Contents/MacOS/GenACGT"))
+            let (install, calls) = try fakeBrew(in: root)
+            let sweeper = UninstallSweeper.process(appPID: 999_999, domains: [], paths: [], footprint: footprint, bundle: app,
+                                                   homebrew: install(kind))
+            try sweeper.run(); await exited(sweeper)
+            let said = (try? String(contentsOf: calls, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+            #expect(sweeper.terminationStatus == 0 && !FileManager.default.fileExists(atPath: app.path), "the app goes")
+            #expect(said == "uninstall --\(kind == .formula ? "formula" : "cask") --force genacgt", "brew uninstall, never --zap: \(said ?? "not called")")
+        }
+    }
+
+    @Test func aCopyHomebrewDidNotInstallIsNeverGivenToBrew() async throws {
+        let (root, footprint) = try fakeMac()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = root.appending(path: "Applications/GenACGT.app")
+        try write(app.appending(path: "Contents/MacOS/GenACGT"))
+        let (_, calls) = try fakeBrew(in: root)
+        let sweeper = UninstallSweeper.process(appPID: 999_999, domains: [], paths: [], footprint: footprint, bundle: app)
+        try sweeper.run(); await exited(sweeper)
+        #expect(!FileManager.default.fileExists(atPath: app.path) && !FileManager.default.fileExists(atPath: calls.path), "brew is not called")
+    }
+
+    @Test func aBrewThatFailsLeavesTheRestOfTheRemovalDone() async throws {
+        let (root, footprint) = try fakeMac()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = root.appending(path: "Cellar/genacgt/26/GenACGT.app")
+        try write(app.appending(path: "Contents/MacOS/GenACGT"))
+        let leftover = footprint.database[0]
+        try write(leftover)
+        let (install, calls) = try fakeBrew(in: root, exitCode: 1)
+        let sweeper = UninstallSweeper.process(appPID: 999_999, domains: [], paths: footprint.afterQuit(keepDatabase: false), footprint: footprint, bundle: app,
+                                               homebrew: install(.formula))
+        try sweeper.run(); await exited(sweeper)
+        #expect(sweeper.terminationStatus == 0, "the sweeper ends well")
+        #expect(!FileManager.default.fileExists(atPath: app.path) && !FileManager.default.fileExists(atPath: leftover.path), "the rest was done")
+        #expect(FileManager.default.fileExists(atPath: calls.path), "brew was tried")
     }
 
     /// A kits database in a folder the person chose goes with the kits; a work folder GenACGT left in the temporary folder
@@ -115,11 +166,9 @@ import Testing
         let others = library.appending(path: "Preferences/com.other.app.plist"), kit = footprint.home.appending(path: "Kits/kit/GenACGT/BAM/x.bam")
         let database = footprint.support.appending(path: "SessionVault.sqlite")
         for url in [others, kit, database] { try write(url) }
-        // The "app": a process that lives two seconds. The sweeper starts while it runs, as Uninstall starts it.
-        let app = Process()
-        app.executableURL = URL(fileURLWithPath: "/bin/sleep")
-        app.arguments = ["2"]
-        try app.run()
+        // The sweeper starts while the app runs, as Uninstall starts it.
+        let app = try runningApp()
+        defer { app.terminate() }
         // No settings domains here: the real ones are never touched by a test. Another app's file is handed over too, and refused.
         let sweeper = UninstallSweeper.process(appPID: app.processIdentifier, domains: [], paths: footprint.afterQuit(keepDatabase: true) + [others, kit],
                                                footprint: footprint)
@@ -129,8 +178,10 @@ import Testing
         try write(settings)
         try write(state)
         #expect(FileManager.default.fileExists(atPath: settings.path), "the sweeper must wait for the app")
+        app.terminate()
         await exited(sweeper)
-        #expect(!app.isRunning && sweeper.terminationStatus == 0)
+        await exited(app)
+        #expect(sweeper.terminationStatus == 0)
         #expect(!FileManager.default.fileExists(atPath: settings.path) && !FileManager.default.fileExists(atPath: state.deletingLastPathComponent().path))
         #expect(FileManager.default.fileExists(atPath: others.path) && FileManager.default.fileExists(atPath: kit.path)
                 && FileManager.default.fileExists(atPath: database.path), "what is not GenACGT's, the kits, and the kept database stay")
@@ -159,6 +210,16 @@ import Testing
         try fm.createDirectory(at: elsewhere, withIntermediateDirectories: true)
         #expect(EmptyFolders.prune(from: elsewhere, upTo: source).isEmpty && fm.fileExists(atPath: elsewhere.path))
     }
+}
+
+/// The "app" the sweeper waits for: it runs until the test ends it, never by the clock (under the whole suite's load a
+/// `sleep 3` was over before the test had looked). Ten minutes at most, should the test itself die.
+private func runningApp() throws -> Process {
+    let app = Process()
+    app.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    app.arguments = ["600"]
+    try app.run()
+    return app
 }
 
 /// A process's end, waited for without blocking the test's thread: `waitUntilExit` in an async test once hung for good

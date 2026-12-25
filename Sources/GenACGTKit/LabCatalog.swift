@@ -17,6 +17,9 @@ public struct LabCatalog: Sendable, Codable {
         /// false: the lab never writes its kit ID in a file's or folder's name, so a name like it says nothing (YSEQ's
         /// WGS + its number is made by GenACGT from its pipeline's files; WGS2026 is a folder's year).
         public var inNames: Bool?
+        /// "active": new kits keep coming (tested, formats followed); "archive": no new tests expected, the kits on hand kept
+        /// working (21 December 2026, the person's lab review); nil: not decided.
+        public var status: String?
     }
 
     public struct Panel: Sendable, Codable {
@@ -85,7 +88,7 @@ public struct LabCatalog: Sendable, Codable {
         return made
     }
 
-    /// The lab whose Y capture a library word names (@RG LB STRELKA: Genopoisk), for a kit whose ID tells no lab (Strelka_7).
+    /// The lab whose Y capture a library word names (@RG LB STRELKA: Genopoisk), for a kit whose ID tells no lab (Strelka00).
     public func lab(forYCaptureLibrary library: String?) -> String? {
         guard let library, !library.isEmpty else { return nil }
         return labs.first { $0.yCapture?.caseInsensitiveCompare(library) == .orderedSame }?.name

@@ -269,7 +269,7 @@ struct YFullSettings: View {
                 case .downloading(let step, let of, let name):
                     HStack(spacing: Space.sm) {
                         ProgressView().controlSize(.small)
-                        Text("\(step) of \(of): \(name)").foregroundStyle(.secondary)
+                        Text("\(step) of \(of): \(said(name))").foregroundStyle(.secondary)
                     }
                 case .preparing:
                     HStack(spacing: Space.sm) {
@@ -288,10 +288,10 @@ struct YFullSettings: View {
                 }
             }
             if case .failed(let message) = downloader.state {
-                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.warning)
+                Label(message, systemImage: "exclamationmark.triangle").warning(.body)
             }
             if data.positionsAreKept {
-                Label(keptText(data, problem: downloader.positionsProblem), systemImage: "exclamationmark.triangle").foregroundStyle(Palette.warning)
+                Label(keptText(data, problem: downloader.positionsProblem), systemImage: "exclamationmark.triangle").warning(.body)
             }
             LabeledContent("YFull MTree") {
                 switch downloader.mtreeState {
@@ -315,12 +315,13 @@ struct YFullSettings: View {
                 }
             }
             if case .failed(let message) = downloader.mtreeState {
-                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.warning)
+                Label(message, systemImage: "exclamationmark.triangle").warning(.body)
             }
         } header: {
-            Text("Y and mtDNA Haplogroups")
-        } footer: {
-            Text("Places the Y chromosome and the mitochondrion on YFull’s trees, so haplogroups read like YFull’s (E-Y…, D4e4-a1a), not only ISOGG’s and PhyloTree’s. Trees: YFull’s YTree and MTree (yfull.com), CC BY 4.0. Positions: YBrowse (ybrowse.org) by Thomas Krahn, YSEQ, CC BY 4.0. Nothing about your files leaves this Mac.")
+            Heading("Y and mtDNA Haplogroups")
+        } note: {
+            MoreText("Haplogroups read like YFull’s. Trees: YFull (yfull.com); positions: YBrowse (ybrowse.org); both CC BY 4.0.",
+                     more: "Places the Y chromosome and the mitochondrion on YFull’s trees, so haplogroups read like YFull’s (E-Y…, D4e4-a1a). Trees: YFull’s YTree and MTree (yfull.com), CC BY 4.0. Positions: YBrowse (ybrowse.org) by Thomas Krahn, YSEQ, CC BY 4.0. Nothing about your files leaves this Mac.")
         }
     }
 

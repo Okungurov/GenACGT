@@ -67,6 +67,32 @@ public enum StepSpeedBook {
         if let data = try? encoder.encode(all) { try? data.write(to: url, options: .atomic) }
     }
 
+    /// The steps a newer one does at once, with the share of its weight each had: a build that writes its CRAM alone (23 December
+    /// 2026) sorts, marks, and packs in one step. Until it is timed itself, it is timed by those, not by the aligner's pace
+    /// (which said 38 minutes for 9).
+    public static func replaced(_ title: String) -> [(title: String, share: Double)]? {
+        let cram = Pipelines.Cost.cramPerGB
+        switch title {
+        case "Sort, mark duplicates, and write the CRAM":
+            let sort = Pipelines.Cost.sortPerGB + Pipelines.Cost.markdupPerGB
+            return [("Sort and mark duplicates", sort / (sort + cram)), ("Write the CRAM archive", cram / (sort + cram))]
+        case "Sort by position and write the CRAM":
+            let sort = Pipelines.Cost.sortPerGB
+            return [("Sort by position", sort / (sort + cram)), ("Write the CRAM archive", cram / (sort + cram))]
+        default: return nil
+        }
+    }
+
+    /// `rates` for the titles, a step never timed taking the rates of the steps it replaced when all of them are known.
+    public static func filled(titles: [String], rates: ([String]) -> [Double?]) -> [Double?] {
+        zip(titles, rates(titles)).map { title, rate in
+            if let rate { return rate }
+            guard let parts = replaced(title) else { return nil }
+            let known = rates(parts.map(\.title)).compactMap { $0 }
+            return known.count == parts.count ? zip(parts, known).reduce(0) { $0 + $1.0.share * $1.1 } : nil
+        }
+    }
+
     /// Seconds per weight unit for each title on this chip: the median of what was measured, nil where nothing was. With `cores`, a step this chip
     /// never timed takes another chip's median scaled by the cores (only the processor and the file change, and the file is in the weight):
     /// a rate measured on 10 cores is 10/18 of that on 18.

@@ -83,7 +83,7 @@ struct StatsMemoryCheck {
             let (whole, wholeMB) = peak { () -> [Int: PileupCall] in
                 let text = ForensicsReader.output(set.samtools, ["mpileup", "-A", "-Q", "20", "-r", "chrY", "-l", list.path, "-f", ref, bam],
                                                   environment: set.environment, limit: 1 << 30).text
-                return Pileup.parse(text)
+                return Dictionary(text.split(separator: "\n").compactMap(YPicture.parse).map { ($0.position, $0.call) }, uniquingKeysWith: { _, last in last })
             }
             #expect(lineByLine == whole)
             print("STATS_MEMORY Y pileup: whole text +\(wholeMB) MB, line by line +\(lineMB) MB, sites \(lineByLine.count), same: \(lineByLine == whole)")

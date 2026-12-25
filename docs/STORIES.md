@@ -101,14 +101,14 @@ Acceptance:
 Status: done
 
 ### S-015 Align FASTQ to an analysis-ready BAM
-As the user, I press Align and get `<sample>.bam`, its index, and flagstat in Results: bwa mem, fixmate, sort, mark duplicates, index.
+As the user, I press Align and get `<sample>.bam`, its index, and flagstat in Results: the aligner, fixmate, sort, mark duplicates, index.
 Screens: run
 Depends: S-010, S-013
 Acceptance:
 - [unit] Each lane gets its own read group (ID, SM, PL, PU, LB) from the FASTQ headers; lanes merge before duplicate marking.
 - [unit] Threads and `sort -m` come from the HardwareProfiler plan (the RAM guard included).
 - [self] A small FASTQ pair aligns end to end on a test reference; the BAM is coordinate-sorted and indexed.
-- [manual] Missing indexes (faidx, bwa index) are built first, with a warning that bwa index takes about an hour for a human genome.
+- [manual] A missing .fai and a missing minibwa index are made first; bwa-mem4's index of a whole genome is downloaded, never built.
 Status: done
 
 ### S-016 Prepare an existing BAM
@@ -160,7 +160,7 @@ Requested 2026-11-03. Snapshot pages: `session` (pipeline diagram, kit, files), 
 As the user, I pick the built-in 23andMe v5 panel in the export sheet; on a GRCh38 BAM GenACGT lifts the positions and still writes GRCh37 positions.
 Screens: export-sheet
 Acceptance:
-- [self] The app carries the 23andMe v5 panel: 638,466 SNPs, GRCh37, built from WGS Extract's 23andMe_V5 template (GPL-3) with `scripts/build_manifest.sh --wgsextract`.
+- [self] The app carries the 23andMe v5 panel: 638,573 SNPs, GRCh37, the SNP list of the author's own 23andMe v5 file (`scripts/build_manifest.sh`).
 - [self] UCSC hg19ToHg38 lifts all but 0.05 % of the panel; unliftable SNPs are "--"; output positions stay GRCh37.
 - [unit] Minus-strand chains complement the genotype.
 - [unit] Raw data files (23andMe, AncestryDNA, MyHeritage, FTDNA) can be imported as more panels (rsID, chromosome, position only).
@@ -170,7 +170,7 @@ Status: done
 As the user, I make the genealogy BAM (BAM-37) from FASTQ, from joined lanes, or by realigning the lab's BAM, onto the hg19, GRCh37, or GRCh38 FASTA I pick; a lab BAM already on that build is used as is. Duplicate marking is a checkbox.
 Screens: session
 Acceptance:
-- [unit] Fast builds run minibwa (lh3/minibwa, bwa-mem's successor); without minibwa bundled, bwa mem. Decided 2026-11-03; minimap2 is not used.
+- [unit] Fast builds run minibwa (lh3/minibwa, bwa-mem's successor); without minibwa bundled, bwa-mem4 (bwa mem until 26.4). Decided 2026-11-03; minimap2 is not used.
 - [unit] minibwa refuses references with ALT contigs (Guardian blocks with the no-ALT advice).
 - [self] The one-time minibwa index build (about 4 minutes) may swap a few GB below 64 GB; the RAM guard never pauses it (decided 2026-11-03).
 - [self] The BAM header names minibwa in @PG.
@@ -185,10 +185,10 @@ Acceptance:
 Status: done
 
 ### S-023 Align to T2T-CHM13v2.0
-As the user, I build T2T-CHM13 from FASTQ-hg (for YFull) or from the whole genome (FASTQ, or the lab's BAM realigned) with bwa mem; bwa-mem2 only with 64 GB of memory or more.
+As the user, I build T2T-CHM13 from FASTQ-hg (for YFull) or from the whole genome (FASTQ, or the lab's BAM realigned) with bwa-mem4 or minibwa.
 Screens: session
 Acceptance:
-- [unit] AlignerEngine.select(target: .t2t) picks minibwa; the T2T of YFull's file is bwa mem's (AlignerChoice.yfullEngine).
+- [unit] AlignerChoice.pick(for: .t2t) is bwa-mem4 (25 December 2026; minibwa before), and so is the T2T of YFull's file (AlignerChoice.yfullEngine).
 - [self] BAM-T2T is made from FASTQ-hg and named …_T2T_….bam.
 Status: done
 
@@ -202,6 +202,19 @@ Status: done
 As the user, I turn BAM-37 or BAM-T2T into a CRAM with the reference embedded and a .crai.
 Acceptance:
 - [unit] The CRAM decodes without -T to the same read count.
+Status: done
+
+### S-040 Go on with a build that was cut off (decided 2026-12-23)
+As the user, when GenACGT or the Mac stops during a whole-genome build, I continue it from what is aligned already, or delete
+what is left of it.
+Screens: session (Make)
+Acceptance:
+- [unit] A build stopped in the aligning, the packing, the joining, or the naming goes on and ends with the records of an
+  uncut build; the lanes and bins done are not done again.
+- [unit] It is refused, with the reason, when a source file, the reference, the settings, or the tools changed.
+- [unit] The person's Cancel leaves nothing behind.
+- Make shows how far it got and how much room it holds; nothing goes on by itself.
+Not yet: a lane of FASTQ is kept only once it is aligned whole; a whole genome from a BAM or CRAM is kept part by part.
 Status: done
 
 ### S-026 See time left
@@ -406,7 +419,7 @@ UX:
   fails or stalls. Every file is still checked (the FASTA by MD5, an archive by size and SHA-256, as `IndexInstaller`
   does), so a mirror needs no trust. The checksums stay in the catalog that ships with the app; a catalog fetched later
   (a small JSON from the repository, with the shipped one as fallback) may add sources only, never checksums, so a
-  changed catalog can point to a slower place but not to another file. Settings › References says which source was used
+  changed catalog can point to a slower place but not to another file. Settings › Genomes says which source was used
   and lets the person drop one. Nothing but the file's address is sent to a source, and sources are contacted only while
   a download starts. Zenodo's side: one record (50 GB at most per record, the references as .gz about 1 GB each, the four
   index archives 15.2 GB), the licences of each file checked before the upload (T2T-CHM13, 1000 Genomes and NCBI are open).

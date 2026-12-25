@@ -180,6 +180,8 @@ public enum SAMHeaderParser {
             role = .aligner; label = versioned("minibwa")
         } else if text.contains("bwa-mem2") || text.contains("bwa-mem2 mem") {
             role = .aligner; label = versioned("BWA-MEM2")
+        } else if text.contains("bwa-mem4") {
+            role = .aligner; label = versioned("BWA-MEM4")
         } else if name.lowercased() == "bwa" || text.contains("bwa mem") || text.hasPrefix("bwa") {
             role = .aligner; label = versioned(text.contains("aln") ? "BWA-ALN" : "BWA-MEM")
         } else if text.contains("minimap2") {

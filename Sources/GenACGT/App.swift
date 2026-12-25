@@ -10,13 +10,19 @@ import SwiftUI
 //   GenACGT --selftest           run the self-test on a /tmp store and quit with 0 or 1 (tools/selftest.sh)
 //   GENACGT_BIN_DIR=<dir> GenACGT use bundled tools from another folder
 //   APP_ACCENT=<id> GenACGT      run with another accent from Theme.all (UI/Theme.swift)
+//   APP_TYPE=system|jost GenACGT  run in the Mac's own type or in Jost, whatever Settings says (UI/OwnType.swift)
 //   APP_GRID=1 GenACGT           draw the 8 pt grid and the layout probes over the window
 
 @main
 struct GenACGTApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model: AppModel
+    /// Window › Live Activities, the same switch as Settings › General (`WorkLiveActivity.enabledKey`).
+    @AppStorage(WorkLiveActivity.enabledKey) private var liveActivityOn = true
     @ObservedObject private var menu = MenuState.shared
+    /// The person's own keys (`menuKey`): a change writes the menus anew.
+    @ObservedObject private var keys = MenuKeys.shared
+    @Environment(\.openWindow) private var openWindow
 
     init() {
         // Launched with malloc's large cache off (Info.plist LSEnvironment): that stays this process's, its tools start
@@ -34,7 +40,7 @@ struct GenACGTApp: App {
         if ProcessInfo.processInfo.environment[BinaryCatalog.overrideKey]?.isEmpty != false,
            let bundled = BinaryCatalog.locate(resourceURL: Bundle.main.resourceURL),
            let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
-           let copy = LaunchTools.snapshot(of: bundled, into: caches.appending(path: "com.genacgt.app/tools", directoryHint: .isDirectory)) {
+           let copy = LaunchTools.snapshot(of: bundled, into: caches.appending(path: "com.genacgt.app/tools", directoryHint: .isDirectory), leftovers: AppModel.noteLeftovers) {
             setenv(BinaryCatalog.overrideKey, copy.path, 1)
         }
         _model = State(initialValue: AppModel(vault: Store.openVault()))
@@ -52,99 +58,141 @@ struct GenACGTApp: App {
         .defaultSize(width: 1100, height: 720)
         .windowToolbarStyle(.unified)
         .commands {
-            ToolbarCommands()
-            // The standard About panel, with who made GenACGT and what it carries under whose licence.
-            CommandGroup(replacing: .appInfo) {
-                Button("About GenACGT") { AboutPanel.show() }
-                // Asks GitHub for the newest release and says how to update (Homebrew); nothing is installed by itself.
-                Button("Check for Updates…") { Task { await model.updater.check(announce: true) } }
-                    .keyboardShortcut("u", modifiers: [.command, .option])
-            }
-            // Uninstall lives at the end of the Help menu, far from Settings and Quit, so no one picks it by mistake.
-            CommandGroup(after: .help) {
-                Button("Licences and Notices") { AboutPanel.showLicences() }
-                    .keyboardShortcut("l", modifiers: [.command, .option])
-                    .help("The licence texts GenACGT ships, and the list of the programs and data it carries")
-                Button("Make Problem Report…") { model.makeProblemReport() }
-                    .keyboardShortcut("/", modifiers: [.command, .option])
-                Divider()
-                Button("Uninstall GenACGT…") { model.showsUninstall = true }
-                    .keyboardShortcut(.delete, modifiers: [.command, .option, .shift])
-            }
-            CommandGroup(replacing: .newItem) {
-                Button("New Session") { model.newSession() }
-                    .keyboardShortcut("n")
-                Button("Open Kit…") { model.openKit() }
-                    .keyboardShortcut("o")
+            // One group: the macOS 26 SDK takes ten entries here at most.
+            Group {
+                ToolbarCommands()
+                // What Active shows, in the menu bar as a Live Activity (macOS 27.3 and later); on by default. macOS's own switch
+                // (System Settings › Menu Bar › Live Activities) turns it off too.
+                CommandGroup(before: .windowList) {
+                    Toggle("Live Activities", isOn: $liveActivityOn)
+                        .menuKey("Live Activities", "b", [.command, .option, .control])
+                    Divider()
+                }
+                // The standard About panel, with who made GenACGT and what it carries under whose licence.
+                CommandGroup(replacing: .appInfo) {
+                    Button("About GenACGT") { AboutPanel.show() }
+                    // Asks GitHub for the newest release and says how to update (Homebrew); nothing is installed by itself.
+                    Button("Check for Updates…") { Task { await model.updater.check(announce: true) } }
+                        .menuKey("Check for Updates…", "u", [.command, .option])
+                }
+                // Developer… beside Settings…, ⌥⌘, (C3, 21 December 2026): this Mac's hardware and the bundled tools.
+                CommandGroup(after: .appSettings) {
+                    Button("Developer…") { openWindow(id: DeveloperWindow.id) }
+                        .menuKey("Developer…", ",", [.command, .option])
+                        .menuHelp("Developer…", "This Mac's hardware and the tools GenACGT carries, with their versions")
+                }
+                // Uninstall lives at the end of the Help menu, far from Settings and Quit, so no one picks it by mistake.
+                CommandGroup(after: .help) {
+                    Button("Keyboard Shortcuts…") { openWindow(id: ShortcutsWindow.id) }
+                        .menuKey("Keyboard Shortcuts…", "/")
+                        .menuHelp("Keyboard Shortcuts…", "Every shortcut of the menus in one list, searchable; double-click one to run it")
+                    Button("Licences and Notices") { AboutPanel.showLicences() }
+                        .menuKey("Licences and Notices", "l", [.command, .option])
+                        .menuHelp("Licences and Notices", "The licence texts GenACGT ships, and the list of the programs and data it carries")
+                    Button("Make Problem Report…") { model.makeProblemReport() }
+                        .menuKey("Make Problem Report…", "/", [.command, .option])
+                    Divider()
+                    Button("Uninstall GenACGT…") { model.showsUninstall = true }
+                        .menuKey("Uninstall GenACGT…", .delete, [.command, .option, .shift])
+                }
+                // No View › Show/Hide Toolbar (⌥⌘T): the title bar holds Active and +, and ⌥⌘T is Build T2T (21 December 2026, the
+                // person's choice: builds ⌥⌘8 and ⌥⌘T).
+                CommandGroup(replacing: .toolbar) {}
+                CommandGroup(replacing: .newItem) {
+                    Button("New Session") { model.newSession() }
+                        .menuKey("New Session", "n")
+                    Button("Open Kit…") { model.openKit() }
+                        .menuKey("Open Kit…", "o")
+                }
             }
             CommandMenu("Session") {
                 ForEach(FolderRole.allCases) { role in
-                    Button("Choose \(role.title) Folder…") { model.chooseFolder(role) }
-                        .keyboardShortcut(KeyEquivalent(role.menuShortcut), modifiers: [.command, .option])
+                    Button("Choose \(said(role.title)) Folder…") { model.chooseFolder(role) }
+                        .menuHelp("Choose \(role.title) Folder…", AppModel.sessionFolderRoles.contains(role) ? "The open kit's \(role.title) folder; off until a kit is open"
+                                                                          : "The \(role.title) folder every kit uses (Settings › Folders)")
+                        .menuKey("Choose \(role.title) Folder…", KeyEquivalent(role.menuShortcut), [.command, .option])
                         .disabled(AppModel.sessionFolderRoles.contains(role) && !menu.hasSession)
                 }
                 Button("Choose This Kit’s Results Folder…") { model.chooseKitResultsFolder() }
-                    .keyboardShortcut("3", modifiers: [.command, .option, .control])
+                    .menuHelp("Choose This Kit’s Results Folder…", "Where this kit's results go; off until a kit is open")
+                    .menuKey("Choose This Kit’s Results Folder…", "r", [.command, .option, .control])
                     .disabled(!menu.hasSession)
                 Button("Save This Kit’s Results Beside Source") {
                     if let session = model.selectedSession, session.overrides[WGSSession.resultsPlaceKey] != WGSSession.besideSource { model.setResultsFolder(nil, for: session.id) }
                 }
-                .keyboardShortcut("4", modifiers: [.command, .option, .control])
+                .menuHelp("Save This Kit’s Results Beside Source", "This kit's results in the folder of its source files; off until a kit is open")
+                .menuKey("Save This Kit’s Results Beside Source", "r", [.command, .option, .shift, .control])
                 .disabled(!menu.hasSession)
-                Button("Download Reference Genomes…") { model.showSettings(.references) }
-                    .keyboardShortcut("d", modifiers: [.command, .option])
+                Button("Download Reference Genomes…") { model.showSettings(.genomes) }
+                    .menuHelp("Download Reference Genomes…", "Opens Settings › Genomes to download GRCh38, T2T and the others; off until a kit is open")
+                    .menuKey("Download Reference Genomes…", "r", [.command, .option])
                     .disabled(!menu.hasSession)
                 Divider()
                 Button("Show Hidden Header Facts") { HeaderFacts.setHidden(nil, false) }
-                    .keyboardShortcut("h", modifiers: [.command, .option, .shift])
+                    .menuKey("Show Hidden Header Facts", "h", [.command, .option, .shift])
                 Button("Show Hidden Previous Kits Columns") { DrawerColumn.setHidden(nil, false) }
-                    .keyboardShortcut("e", modifiers: [.command, .option, .shift])
+                    .menuKey("Show Hidden Previous Kits Columns", "e", [.command, .option, .shift])
                 Button("Show or Hide Previous Kits") {
                     NotificationCenter.default.post(name: .toggleEarlierSessions, object: nil)
                 }
-                .keyboardShortcut("e", modifiers: [.command, .option])
+                .menuKey("Show or Hide Previous Kits", "e", [.command, .option])
                 Button("Write Kit Card into Files…") { model.showsEditSheet = true }
-                    .keyboardShortcut("i")
+                    .menuHelp("Write Kit Card into Files…", "The kit's card written into its files; off until a kit is open")
+                    .menuKey("Write Kit Card into Files…", "i")
                     .disabled(!menu.hasSession)
                 Button("Show Source File Details…") { model.showReadsDetails() }
-                    .keyboardShortcut("i", modifiers: [.command, .option])
+                    .menuHelp("Show Source File Details…", "The source files: reads, sizes, what the lab wrote; off until a kit is open")
+                    .menuKey("Show Source File Details…", "i", [.command, .option])
                     .disabled(!menu.hasSession)
                 Button("Show Source Quality") { model.revealSourceHealth() }
-                    .keyboardShortcut("i", modifiers: [.command, .shift])
+                    .menuHelp("Show Source Quality", "How good the source reads are; off until a kit is open")
+                    .menuKey("Show Source Quality", "i", [.command, .shift])
                     .disabled(!menu.hasSession)
                 // The kit's history in a window of its own (20 November 2026: the Journal menu and its filters went with
                 // the journal's noise; a few dozen lines need no filter).
                 Button("Show Kit History") { model.showHistory() }
-                    .keyboardShortcut("y")
+                    .menuHelp("Show Kit History", "Everything done with this kit, in its own window; off until a kit is open")
+                    .menuKey("Show Kit History", "y")
+                    .disabled(!menu.hasSession)
+                Button("Show File Header") { model.showFileHeader() }
+                    .menuHelp("Show File Header", "A BAM's or CRAM's header by whose hand each line is: the lab, WGS Extract or your own tools, GenACGT; off until a kit is open")
+                    .menuKey("Show File Header", "d")
                     .disabled(!menu.hasSession)
                 Button("Find Y Haplogroup") { model.findHaplogroup(.y) }
-                    .keyboardShortcut("g", modifiers: [.command, .option])
-                    .disabled(!menu.hasSession)
+                    .menuHelp("Find Y Haplogroup", "The Y haplogroup from the kit's reads, or from those the database kept when its file is gone; off until the kit has a BAM or CRAM")
+                    .menuKey("Find Y Haplogroup", "g", [.command, .option])
+                    .disabled(!menu.hasSession || !menu.kit.ySource)
                 Button("Find mtDNA Haplogroup") { model.findHaplogroup(.mt) }
-                    .keyboardShortcut("g", modifiers: [.command, .option, .shift])
-                    .disabled(!menu.hasSession)
+                    .menuHelp("Find mtDNA Haplogroup", "The mtDNA haplogroup from the kit's reads, or from the variants the database kept when its file is gone; off until the kit has a BAM or CRAM")
+                    .menuKey("Find mtDNA Haplogroup", "g", [.command, .option, .shift])
+                    .disabled(!menu.hasSession || !menu.kit.mtSource)
                 Button("Show Statistics per Chromosome…") { model.statsStore.showsTable = true }
-                    .keyboardShortcut("s", modifiers: [.command, .option])
-                    .disabled(!menu.hasSession)
+                    .menuHelp("Show Statistics per Chromosome…", "Reads and coverage per chromosome; off until the kit has a BAM or CRAM")
+                    .menuKey("Show Statistics per Chromosome…", "s", [.command, .option])
+                    .disabled(!menu.hasSession || !menu.kit.measured)
                 Button("Measure Statistics Again") {
                     if let workspace = model.workspace, let source = model.statsStore.current(workspace) { model.statsStore.remeasure(source, model: model) }
                 }
-                .keyboardShortcut("s", modifiers: [.command, .control, .option])
-                .disabled(!menu.hasSession)
+                .menuHelp("Measure Statistics Again", "The quick statistics measured again; off until the kit has a BAM or CRAM")
+                .menuKey("Measure Statistics Again", "s", [.command, .control, .option])
+                .disabled(!menu.hasSession || !menu.kit.measured)
                 Button("Measure Full Statistics") { model.measureFullStatistics() }
-                    .keyboardShortcut("s", modifiers: [.command, .option, .shift])
-                    .disabled(!menu.hasSession)
+                    .menuHelp("Measure Full Statistics", "Statistics from every read, not a sample; off until the kit has a BAM or CRAM")
+                    .menuKey("Measure Full Statistics", "s", [.command, .option, .shift])
+                    .disabled(!menu.hasSession || !menu.kit.measured)
                 Divider()
-                Button("Delete Session…") {
+                Button("Forget Session…") {
                     if let id = model.selectedSessionID { model.requestDelete(id) }
                 }
+                .menuHelp("Forget Session…", "Takes the kit off the list; its files stay; off until a kit is open")
                 .disabled(!menu.hasSession)
             }
             // Make: the page's three tiles, each opening its sheet, where the choice is made with this Mac's times.
             CommandMenu("Make") {
                 ForEach(MakeSheet.allCases) { sheet in
                     Button(sheet.task + "…") { model.openMake(sheet) }
-                        .keyboardShortcut(KeyEquivalent(sheet.shortcut), modifiers: .command)
+                        .menuHelp(sheet.task + "…", "Opens the sheet with the choices and this Mac's times; off until a kit is open")
+                        .menuKey(sheet.task + "…", KeyEquivalent(sheet.shortcut))
                         .disabled(!menu.hasSession)
                 }
             }
@@ -152,167 +200,213 @@ struct GenACGTApp: App {
             CommandMenu("Run") {
                 let idle = menu.hasSession && !menu.running
                 Button("Convert Chip VCF to 23andMe v5") { model.convertChipVCFToV5() }
-                    .keyboardShortcut("v", modifiers: [.command, .option, .control])
+                    .menuHelp("Convert Chip VCF to 23andMe v5", "Off until the open kit has a chip VCF to convert, and while a run goes")
+                    .menuKey("Convert Chip VCF to 23andMe v5", "v", [.command, .option, .control])
                     .disabled(model.convertibleChipVCF == nil || model.runs.isBusy)
                 Button("Copy Error Report of the Last Run") { model.copyErrorReport() }
-                    .keyboardShortcut("e", modifiers: [.command, .option, .control])
+                    .menuHelp("Copy Error Report of the Last Run", "Off until a run has failed")
+                    .menuKey("Copy Error Report of the Last Run", "e", [.command, .option, .control])
                     .disabled(model.runs.lastFailure == nil)
-                Button("Make Error Report…") { model.makeErrorReport() }
-                    .keyboardShortcut("e", modifiers: [.command, .shift, .control])
-                    .disabled(model.runs.lastFailedRecord == nil)
                 Divider()
-                // The same builds at once, with the aligner chosen for each in Build BAM (minibwa when none was).
+                // The same builds at once, with the aligner chosen for each in Build CRAM (minibwa when none was).
                 Section("Whole Genome") {
                     Button("Build GRCh38") { model.buildWholeGenome(.grch38) }
-                        .keyboardShortcut("8", modifiers: [.command, .option])
+                        .menuHelp("Build GRCh38", "The whole genome on GRCh38 at once; off with no kit open or while a run goes")
+                        .menuKey("Build GRCh38", "8", [.command, .option])
                     Button("Build T2T") { model.buildWholeGenome(.t2t) }
-                        .keyboardShortcut("t", modifiers: [.command, .option, .shift])
+                        .menuHelp("Build T2T", "The whole genome on T2T at once; off with no kit open or while a run goes")
+                        .menuKey("Build T2T", "t", [.command, .option])
                     Button("Use the Lab’s BAM (Check, Sort, Index)") { model.startPrepare() }
-                        .keyboardShortcut("r", modifiers: [.command, .shift])
+                        .menuHelp("Use the Lab’s BAM (Check, Sort, Index)", "The lab's BAM checked, sorted and indexed, no aligning; off while a run goes or when the kit has no lab BAM or CRAM")
+                        .menuKey("Use the Lab’s BAM (Check, Sort, Index)", "r", [.command, .shift])
+                        .disabled(!menu.kit.aligned)
                 }
                 .disabled(!idle)
-                // Haplogroups, Export, YFull: the person's order (26 November 2026).
+                // Haplogroups, Export, Haplogroup Data: the person's order (26 November 2026).
                 Section("Haplogroups") {
                     Button("Pick Haplogroup from T2T (minibwa)") { model.startExtract() }
-                        .keyboardShortcut("k", modifiers: [.command, .shift])
+                        .menuHelp("Pick Haplogroup from T2T (minibwa)", "Y and MT reads picked and aligned to T2T with minibwa; off with no kit open or while a run goes")
+                        .menuKey("Pick Haplogroup from T2T (minibwa)", "k", [.command, .shift])
                     // ⇧⌥⌘K beside Pick's ⇧⌘K: ⌥⌘T sat one key from Build T2T's ⇧⌥⌘T, and the whole build started instead.
-                    Button("Align Haplogroup with bwa mem") { model.startAlignT2T(from: .candidates) }
-                        .keyboardShortcut("k", modifiers: [.command, .option, .shift])
+                    Button("Align Haplogroup with bwa-mem4") { model.startAlignT2T(from: .candidates) }
+                        .menuHelp("Align Haplogroup with bwa-mem4", "The picked Y and MT reads aligned with bwa-mem4; off with no kit open or while a run goes")
+                        .menuKey("Align Haplogroup with bwa-mem4", "k", [.command, .option, .shift])
                     Button("Split Mixed Sample by Person") { model.splitByPerson() }
-                        .keyboardShortcut("m", modifiers: [.command, .option, .control])
+                        .menuHelp("Split Mixed Sample by Person", "Reads of a mixed sample split by person; off while a run goes or unless Source Quality found more than one person's DNA")
+                        .menuKey("Split Mixed Sample by Person", "m", [.command, .option, .control])
+                        .disabled(!menu.kit.mixed)
                 }
                 .disabled(!idle)
                 // Each opens Export with that file alone ticked: the panel is prepared there and the sheet says what it is for.
                 Section("Export") {
                     Button("Whole-Genome gVCF (the Base, for Keeping)…") { model.openExport(only: "genomeGVCF") }
-                        .keyboardShortcut("1", modifiers: [.command, .option, .control])
+                        .menuHelp("Whole-Genome gVCF (the Base, for Keeping)…", "Opens Export with this file ticked; off with no kit open or while a run goes")
+                        .menuKey("Whole-Genome gVCF (the Base, for Keeping)…", "1", [.command, .option, .control])
                     Button("Whole-Genome VCF for Health Services…") { model.openExport(only: "genomeVCF") }
-                        .keyboardShortcut("2", modifiers: [.command, .option, .control])
+                        .menuHelp("Whole-Genome VCF for Health Services…", "Opens Export with this file ticked; off with no kit open or while a run goes")
+                        .menuKey("Whole-Genome VCF for Health Services…", "2", [.command, .option, .control])
                     Button("23andMe v5 (GRCh37 Positions)…") { model.openExport(only: "twentyThreeAndMeV5") }
-                        .keyboardShortcut("5", modifiers: [.command, .option, .control])
+                        .menuHelp("23andMe v5 (GRCh37 Positions)…", "Opens Export with this file ticked; off with no kit open or while a run goes")
+                        .menuKey("23andMe v5 (GRCh37 Positions)…", "3", [.command, .option, .control])
                     Button("GEDmatch (GRCh37 Positions)…") { model.openExport(only: "gedmatch") }
-                        .keyboardShortcut("6", modifiers: [.command, .option, .control])
+                        .menuHelp("GEDmatch (GRCh37 Positions)…", "Opens Export with this file ticked; off with no kit open or while a run goes")
+                        .menuKey("GEDmatch (GRCh37 Positions)…", "4", [.command, .option, .control])
                     Button("Panel VCF (Chip, Y, and MT)…") { model.openExport(only: "panelVCF") }
-                        .keyboardShortcut("7", modifiers: [.command, .option, .control])
+                        .menuHelp("Panel VCF (Chip, Y, and MT)…", "Opens Export with this file ticked; off with no kit open or while a run goes")
+                        .menuKey("Panel VCF (Chip, Y, and MT)…", "5", [.command, .option, .control])
                 }
                 .disabled(!idle)
                 // The cut YFull takes, from T2T only: another build's cut reads a shorter Y line. A woman's kit is cut too
                 // (its MT).
-                Section("YFull") {
+                Section("Haplogroup Data") {
                     Button("Haplogroup Cut (Y and MT from T2T)") { model.startHaplogroupCut() }
-                        .keyboardShortcut("y", modifiers: [.command, .option])
+                        .menuHelp("Haplogroup Cut (Y and MT from T2T)", "Off until the kit has a T2T BAM (Build T2T first), and while a run goes")
+                        .menuKey("Haplogroup Cut (Y and MT from T2T)", "y", [.command, .option])
                         .disabled(model.haplogroupCutSource == nil)
-                    Button("File for YFull, Every Step") { model.startGoal(.yfull) }
-                        .keyboardShortcut("y", modifiers: [.command, .option, .control])
+                    Button("Haplogroup Data, Every Step") { model.startGoal(.yfull) }
+                        .menuHelp("Haplogroup Data, Every Step", "Every step to the Y and MT file for YFull and sites like it; off with no kit open, while a run or another every-step goal goes")
+                        .menuKey("Haplogroup Data, Every Step", "y", [.command, .option, .control])
                         .disabled(!menu.hasSession || model.goal != nil)
                 }
                 .disabled(!idle)
                 Section("FASTQ") {
                     Button("Fix FASTQ Pair") { model.startRepairPair() }
-                        .keyboardShortcut("j", modifiers: [.command, .option])
+                        .menuHelp("Fix FASTQ Pair", "A broken FASTQ pair put back in order; off with no kit open or while a run goes")
+                        .menuKey("Fix FASTQ Pair", "j", [.command, .option])
                     Button("Make FASTQ from BAM or CRAM") { model.startUnalignFromMenu() }
-                        .keyboardShortcut("f", modifiers: [.command, .option])
+                        .menuHelp("Make FASTQ from BAM or CRAM", "The reads back as FASTQ; off while a run goes or when the kit has no BAM or CRAM")
+                        .menuKey("Make FASTQ from BAM or CRAM", "f", [.command, .option])
+                        .disabled(!menu.kit.unalignable)
                     Button("Pack the Lab’s FASTQ (CRAM 3.1, No Loss)") { model.startPackFASTQ() }
-                        .keyboardShortcut("p", modifiers: [.command, .option, .control])
+                        .menuHelp("Pack the Lab’s FASTQ (CRAM 3.1, No Loss)", "The lab's FASTQ packed as unaligned CRAM, every read kept; off with no kit open or while a run goes")
+                        .menuKey("Pack the Lab’s FASTQ (CRAM 3.1, No Loss)", "p", [.command, .option, .control])
                     Button("Join FASTQ Lanes") { model.startMergeLanes() }
-                        .keyboardShortcut("l", modifiers: [.command, .option, .shift])
+                        .menuHelp("Join FASTQ Lanes", "The lanes' FASTQ joined into one pair; off with no kit open or while a run goes")
+                        .menuKey("Join FASTQ Lanes", "l", [.command, .option, .shift])
                 }
                 .disabled(!idle)
                 Section("Files") {
                     Button("Archive BAM-37 as CRAM") {
                         model.archiveCRAM()
                     }
-                    .keyboardShortcut("c", modifiers: [.command, .option, .control])
+                    .menuHelp("Archive BAM-37 as CRAM", "The GRCh37 BAM kept as CRAM; off while a run goes or when the kit has no GRCh37 BAM")
+                    .menuKey("Archive BAM-37 as CRAM", "c", [.command, .option, .control])
+                    .disabled(!menu.kit.bam37)
                     // A CRAM against its lab BAM, read again: the reads, their counts; the BAM stays.
-                    Menu("Check CRAM Against BAM") {
-                        ForEach(Array(model.cramChecks.enumerated()), id: \.element.cram) { index, pair in
-                            // The first pair, the newest, has the shortcut: every action has one.
-                            if index == 0 {
-                                Button("\(pair.cram.lastPathComponent) against \(pair.bam.lastPathComponent)") { model.startCRAMCheck(bam: pair.bam, cram: pair.cram) }
-                                    .keyboardShortcut("c", modifiers: [.command, .shift, .control])
-                            } else {
-                                Button("\(pair.cram.lastPathComponent) against \(pair.bam.lastPathComponent)") { model.startCRAMCheck(bam: pair.bam, cram: pair.cram) }
+                    // A Menu's .disabled reaches no menu item (B3b, 21 December 2026: both showed on, empty, with no kit
+                    // open): with nothing to offer, a plain item off in its place.
+                    let checkTitle = "Check CRAM Against BAM", checkWhy = "Off until a CRAM and its lab BAM are both there, and while a run goes"
+                    if model.runs.isBusy || model.cramChecks.isEmpty {
+                        Button(checkTitle) {}.menuHelp(checkTitle, checkWhy).disabled(true)
+                    } else {
+                        Menu(checkTitle) {
+                            ForEach(Array(model.cramChecks.enumerated()), id: \.element.cram) { index, pair in
+                                // The first pair, the newest, has the shortcut: every action has one.
+                                if index == 0 {
+                                    Button("\(pair.cram.lastPathComponent) against \(pair.bam.lastPathComponent)") { model.startCRAMCheck(bam: pair.bam, cram: pair.cram) }
+                                        .menuKey("Check CRAM Against BAM", "c", [.command, .shift, .control])
+                                } else {
+                                    Button("\(pair.cram.lastPathComponent) against \(pair.bam.lastPathComponent)") { model.startCRAMCheck(bam: pair.bam, cram: pair.cram) }
+                                }
                             }
                         }
+                        .menuHelp(checkTitle, checkWhy)
                     }
-                    .disabled(model.runs.isBusy || model.cramChecks.isEmpty)
                     // A lab BAM in Source: its CRAM beside the reference, the BAM stays.
-                    Menu("Archive Lab BAM as CRAM") {
-                        ForEach(model.workspace?.alignedInputs.filter { $0.files[0].pathExtension.lowercased() == "bam" } ?? [], id: \.files[0]) { input in
-                            Button(input.files[0].lastPathComponent) { model.startCRAM(lab: input.files[0]) }
+                    let labBAMs = model.workspace?.alignedInputs.filter { $0.files[0].pathExtension.lowercased() == "bam" } ?? []
+                    let archiveTitle = "Archive Lab BAM as CRAM", archiveWhy = "Off until the kit's source holds a lab BAM, and while a run goes"
+                    if model.runs.isBusy || labBAMs.isEmpty {
+                        Button(archiveTitle) {}.menuHelp(archiveTitle, archiveWhy).disabled(true)
+                    } else {
+                        Menu(archiveTitle) {
+                            ForEach(labBAMs, id: \.files[0]) { input in
+                                Button(input.files[0].lastPathComponent) { model.startCRAM(lab: input.files[0]) }
+                            }
                         }
+                        .menuHelp(archiveTitle, archiveWhy)
+                        .menuKey(archiveTitle, "a", [.command, .shift])
                     }
-                    .disabled(model.runs.isBusy || (model.workspace?.alignedInputs.contains { $0.files[0].pathExtension.lowercased() == "bam" } != true))
-                    .keyboardShortcut("a", modifiers: [.command, .shift])
                 }
                 .disabled(!idle)
                 Section("This Run") {
                     Button(menu.paused ? "Resume Run" : "Pause Run") { model.runs.togglePause() }
-                        .keyboardShortcut("p", modifiers: [.command, .option])
+                        .menuHelp(menu.paused ? "Resume Run" : "Pause Run", "Off when no run goes")
+                        .menuKey("Pause Run", "p", [.command, .option])
                     Button("Cancel Run") { model.runs.cancel() }
-                        .keyboardShortcut(".")
+                        .menuHelp("Cancel Run", "Off when no run goes")
+                        .menuKey("Cancel Run", ".")
                 }
                 .disabled(!menu.running)
             }
             // Health: the person's report and the run that reads the genome for it; off until the module is set up.
             CommandMenu("Health") {
                 Button("Analyze Health") { model.findKnownDiseaseVariants() }
-                    .keyboardShortcut("d", modifiers: [.command, .option, .control])
+                    .menuHelp("Analyze Health", "Off until Health is set up (Set Up Health Reports…), a kit is open and no run goes")
+                    .menuKey("Analyze Health", "d", [.command, .option, .control])
                     .disabled(!menu.hasSession || menu.running || !HealthModule.isOn)
                 Button("Health Report, Every Step") { model.startGoal(.health) }
-                    .keyboardShortcut("h", modifiers: [.command, .shift, .control])
+                    .menuHelp("Health Report, Every Step", "Every step to the health report; off with no kit open, while a run or another every-step goal goes")
+                    .menuKey("Health Report, Every Step", "h", [.command, .shift, .control])
                     .disabled(!menu.hasSession || menu.running || model.goal != nil)
                 Button("Update from Kept Reads") { model.updateHealthFromKeptReads() }
-                    .keyboardShortcut("u", modifiers: [.command, .option, .control])
+                    .menuKey("Update from Kept Reads", "u", [.command, .option, .control])
                     .disabled(!menu.hasSession || menu.running || !HealthModule.isOn)
-                    .help("The report again on the ClinVar list now downloaded, from the reads kept when the genome was read: seconds, no file read")
+                    .menuHelp("Update from Kept Reads", "The report again on the ClinVar list now downloaded, from the reads kept when the genome was read: seconds, no file read")
                 Button(HealthModule.isOn ? "Health Report…" : "Set Up Health Reports…") { model.openHealthReport() }
-                    .keyboardShortcut("h", modifiers: [.command, .control])
+                    .menuHelp(HealthModule.isOn ? "Health Report…" : "Set Up Health Reports…", "The kit's health report, or setting Health up the first time")
+                    .menuKey("Health Report…", "h", [.command, .control])
                     .disabled(HealthModule.isOn && !menu.hasSession)
                 Divider()
                 Button("Health Settings…") { model.showSettings(.health) }
-                    .keyboardShortcut("h", modifiers: [.command, .option, .control])
+                    .menuKey("Health Settings…", "h", [.command, .option, .control])
             }
             // Storage: what takes room and what can go, for the open kit and for the app.
             CommandMenu("Storage") {
                 Button("Optimize This Kit’s Disk Space…") { model.showsOptimize = true }
-                    .keyboardShortcut("o", modifiers: [.command, .option])
+                    .menuHelp("Optimize This Kit’s Disk Space…", "What of this kit can go and what must stay; off with no kit open or while a run goes")
+                    .menuKey("Optimize This Kit’s Disk Space…", "o", [.command, .option])
                     .disabled(!menu.hasSession || menu.running)
                 Button("Move Whole Kit…") { model.chooseWholeKitArchive() }
-                    .keyboardShortcut("k", modifiers: [.command, .option, .control])
+                    .menuHelp("Move Whole Kit…", "The kit's files moved to another disk or folder; off with no kit open or while a run goes")
+                    .menuKey("Move Whole Kit…", "k", [.command, .option, .control])
                     .disabled(!menu.hasSession || menu.running)
                 Button("Cancel Move") { model.cancelMove() }
-                    .keyboardShortcut(".", modifiers: [.command, .option])
+                    .menuHelp("Cancel Move", "Off when no move goes")
+                    .menuKey("Cancel Move", ".", [.command, .option])
                     .disabled(model.moving == nil)
                 Button("Export the Kits Table…") { model.showsKitsTable = true }
-                    .keyboardShortcut("t", modifiers: [.command, .option, .control])
+                    .menuKey("Export the Kits Table…", "t", [.command, .option, .control])
                 Divider()
                 Button("Use GenACGT-… Folders for This Kit…") { model.useNewResultsFolders() }
-                    .keyboardShortcut("g", modifiers: [.command, .option, .control])
+                    .menuHelp("Use GenACGT-… Folders for This Kit…", "This kit's results in GenACGT-… folders; off with no kit open or while a run goes")
+                    .menuKey("Use GenACGT-… Folders for This Kit…", "g", [.command, .option, .control])
                     .disabled(!menu.hasSession || menu.running)
                 Button("Put the Lab’s Files in a Folder…") { model.tuckLabFilesFromMenu() }
-                    .keyboardShortcut("f", modifiers: [.command, .option, .control])
+                    .menuHelp("Put the Lab’s Files in a Folder…", "The lab's files gathered into one folder; off with no kit open or while a run goes")
+                    .menuKey("Put the Lab’s Files in a Folder…", "f", [.command, .option, .control])
                     .disabled(!menu.hasSession || menu.running)
                 Button("Split Folder into Kits…") { model.splitIntoKitsFromMenu() }
-                    .keyboardShortcut("l", modifiers: [.command, .option, .control])
+                    .menuHelp("Split Folder into Kits…", "A folder with several kits split, one folder each; off with no kit open or while a run goes")
+                    .menuKey("Split Folder into Kits…", "l", [.command, .option, .control])
                     .disabled(!menu.hasSession || menu.running)
                 Divider()
-                Button("Cache and Uninstall…") { model.showSettings(.storage) }
-                    .keyboardShortcut("x", modifiers: [.command, .option, .control])
-                Button("Folders…") { model.showSettings(.folders) }
-                    .keyboardShortcut("o", modifiers: [.command, .option, .control])
+                Button("Cache and Uninstall…") { model.showSettings(.advanced) }
+                    .menuKey("Cache and Uninstall…", "x", [.command, .option, .control])
+                Button("Folder Settings…") { model.showSettings(.folders) }
+                    .menuKey("Folder Settings…", "o", [.command, .option, .control])
             }
             CommandMenu("Performance") {
-                Button("Show Hardware…") { model.showSettings(.performance) }
-                    .keyboardShortcut("h", modifiers: [.command, .option])
-                Button("Show Bundled Tools…") { model.showSettings(.tools) }
-                    .keyboardShortcut("b", modifiers: [.command, .option])
+                Button("Show Hardware…") { model.showDeveloper(.hardware) }
+                    .menuKey("Show Hardware…", "p", [.command, .shift])
+                Button("Show Bundled Tools…") { model.showDeveloper(.tools) }
+                    .menuKey("Show Bundled Tools…", "b", [.command, .option])
                 Divider()
                 Button("Measure This Mac’s Speed") { model.startSpeedTest() }
-                    .keyboardShortcut("m", modifiers: [.command, .shift, .control])
+                    .menuHelp("Measure This Mac’s Speed", "Off while a run or a speed test goes")
+                    .menuKey("Measure This Mac’s Speed", "m", [.command, .shift, .control])
                     .disabled(model.speedTest.isRunning || model.runs.isBusy)
                 Toggle("Keep Running With the Lid Closed", isOn: Binding(get: { LidSleepState.shared.isOn }, set: { LidSleepState.shared.set($0) }))
-                    .help("Keeps this Mac awake when its lid is shut, so a build goes on. Asks for the administrator password each time. Off again when you turn it off; it stays as you set it when GenACGT quits.")
+                    .menuHelp("Keep Running With the Lid Closed", "Keeps this Mac awake when its lid is shut, so a build goes on. Asks for the administrator password each time. Off again when you turn it off; it stays as you set it when GenACGT quits.")
             }
         }
 
@@ -325,6 +419,16 @@ struct GenACGTApp: App {
             }
         }
         .defaultSize(width: 460, height: 680)
+
+        // One per kit: a file's header by hand (Session › Show File Header ⌘D).
+        WindowGroup("File Header", id: FileHeaderWindow.id, for: UUID.self) { $id in
+            if let id {
+                FileHeaderWindow(sessionID: id)
+                    .environment(model)
+                    .themed()
+            }
+        }
+        .defaultSize(width: 820, height: 680)
 
         // One per kit: its Health Report, opened from the kit (Health › Health Report…).
         WindowGroup("Health Report", id: HealthReportWindow.id, for: UUID.self) { $id in
@@ -347,6 +451,13 @@ struct GenACGTApp: App {
         .defaultSize(width: 760, height: 640)
 
         // Listed in the Window menu by itself.
+        Window("Keyboard Shortcuts", id: ShortcutsWindow.id) {
+            ShortcutsWindow()
+                .themed()
+                .noInitialFocus()
+        }
+        .defaultSize(width: 680, height: 560)
+
         Window("Activity", id: ActivityWindow.id) {
             ActivityWindow()
                 .environment(model)
@@ -354,7 +465,15 @@ struct GenACGTApp: App {
                 .noInitialFocus()
         }
         .defaultSize(width: 680, height: 560)
-        .keyboardShortcut("a", modifiers: [.command, .option])
+        .menuKey("Activity", "a", [.command, .option])
+
+        // Hardware and the bundled tools, out of Settings (C3, 21 December 2026): GenACGT › Developer… ⌥⌘,.
+        Window("Developer", id: DeveloperWindow.id) {
+            DeveloperWindow()
+                .environment(model)
+                .themed()
+        }
+        .windowResizability(.contentSize)
 
         Settings {
             SettingsView()
@@ -368,6 +487,7 @@ struct GenACGTApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NetworkPath.start()
+        MenuHelp.install()
         // Started from a terminal, the process is not a foreground app yet.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
@@ -382,26 +502,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     /// A kit folder dropped on the Dock icon or opened with GenACGT (open -a GenACGT folder): its session, made or reopened.
-    static var openFolder: ((URL) -> Void)?
+    static var openFolder: ((URL) -> Void)? {
+        didSet {
+            guard let openFolder else { return }
+            let urls = waiting
+            waiting = []
+            urls.forEach(openFolder)
+        }
+    }
+    /// Opened with GenACGT while it was closed (a double-click on a CRAM): macOS hands them over before the window is there.
+    private static var waiting: [URL] = []
     /// A genacgt:// address (`AppModel.runAddress`): a build started from outside, when the person allowed it.
     static var address: ((URL) -> Void)?
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls where url.scheme == "genacgt" { AppDelegate.address?(url) }
         // A folder, or one file of reads (a lab's CRAM in Downloads, #9): `AppModel.openKit(file:)` finds or makes its folder.
-        for url in urls where url.isFileURL { AppDelegate.openFolder?(url) }
+        for url in urls where url.isFileURL {
+            if let open = AppDelegate.openFolder { open(url) } else { AppDelegate.waiting.append(url) }
+        }
     }
 
     /// The running run's title, and how to stop it: set by the main window.
     static var activeRun: (() -> String?)?
     static var stopRun: (() -> Void)?
+    /// Whether the run could go on later from what it has done (`CarryOn`).
+    static var runGoesOn: (() -> Bool)?
 
-    /// Quitting during a run asks first: the run would stop and have to start over. Quitting anyway stops its
+    /// Quitting during a run asks first: the run would stop and have to start over, or go on later from what it had aligned. Quitting anyway stops its
     /// tools too, so nothing keeps working (or writing) with no one watching.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !Store.isOverridden, let title = Self.activeRun?() else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "“\(title)” is still running"
-        alert.informativeText = "Quitting stops it, and it starts over from the beginning next time (finished indexes are kept). Keep GenACGT open until it ends, or pause it."
+        alert.informativeText = Self.runGoesOn?() == true
+            ? "Quitting stops it. What it has aligned is kept: Continue in the kit’s Make goes on from there."
+            : "Quitting stops it, and it starts over from the beginning next time (finished indexes are kept). Keep GenACGT open until it ends, or pause it."
         alert.addButton(withTitle: "Keep Running")
         alert.addButton(withTitle: "Quit and Stop the Run")
         alert.buttons[1].hasDestructiveAction = true
@@ -412,8 +547,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
-    /// The self-test's result becomes the exit code, after a normal quit.
+    /// The Live Activity goes with the app; the self-test's result becomes the exit code, after a normal quit.
     func applicationWillTerminate(_ notification: Notification) {
+        WorkLiveActivity.shared.endAtQuit()
         if SelfTest.requested { exit(SelfTest.exitCode) }
     }
 }
@@ -429,6 +565,17 @@ enum Store {
     /// Read once: views ask it while drawing, and building the whole environment each time was a sixth of the bottom
     /// bar's cost at rest (15 December 2026).
     static let isOverridden: Bool = !(ProcessInfo.processInfo.environment["APP_STORE"] ?? "").isEmpty
+
+    /// GENACGT_DATABASE=<file>: an experiment's own kits database, and nothing else different (19 December 2026, the person's
+    /// rule: a test copy must work as the app does for the person, or each test finds another difference instead of a bug).
+    /// Unlike APP_STORE (snapshots, self-test, seed data: sample tables, no downloads, files outside /tmp left alone, no Live
+    /// Activity, a support folder of its own), this copy is the real app in every way: Settings' folders (Reference, Results,
+    /// Temp), the speed books and the calibration it learns into, Live Activities, the instance lock (so the person's own copy
+    /// is closed meanwhile). Only the sessions, files and runs it records go into this file.
+    static let experimentDatabase: URL? = {
+        guard !isOverridden, let path = ProcessInfo.processInfo.environment["GENACGT_DATABASE"], !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path)
+    }()
 
     private static var homeSupport: URL {
         URL.applicationSupportDirectory.appending(path: "GenACGT", directoryHint: .isDirectory)
@@ -464,6 +611,7 @@ enum Store {
         if let path = ProcessInfo.processInfo.environment["APP_STORE"], !path.isEmpty {
             return URL(fileURLWithPath: path)
         }
+        if let experimentDatabase { return experimentDatabase }
         return databaseFolder.appending(path: DatabaseLocation.fileName)
     }
 
@@ -471,7 +619,8 @@ enum Store {
     /// Application Support/GenACGT moves into Kits; a move from an earlier version (asked for, done at launch) is done as
     /// before: copied as one file, checked, the choice kept, and the old files to the Trash.
     static func prepareDatabase() {
-        guard !isOverridden else { return }
+        // An experiment's database is never moved, renamed, or taken for the person's.
+        guard !isOverridden, experimentDatabase == nil else { return }
         let defaults = UserDefaults.standard
         let fm = FileManager.default
         // The earlier layout kept the database in Application Support/GenACGT itself (its name then, too).

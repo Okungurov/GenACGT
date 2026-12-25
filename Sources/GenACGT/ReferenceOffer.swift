@@ -2,7 +2,7 @@ import AppKit
 import GenACGTKit
 import SwiftUI
 
-/// A task that needs a reference genome that is not there asks for it: Settings › References opens with that genome
+/// A task that needs a reference genome that is not there asks for it: Settings › Genomes opens with that genome
 /// listed, the person starts its download there, and the task carries on when the reference is in the folder.
 extension AppModel {
     /// The catalog's entry for a build: hg19 (chr names) when the file names its chromosomes so, else the one the build uses.
@@ -17,7 +17,7 @@ extension AppModel {
         guard let workspace else { return nil }
         let engine = engine(for: build)
         if let reference = workspace.reference(for: build, engine: engine) {
-            let has = engine == .minibwa ? reference.hasMinibwaIndex : reference.hasBWAIndex
+            let has = engine == .minibwa ? reference.hasMinibwaIndex : reference.hasMem4Index
             guard !has, let entry = indexDownloads.entry(for: reference, engine: engine), entry.isPublished else { return nil }
             return ("the \(engine.title) index", entry.bytes)
         }
@@ -165,7 +165,7 @@ extension AppModel {
         return task
     }
 
-    /// A tick in Build BAM: everything that build needs is asked for at once, in order, without waiting for Build (25
+    /// A tick in Build CRAM: everything that build needs is asked for at once, in order, without waiting for Build (25
     /// November 2026: "the program asks itself what it needs and fetches it"): the genome a CRAM source is read with, the
     /// build's own genome (the Trash first, else the mirror), then the aligner's index once that genome is here. Each
     /// step that ends starts the next (`continuePreparing`, after every genome that comes); what can't be fetched is said
@@ -188,7 +188,11 @@ extension AppModel {
         for (key, build) in preparing {
             switch buildNeeds(build.target, from: build.input, engine: build.engine, workspace: workspace, session: session) {
             case .sourceGenome(let entry?), .genome(let entry?):
-                if referenceDownloads.state(entry) == nil || referenceDownloads.state(entry) == .done { startReferenceDownload(entry) }
+                // Come this launch and in the folder, only not read by the page yet: nothing to download again.
+                let folder = session.folders[.reference]?.url ?? sharedFolder(.reference)
+                let isHere = folder.map { FileManager.default.fileExists(atPath: $0.appending(path: entry.fileName).path) } ?? false
+                let state = referenceDownloads.state(entry)
+                if state == nil || (state == .done && !isHere) { startReferenceDownload(entry) }
             case .index(let reference, let entry?):
                 if indexDownloads.state(reference.fasta, build.engine) == nil { indexDownloads.start(entry, for: reference.fasta) }
             case .ready:
@@ -211,7 +215,7 @@ extension AppModel {
 
     /// The first thing a build still lacks, in the order it is fetched.
     func buildNeeds(_ target: BuildTarget, from input: BuildInput, engine: AlignerEngine, workspace: SessionWorkspace, session: WGSSession) -> BuildNeed {
-        if case .bam(let url, _) = input.source, url.isCRAM, input.reference == nil {
+        if case .bam(let url, _) = input.source, input.needsReference {
             let source = alignedSources(workspace, session: session).first { $0.url == url }
             return .sourceGenome(source?.forensics.flatMap { ReferenceNeed($0).known?.download })
         }
@@ -223,10 +227,11 @@ extension AppModel {
         case .own(let path): reference = workspace.references.first { $0.fasta.path == path }
         }
         guard let reference else {
-            let build: GenomeBuild = switch target { case .grch37: .grch37; case .t2t: .t2t; default: .grch38 }
-            return .genome(referenceDownload(for: build))
+            // The person's own FASTA, gone from the folder: no genome of GenACGT's list stands in for it.
+            let build: GenomeBuild? = switch target { case .grch37: .grch37; case .grch38: .grch38; case .t2t: .t2t; case .own: nil }
+            return .genome(build.flatMap { referenceDownload(for: $0) })
         }
-        let has = engine == .minibwa ? reference.hasMinibwaIndex : reference.hasBWAIndex
+        let has = engine == .minibwa ? reference.hasMinibwaIndex : reference.hasMem4Index
         if !has { return .index(reference, indexDownloads.entry(for: reference, engine: engine).flatMap { $0.isPublished ? $0 : nil }) }
         return .ready
     }
@@ -270,13 +275,18 @@ extension AppModel {
     /// A request for a genome (a task, a problem, a CRAM) opens the References window with that genome listed and ticked;
     /// the person starts its download there (`startReferenceDownload`), and `then` runs once it is in the folder.
     /// `startNow`: the person already asked for what needs it (a build), so the download starts at once.
+    /// `then` belongs to the kit in work now and runs there (`goOn`); a request with no `then` leaves those waiting as they are.
     func offerDownload(_ entry: ReferenceDownload, ready: @escaping @MainActor () -> Bool, startNow: Bool = false,
                        then: (@MainActor () -> Void)? = nil) {
-        pendingReferenceActions[entry.id] = PendingReference(ready: ready, then: then)
+        if let then {
+            let kit = selectedSessionID
+            pendingReferenceActions[entry.id, default: []].removeAll { $0.session == kit }
+            pendingReferenceActions[entry.id, default: []].append(PendingReference(session: kit, ready: ready, then: then))
+        }
         if !wantedReferences.contains(where: { $0.id == entry.id }) { wantedReferences.append(entry) }
         // Asked for by what the person started (a build, a CRAM read): it starts at once and Active shows it coming; no
-        // window opens. Only a request with nothing started yet opens Settings › References for the person to look.
-        if startNow { startReferenceDownload(entry) } else { showSettings(.references) }
+        // window opens. Only a request with nothing started yet opens Settings › Genomes for the person to look.
+        if startNow { startReferenceDownload(entry) } else { showSettings(.genomes) }
     }
 
     /// Puts one genome in the download queue of the References tab, into the Reference Genome folder (the default one when
@@ -289,7 +299,7 @@ extension AppModel {
             errorMessage = "The Reference Genome folder could not be made: \(error.localizedDescription)"
             return
         }
-        // Moved to the Trash from Settings › References: taken back with its files, and kept only when its MD5 is the list's.
+        // Moved to the Trash from Settings › Genomes: taken back with its files, and kept only when its MD5 is the list's.
         let fasta = folder.appending(path: entry.fileName)
         // A second click while the one taken back is checked starts nothing.
         guard !takingBack.contains(entry.id) else { return }
@@ -314,13 +324,8 @@ extension AppModel {
                 let md5: String? = if let known = FastaMD5.known(fasta) { known } else { try? await Checksum.md5(of: fasta) }
                 if entry.fastaMD5 == nil || md5 == entry.fastaMD5?.lowercased() {
                     if let md5 { FastaMD5.keep(fasta, md5) }
-                    wantedReferences.removeAll { $0.id == entry.id }
-                    refreshWorkspace()
                     referencesTakenBack += 1
-                    let pending = pendingReferenceActions.removeValue(forKey: entry.id)
-                    // The workspace reads the folder again in the background: carry on when it has seen the FASTA.
-                    for _ in 0..<40 where !(pending?.ready() ?? true) { try? await Task.sleep(for: .milliseconds(250)) }
-                    pending?.then?()
+                    genomeCame(entry)
                 } else {
                     // Not the genome expected: back to the Trash, not remembered, so the download starts this time.
                     _ = ReferenceTrash.trash([fasta], remember: false)
@@ -331,7 +336,7 @@ extension AppModel {
             }
             return
         }
-        // Coming already (a tick in Build BAM started it): what waits on it is read when it ends, so nothing more to do.
+        // Coming already (a tick in Build CRAM started it): what waits on it is read when it ends, so nothing more to do.
         if referenceDownloads.state(entry)?.isActive == true { return }
         // Room for this one and for those already waiting: each needs its download and its FASTA while it unpacks.
         let free = (try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage
@@ -343,21 +348,29 @@ extension AppModel {
         }
         if chosen == nil { setSharedFolder(folder, role: .reference) }
         referenceDownloads.enqueue(entry, into: folder, samtools: tools.samtools) { [weak self] in
-            guard let self else { return }
-            // What waits on it is taken when it ends, so a build asked for while it came (after the tick) is not lost.
-            let pending = self.pendingReferenceActions.removeValue(forKey: entry.id)
-            self.wantedReferences.removeAll { $0.id == entry.id }
-            self.refreshWorkspace()
-            Task { @MainActor in
-                // The workspace reads the folder again in the background: carry on when it has seen the new FASTA.
-                for _ in 0..<40 where !(pending?.ready() ?? true) { try? await Task.sleep(for: .milliseconds(250)) }
-                pending?.then?()
-                // A build ticked for it goes on to its index once the workspace has seen the genome.
-                for _ in 0..<40 where !(self.workspace?.references.contains { $0.fasta.lastPathComponent == entry.fileName } ?? false) {
-                    try? await Task.sleep(for: .milliseconds(250))
-                }
-                self.continuePreparing()
+            self?.genomeCame(entry)
+        }
+    }
+
+    /// A genome is in the folder, downloaded or taken back from the Trash: every kit's work that waited for it goes on, one
+    /// after the other, and a build ticked in Build CRAM goes on to its index.
+    private func genomeCame(_ entry: ReferenceDownload) {
+        // What waits on it is taken when it ends, so a build asked for while it came (after the tick) is not lost.
+        let waiting = pendingReferenceActions.removeValue(forKey: entry.id) ?? []
+        wantedReferences.removeAll { $0.id == entry.id }
+        refreshWorkspace()
+        Task { @MainActor in
+            for one in waiting {
+                // The open kit's page reads the folder again in the background: carry on when it has seen the FASTA.
+                for _ in 0..<40 where one.session == openSessionID && !one.ready() { try? await Task.sleep(for: .milliseconds(250)) }
+                await goOn(in: one.session, one.then)
             }
+        }
+        Task { @MainActor in
+            for _ in 0..<40 where !(openWorkspace?.references.contains { $0.fasta.lastPathComponent == entry.fileName } ?? false) {
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            continuePreparing()
         }
     }
 
@@ -401,13 +414,14 @@ extension AppModel {
         }
         alert.addButton(withTitle: folder == nil ? "Choose Reference Folder…" : "Show Reference Folder")
         alert.addButton(withTitle: "OK")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard answersFirstButton(alert) else { return }
         if let folder { NSWorkspace.shared.activateFileViewerSelecting([folder]) } else { chooseFolder(.reference) }
     }
 }
 
-/// A request waiting for a genome: how to tell it is in the folder, and what to do then.
+/// A request waiting for a genome: the kit it is for, how to tell the genome is in the folder, and what to do then.
 struct PendingReference {
+    let session: UUID?
     let ready: @MainActor () -> Bool
-    let then: (@MainActor () -> Void)?
+    let then: @MainActor () -> Void
 }

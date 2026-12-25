@@ -10,10 +10,100 @@ import Foundation
 public enum LabProvenance {
     public static let factPrefix = "GenACGT-Fact:"
     public static let labHeaderPrefix = "GenACGT-LabHeader:"
+    /// Lines a tool wrote between the lab and GenACGT (22 December 2026, the person: a Wegen kit's header carried WGS
+    /// Extract's realign, `@RG ID:1 SM:WGSE` and its bwa mem, as "the lab's header"; every hand that touched the reads must
+    /// say who it was): `@CO GenACGT-Earlier: WGS Extract · <line>`.
+    public static let earlierPrefix = "GenACGT-Earlier:"
 
     /// A line this module writes: replaced, never doubled, when the card is written again.
     public static func isProvenanceLine<S: StringProtocol>(_ line: S) -> Bool {
-        line.hasPrefix("@CO\t" + factPrefix) || line.hasPrefix("@CO\t" + labHeaderPrefix)
+        line.hasPrefix("@CO\t" + factPrefix) || isCarried(line)
+    }
+
+    /// A carried line of what came before GenACGT: the lab's own, or an earlier tool's.
+    public static func isCarried<S: StringProtocol>(_ line: S) -> Bool {
+        line.hasPrefix("@CO\t" + labHeaderPrefix) || line.hasPrefix("@CO\t" + earlierPrefix)
+    }
+
+    /// Who wrote a header line before GenACGT.
+    public enum Hand: String, Sendable, CaseIterable {
+        case lab = "Lab"
+        case wgsExtract = "WGS Extract"
+        case personal = "the person's own tools"
+    }
+
+    /// The header line a carried line holds (tabs as spaces), without its prefix and its hand.
+    public static func carriedContent(_ line: String) -> String {
+        if line.hasPrefix("@CO\t" + labHeaderPrefix) { return String(line.dropFirst(4 + labHeaderPrefix.count)).trimmingCharacters(in: .whitespaces) }
+        if line.hasPrefix("@CO\t" + earlierPrefix) {
+            let rest = line.dropFirst(4 + earlierPrefix.count).trimmingCharacters(in: .whitespaces)
+            if let dot = rest.range(of: " · ") { return String(rest[dot.upperBound...]) }
+            return rest
+        }
+        return line
+    }
+
+    /// The hand of each line of one header's pre-GenACGT lines. WGS Extract tells itself by its folder in a command
+    /// (WGSExtract…) or by its read group's placeholders (SM WGSE, LB lb); a command run on a Mac (/Users/, Homebrew,
+    /// MacPorts, an external disk) is the person's own, and WGS Extract's when WGS Extract is in the same header (its
+    /// samtools sort and markdup name no WGS Extract folder). Lab pipelines run on Linux servers: the rest is the lab's.
+    public static func hands(_ contents: [String]) -> [Hand] {
+        let wgse = contents.contains(where: isWGSExtractLine)
+        return contents.map { line in
+            if isWGSExtractLine(line) { return .wgsExtract }
+            if isMacCommand(line) { return wgse ? .wgsExtract : .personal }
+            return .lab
+        }
+    }
+
+    static func isWGSExtractLine(_ line: String) -> Bool {
+        if line.contains("WGSExtract") { return true }
+        guard line.hasPrefix("@RG") else { return false }
+        let fields = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+        return fields.contains("SM:WGSE") || fields.contains("LB:lb") && fields.contains("ID:1")
+    }
+
+    static func isMacCommand(_ line: String) -> Bool {
+        guard line.hasPrefix("@PG") else { return false }
+        return ["/Users/", "/opt/homebrew/", "/opt/local/", "/Volumes/", "/Applications/"].contains { line.contains($0) }
+    }
+
+    /// Carried or raw lines written again with their hand: the lab's as `GenACGT-LabHeader`, the others as `GenACGT-Earlier`.
+    static func withHands(_ contents: [String]) -> [String] {
+        zip(contents, hands(contents)).map { content, hand in
+            hand == .lab ? "@CO\t" + labHeaderPrefix + " " + content : "@CO\t" + earlierPrefix + " " + hand.rawValue + " · " + content
+        }
+    }
+
+    /// The tools that realigned the reads before GenACGT: "WGS Extract · BWA-MEM 0.7.17-r1188 · hg38.fa.gz", from the
+    /// first earlier aligner's @PG.
+    public static func earlierAligner(_ carried: [String]) -> (hand: Hand, label: String, fastq: [String])? {
+        let contents = carried.filter(isCarried).map(carriedContent)
+        for (line, hand) in zip(contents, hands(contents)) where hand != .lab && line.hasPrefix("@PG") {
+            let fields = line.split(separator: " ").map(String.init)
+            func tag(_ t: String) -> String? { fields.first { $0.hasPrefix(t + ":") }.map { String($0.dropFirst(t.count + 1)) } }
+            guard let name = tag("PN") ?? tag("ID"), ["bwa", "minibwa", "bwa-mem2", "bwa-mem4", "minimap2", "bowtie2"].contains(name.lowercased()) else { continue }
+            let reference = fields.first { $0.hasSuffix(".fa") || $0.hasSuffix(".fa.gz") || $0.hasSuffix(".fasta") || $0.hasSuffix(".fna") || $0.hasSuffix(".fasta.gz") }
+            let fastq = fields.filter { f in [".fastq.gz", ".fq.gz", ".fastq", ".fq"].contains { f.hasSuffix($0) } }.map { URL(fileURLWithPath: $0).lastPathComponent }
+            let tool = name == "bwa" ? "BWA-MEM" : name
+            let label = [hand.rawValue, [tool, tag("VN")].compactMap { $0 }.joined(separator: " "), reference.map { URL(fileURLWithPath: $0).lastPathComponent }]
+                .compactMap { $0 }.joined(separator: " · ")
+            return (hand, label, fastq)
+        }
+        return nil
+    }
+
+    /// A kit ID from the lab's FASTQ names ("12345678901234_R1.fastq.gz" → 12345678901234): the name without its read and
+    /// lane marks, kept when it has a digit and six characters or more.
+    public static func kitID(fromFASTQNames names: [String]) -> String? {
+        let stems = Set(names.map { name -> String in
+            var stem = name
+            for ext in [".fastq.gz", ".fq.gz", ".fastq", ".fq"] where stem.hasSuffix(ext) { stem = String(stem.dropLast(ext.count)); break }
+            if let mark = stem.firstMatch(of: /([._-](L0?\d))?[._-]R?[12](_001)?$/) { stem = String(stem[..<mark.range.lowerBound]) }
+            return stem
+        })
+        guard stems.count == 1, let stem = stems.first, stem.count >= 6, stem.contains(where: \.isNumber) else { return nil }
+        return stem
     }
 
     /// Whose a fact is, in the words a header reader sees.
@@ -42,15 +132,16 @@ public enum LabProvenance {
     /// held its card six times), so a build of it, or its card written again, keeps one.
     public static func labHeaderLines(fromHeader text: String) -> [String] {
         let lines = text.split(separator: "\n").map(String.init)
-        let carried = lines.filter { $0.hasPrefix("@CO\t" + labHeaderPrefix) }
-        // Carried lines that are themselves one of this app's builds (`isAppBuild`) are not the lab's: dropped.
-        if !carried.isEmpty { return isAppBuild(carried) ? [] : unique(carried) }
+        let carried = lines.filter(isCarried)
+        // Carried lines that are themselves one of this app's builds (`isAppBuild`) are not the lab's: dropped. Each is
+        // given its hand again, so a file carried before the hands were told (WGS Extract's lines as the lab's) says it now.
+        if !carried.isEmpty { return isAppBuild(carried) ? [] : withHands(unique(carried.map(carriedContent))) }
         // A build of this app that carries no lab lines has none to give: its @RG and @PG are the app's own.
         if isAppBuild(lines) { return [] }
-        return unique(lines.filter { line in
+        return withHands(unique(lines.filter { line in
             (line.hasPrefix("@RG\t") || line.hasPrefix("@PG\t") || line.hasPrefix("@CO\t"))
                 && !KitCard.isCardLine(line) && !isProvenanceLine(line)
-        }.map { "@CO\t" + labHeaderPrefix + " " + oneLine($0) })
+        }.map(oneLine)))
     }
 
     /// Reads this app aligned, under any name it has had (6 December 2026: the app's old name left the code on 5 December,
@@ -65,6 +156,13 @@ public enum LabProvenance {
         lines.contains { line in
             let line = String(line)
             if line.contains("/Contents/Resources/BundledResources/bin/samtools fixmate") { return true }
+            // samtools-rs runs every command since 19 December 2026: its fixmate from the bundle's samtools-rs folder; and
+            // since 0.1.8 its minibwa does fixmate itself, leaving one @PG, minibwa's, with --rs-fixmate in its command
+            // (20 December 2026, George's note: the app's aligning is the only place it is used).
+            if line.contains("/Contents/Resources/BundledResources/samtools-rs/bin/samtools fixmate") { return true }
+            if line.hasPrefix("@PG\t"), line.contains("\tID:minibwa"), line.contains("--rs-fixmate") { return true }
+            // bwa-mem4 with the option only GenACGT's build of it has.
+            if line.hasPrefix("@PG\t"), line.contains("\tID:bwa-mem4"), line.contains(BWAMem4.fixmateOption) { return true }
             return line.firstMatch(of: /-H \S*\/[a-z]+-[0-9A-F]{8}\/header\.txt/) != nil
         }
     }
@@ -84,9 +182,9 @@ public enum LabProvenance {
     /// The lab's header lines as the database keeps them for a kit (one text, a line each), so a build from GenACGT's own
     /// FASTQ carries them when the lab's file is not here.
     public static func keptLines(_ text: String?) -> [String] {
-        let lines = unique((text ?? "").split(separator: "\n").map(String.init).filter { $0.hasPrefix("@CO\t" + labHeaderPrefix) })
+        let lines = unique((text ?? "").split(separator: "\n").map(String.init).filter(isCarried))
         // Lines kept from one of the app's own builds are not the lab's (`isAppBuild`): none.
-        return isAppBuild(lines) ? [] : lines
+        return isAppBuild(lines) ? [] : withHands(lines.map(carriedContent))
     }
 
     /// @RG fields from the card: CN the lab (not the placeholder), PM the sequencer, DT the day the lab's files gave.

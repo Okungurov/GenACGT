@@ -63,7 +63,7 @@ public enum ChipQuality {
         // Y: a man's Y SNPs (the chip's haplogroup).
         if s.sex != .female, s.ySites > 0 {
             let yRate = Double(s.yCalled) / Double(s.ySites)
-            add("y", "Y chromosome", s.y.map { "\($0.short) · \(s.yCalled.formatted()) SNPs" } ?? "\(s.yCalled.formatted()) SNPs",
+            add("y", "Y chromosome", s.y.map { "\($0.branch) · \(s.yCalled.formatted()) SNPs" } ?? "\(s.yCalled.formatted()) SNPs",
                 yRate >= 0.9 ? .good : yRate >= 0.5 ? .fair : .poor,
                 "\(s.yCalled.formatted()) of \(s.ySites.formatted()) Y SNPs called: the chip's Y haplogroup is its main branch; the deep one needs a genome or Big Y.")
         }
@@ -87,7 +87,7 @@ public enum ChipQuality {
         let uses = [
             KitQuality.Use(title: "Genealogy", verdict: rate >= 0.93 ? .good : .fair, note: "Its raw data uploads to GEDmatch, MyHeritage, and FTDNA as it is."),
             KitQuality.Use(title: "mtDNA", verdict: s.mt.map { $0.quality >= 0.8 ? .good : .fair } ?? .unknown, note: "From the chip’s mtDNA SNPs: the main branch is sure, the deepest one may not be."),
-            KitQuality.Use(title: "YFull", verdict: .poor, note: "YFull needs a genome (BAM or CRAM), not a chip."),
+            KitQuality.Use(title: "Haplogroup Data", verdict: .poor, note: "YFull and sites like it take a genome (BAM or CRAM), not a chip."),
             KitQuality.Use(title: "Health reports", verdict: .fair, note: "A chip’s calls of rare variants are often wrong: confirm anything important by a genome or a clinical test."),
         ]
         return KitQuality.Report(checks: checks, uses: uses, isFull: true)

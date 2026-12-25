@@ -1,0 +1,4132 @@
+GenACGT's changes to the minibwa of samtools-rs 0.2.3 (George Gaál, MIT): the same output in less time. MIT, as samtools-rs is.
+Applied by scripts/bundle_binaries.sh on the release's commit, 8423fa9; what each part does and what it gave: docs/PERFORMANCE.md.
+
+  bwt.rs, l2b.rs, seed.rs   the index search of a whole batch of reads at once, without branches
+  pe.rs, ll_neon.rs         mate rescue: a window's diagonals from the packed reference, and its scoring on Apple's cores
+  narrow.rs, align.rs       an extension in a band of 16 diagonals, taken only when proven equal to the wide one
+  gpu.rs, mapmain.rs        the GPU's extensions gathered by all threads, only as many as the GPU has room for; phase timers
+
+diff --git a/src/minibwa/align.rs b/src/minibwa/align.rs
+index c1844ea..fdb5c5f 100644
+--- a/src/minibwa/align.rs
++++ b/src/minibwa/align.rs
+@@ -5,6 +5,7 @@ use crate::hit::{cal_mblen, filter_hits, hit_sort, split_hit, Hit, PARENT_TMP_PR
+ use crate::gpu::{D2Task, D2_OUT_N, D2_QLEN_MAX, D2_TLEN_MAX};
+ use crate::ksw2::{self, Ez, KswBuf};
+ use crate::l2b::L2b;
++use crate::narrow;
+ use crate::opt::{Opt, F_EQX, F_METH, F_WRITE_CS, F_WRITE_DS, F_WRITE_MD};
+ use crate::seed::{Anchor, SEED_IGNORE, SEED_LONG_JOIN};
+ use crate::util::{fmadd, fmsub, mb_log2};
+@@ -567,6 +568,15 @@ fn max_bw_from_mm(opt: &Opt, mm: i32) -> i32 {
+     if max1 > max2 { max1 } else { max2 }
+ }
+ 
++/// extd2's answer from a band of 16 diagonals (narrow.rs); false if the call is not one of its kind or not proven there.
++#[allow(clippy::too_many_arguments)]
++fn narrow_band(kb: &mut KswBuf, opt: &Opt, q: &[u8], t: &[u8], w: i32, zdrop: i32, end_bonus: i32, flag: i32, ez: &mut Ez) -> bool {
++    use ksw2::{EZ_EXTZ_ONLY, EZ_REV_CIGAR, EZ_RIGHT};
++    [opt.a, opt.b, opt.q, opt.e, opt.q2, opt.e2] == narrow::SCORING
++        && flag & !(EZ_RIGHT | EZ_REV_CIGAR) == EZ_EXTZ_ONLY
++        && narrow::extend(&mut kb.narrow, q, t, w, zdrop, end_bonus, flag & EZ_RIGHT != 0, flag & EZ_REV_CIGAR != 0, ez)
++}
++
+ /// mb_align_pair: ungapped shortcuts, then ksw_extz2 (affine) or ksw_extd2 (dual affine).
+ #[allow(clippy::too_many_arguments)]
+ fn align_pair(kb: &mut KswBuf, d2: &mut D2Ctx, opt: &Opt, qlen: i32, qseq: &[u8], tlen: i32, tseq: &[u8], mat: &[i8; 25], mut w: i32, end_bonus: i32, zdrop: i32, mut ksw_flag: i32, ez: &mut Ez) {
+@@ -627,7 +637,9 @@ fn align_pair(kb: &mut KswBuf, d2: &mut D2Ctx, opt: &Opt, qlen: i32, qseq: &[u8]
+         ksw2::extz2(kb, qlen, qseq, tlen, tseq, 5, mat, opt.q as i8, opt.e as i8, w, zdrop * opt.a, end_bonus, ksw_flag, ez);
+     } else {
+         let gap = [opt.q as i8, opt.e as i8, opt.q2 as i8, opt.e2 as i8];
+-        if !d2_hook(d2, &qseq[..qlen as usize], &tseq[..tlen as usize], mat, gap, w, zdrop * opt.a, end_bonus, ksw_flag, ez) {
++        if !d2_hook(d2, &qseq[..qlen as usize], &tseq[..tlen as usize], mat, gap, w, zdrop * opt.a, end_bonus, ksw_flag, ez)
++            && !narrow_band(kb, opt, &qseq[..qlen as usize], &tseq[..tlen as usize], w, zdrop * opt.a, end_bonus, ksw_flag, ez)
++        {
+             ksw2::extd2(kb, qlen, qseq, tlen, tseq, 5, mat, opt.q as i8, opt.e as i8, opt.q2 as i8, opt.e2 as i8, w, zdrop * opt.a, end_bonus, ksw_flag, ez);
+         }
+     }
+diff --git a/src/minibwa/bwt.rs b/src/minibwa/bwt.rs
+index 53ef84f..c3fd72e 100644
+--- a/src/minibwa/bwt.rs
++++ b/src/minibwa/bwt.rs
+@@ -143,7 +143,7 @@ impl SaStore {
+     fn read(f: &mut std::fs::File, n: usize, max: u64) -> SaStore {
+         let w = PackedSa::width(max);
+         if w >= 8 {
+-            return SaStore::Wide(read_u64s(f, n));
++            return SaStore::Wide(read_u64s(f, n, 0));
+         }
+         let mut p = PackedSa::with_width(w, n);
+         let mut chunk = vec![0u8; 1 << 20];
+@@ -161,7 +161,7 @@ impl SaStore {
+                     drop(p);
+                     wide.extend(chunk[j * 8..k * 8].chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())));
+                     if got == k * 8 {
+-                        wide.extend_from_slice(&read_u64s(f, n - wide.len()));
++                        wide.extend_from_slice(&read_u64s(f, n - wide.len(), 0));
+                     } else {
+                         wide.resize(n, 0);
+                     }
+@@ -178,6 +178,9 @@ impl SaStore {
+     }
+ }
+ 
++/// Zero words after the BWT of a loaded index (check_padding).
++const PADDING: usize = 4;
++
+ pub fn data_len(len: u64) -> u64 {
+     let bwt_len = len.div_ceil(128) * 4;
+     let occ_len = (len.div_ceil(128) + 1) * 4;
+@@ -225,6 +228,54 @@ fn rank_half(w0: u64, w1: u64, r: u32, cnt: &mut [u64; 4]) {
+     cnt[3] += nt;
+ }
+ 
++/// A symbol word XOR NOT_BASE[c] has both bits of a base set exactly where the base is c.
++const NOT_BASE: [u64; 4] = [!0, 0xaaaa_aaaa_aaaa_aaaa, 0x5555_5555_5555_5555, 0];
++
++/// FIRST[n]: the low bit of each of the first n bases of a half block (two words of 32 bases).
++static FIRST: [[u64; 2]; 64] = {
++    let mut t = [[0u64; 2]; 64];
++    let mut n = 0;
++    while n < 64 {
++        let mut i = 0;
++        while i < n {
++            t[n][i / 32] |= 1 << (i % 32 * 2);
++            i += 1;
++        }
++        n += 1;
++    }
++    t
++};
++
++/// The number of bases c among the first r of the $-removed BWT, without a branch.
++///
++/// # Safety
++/// The whole block of base r is inside d; c < 4.
++#[inline(always)]
++unsafe fn occ(d: *const u64, r: u64, c: usize) -> u64 {
++    // SAFETY: as above; r & 63 < 64.
++    unsafe {
++        let p = d.add((r >> 7 << 3) as usize);
++        let half = r >> 6 & 1;
++        let v = *p.add(c);
++        let w = p.add(4 + 2 * half as usize);
++        let first = FIRST.get_unchecked((r & 63) as usize);
++        let not = *NOT_BASE.get_unchecked(c);
++        #[cfg(target_arch = "aarch64")]
++        let n = {
++            use std::arch::aarch64::*;
++            let t = veorq_u64(vld1q_u64(w), vdupq_n_u64(not));
++            let e = vandq_u64(vandq_u64(t, vshrq_n_u64::<1>(t)), vld1q_u64(first.as_ptr()));
++            vaddvq_u8(vcntq_u8(vreinterpretq_u8_u64(e))) as u64
++        };
++        #[cfg(not(target_arch = "aarch64"))]
++        let n = {
++            let (a, b) = (*w ^ not, *w.add(1) ^ not);
++            ((a & a >> 1 & first[0]).count_ones() + (b & b >> 1 & first[1]).count_ones()) as u64
++        };
++        (v & CNT_MASK) + (v >> CNT_SHIFT) * half + n
++    }
++}
++
+ /// Builds data[] from BWT symbols fed in order (mb_bwt_init_from_raw).
+ pub struct Encoder {
+     data: Vec<u64>,
+@@ -452,45 +503,81 @@ impl Bwt {
+         }
+     }
+ 
++    /// The batch search and the SA walks read a row's block whole, up to row seq_len + 1: load gives data the four
++    /// words this may take past the last count block.
++    fn check_padding(&self) {
++        assert!(self.data.len() as u64 >= ((self.seq_len + 1) >> 7 << 3) + 8, "BWT data without padding");
++    }
++
++    /// inv_psi without a branch, so that many walks fit in the time of one mispredicted jump.
++    ///
++    /// # Safety
++    /// k <= seq_len, check_padding.
++    #[inline(always)]
++    unsafe fn lf(&self, k: u64) -> u64 {
++        let r = k - (k > self.primary) as u64;
++        // SAFETY: r's block is inside data (check_padding), c < 4.
++        let x = unsafe {
++            let w = *self.data.get_unchecked(((r >> 7 << 3) + 4 + ((r & 127) >> 5)) as usize);
++            let c = (w >> ((r & 31) << 1) & 3) as usize;
++            *self.l2.get_unchecked(c) + 1 + occ(self.data.as_ptr(), r, c)
++        };
++        if k == self.primary { 0 } else { x }
++    }
++
+     #[inline(always)]
+     fn sa_batch_in<S: SaGet + ?Sized>(&self, sa: &S, x: &mut [u64], z: &mut Vec<(u64, u64)>) {
+-        let n = x.len();
+-        if n == 0 {
+-            return;
+-        }
++        // Rows walked side by side, topped up as they end: enough that a row's block has come when its turn comes
++        // again, and few enough that the blocks stay in a core's first cache.
++        const WIDTH: usize = 128;
++        self.check_padding();
+         let mask = (1u64 << self.sa_bit) - 1;
+         z.clear();
+-        for (i, &v) in x.iter().enumerate() {
+-            z.push((v, i as u64));
+-            if v & mask == 0 {
+-                prefetch(sa.addr((v >> self.sa_bit) as usize));
+-            } else {
+-                self.block_prefetch(v);
++        z.resize(WIDTH, (0, 0));
++        let mut found = [(0u64, 0u64); 2 * WIDTH];
++        let (mut r, mut nf, mut next, mut step) = (0usize, 0usize, 0usize, 0u64);
++        loop {
++            // x[i] holds minus the step at which row i set out, so that adding the step at which it was found and the
++            // value there makes the SA value
++            for &(k, i) in &found[..nf] {
++                x[i as usize] = x[i as usize].wrapping_add(step).wrapping_add(sa.get((k >> self.sa_bit) as usize));
+             }
+-        }
+-        let mut r = n;
+-        let mut step = 0u64;
+-        while r > 0 {
+-            let r0 = r;
+-            r = 0;
+-            for i in 0..r0 {
+-                let zi = z[i];
+-                if zi.0 & mask == 0 {
+-                    x[zi.1 as usize] = step.wrapping_add(sa.get((zi.0 >> self.sa_bit) as usize));
++            nf = 0;
++            while r < WIDTH && nf < WIDTH / 2 && next < x.len() {
++                let k = x[next];
++                assert!(k <= self.seq_len);
++                if k & mask == 0 {
++                    prefetch(sa.addr((k >> self.sa_bit) as usize));
++                    x[next] = (step + 1).wrapping_neg();
++                    found[nf] = (k, next as u64);
++                    nf += 1;
+                 } else {
+-                    z[r] = zi;
++                    self.block_prefetch(k);
++                    x[next] = step.wrapping_neg();
++                    z[r] = (k, next as u64);
+                     r += 1;
+                 }
++                next += 1;
+             }
+-            for zi in z[..r].iter_mut() {
+-                zi.0 = self.inv_psi(zi.0);
+-                if zi.0 & mask == 0 {
+-                    prefetch(sa.addr((zi.0 >> self.sa_bit) as usize));
+-                } else {
+-                    self.block_prefetch(zi.0);
+-                }
++            if r + nf == 0 {
++                return;
+             }
+             step += 1;
++            let n = r;
++            r = 0;
++            for j in 0..n {
++                // SAFETY: r <= j < n <= WIDTH, nf <= WIDTH / 2 + j, and an LF step stays inside the BWT.
++                unsafe {
++                    let (k, i) = *z.get_unchecked(j);
++                    let k = self.lf(k);
++                    let hit = k & mask == 0;
++                    *z.get_unchecked_mut(r) = (k, i);
++                    r += !hit as usize;
++                    *found.get_unchecked_mut(nf) = (k, i);
++                    nf += hit as usize;
++                    prefetch(if hit { sa.addr((k >> self.sa_bit) as usize) } else { self.block_ptr(k - (k > self.primary) as u64) as *const u8 });
++                }
++            }
+         }
+     }
+ 
+@@ -554,7 +641,7 @@ impl Bwt {
+         for v in &self.l2[1..5] {
+             w.write_all(&v.to_le_bytes())?;
+         }
+-        crate::l2b::write_u64s(&mut w, &self.data)?;
++        crate::l2b::write_u64s(&mut w, &self.data[..data_len(self.seq_len) as usize])?;
+         w.write_all(&self.n_sa.to_le_bytes())?;
+         if self.sa_bit != u32::MAX && self.n_sa > 0 && !self.sa.is_empty() {
+             self.sa.write(&mut w, self.n_sa as usize)?;
+@@ -562,6 +649,19 @@ impl Bwt {
+         w.flush()
+     }
+ 
++    /// What occ reads and the C's index does not hold: PADDING zero words after the BWT (load has made them already), and the
++    /// second-half counts of a last block that is exactly half full, which the encoder writes only with the 65th symbol.
++    fn complete(&mut self) {
++        self.data.resize(data_len(self.seq_len) as usize + PADDING, 0);
++        if self.seq_len & 0x7f == 64 {
++            let b = (self.seq_len >> 7 << 3) as usize;
++            for c in 0..4 {
++                let first = self.data[b + c] & CNT_MASK;
++                self.data[b + c] = first | (self.l2[c + 1] - self.l2[c]).wrapping_sub(first) << CNT_SHIFT;
++            }
++        }
++    }
++
+     /// mb_bwt_load; None when missing, not an .mbw, or the SA size does not fit.
+     pub fn load(path: &[u8]) -> Option<Bwt> {
+         let mut f = std::fs::File::open(crate::util::os(path)).ok()?;
+@@ -583,7 +683,8 @@ impl Bwt {
+             return None;
+         }
+         let dl = data_len(bwt.seq_len) as usize;
+-        bwt.data = read_u64s(&mut f, dl);
++        bwt.data = read_u64s(&mut f, dl, PADDING);
++        bwt.complete();
+         let mut nb = [0u8; 8];
+         read_full(&mut f, &mut nb);
+         bwt.n_sa = u64::from_le_bytes(nb);
+@@ -609,9 +710,9 @@ fn read_full(f: &mut std::fs::File, buf: &mut [u8]) -> usize {
+     off
+ }
+ 
+-/// n little-endian u64s (zeros past the end of a short file, as calloc'ed memory would read).
+-fn read_u64s(f: &mut std::fs::File, n: usize) -> Vec<u64> {
+-    let mut v = vec![0u64; n];
++/// n little-endian u64s (zeros past the end of a short file, as calloc'ed memory would read), then pad zeros.
++fn read_u64s(f: &mut std::fs::File, n: usize, pad: usize) -> Vec<u64> {
++    let mut v = vec![0u64; n + pad];
+     // SAFETY: a u64 slice viewed as bytes (little-endian host).
+     let bytes = unsafe { std::slice::from_raw_parts_mut(v.as_mut_ptr() as *mut u8, n * 8) };
+     read_full(f, bytes);
+@@ -626,78 +727,144 @@ fn read_u64s(f: &mut std::fs::File, n: usize) -> Vec<u64> {
+ /// One SMEM search in a batch (mb_smem_entry_t).
+ #[derive(Clone, Copy)]
+ pub struct SmemEntry {
+-    pub min_len: i32,
+-    pub min_occ: i32,
+-    pub st: i32,
+-    pub en: i32,
+-    pub q: *const u8,
+-    pub v: usize,
+-    stage: i32,
++    q: *const u8,
++    p: Sai,
++    min_len: i32,
++    min_occ: i32,
++    en: i32,
++    /// start of the window, or of the SMEM
+     x: i32,
+     i: i32,
+-    kmer: u32,
+-    p: Sai,
++    v: u32,
++    /// whether q[st..en] has an N
++    n: bool,
+ }
+ 
+ // SAFETY: q points into a query that outlives every smem_batch call using the entry; entries are kept between calls
+ // only as reusable storage.
+ unsafe impl Send for SmemEntry {}
+ 
+-impl Default for SmemEntry {
+-    fn default() -> Self {
+-        SmemEntry { min_len: 0, min_occ: 0, st: 0, en: 0, q: std::ptr::null(), v: 0, stage: 0, x: 0, i: 0, kmer: 0, p: Sai::default() }
++impl SmemEntry {
++    /// The SMEMs of q[st..en] of at least min_len bases and min_occ occurrences, for v[v].
++    pub fn new(min_len: i32, min_occ: i32, st: i32, en: i32, q: &[u8], v: usize) -> Self {
++        let n = q[st as usize..en as usize].iter().fold(0, |m, &c| m.max(c)) > 3;
++        SmemEntry { q: q.as_ptr(), p: Sai::default(), min_len, min_occ, en, x: st, i: 0, v: v as u32, n }
+     }
+ }
+ 
+-impl SmemEntry {
+-    pub fn new(min_len: i32, min_occ: i32, st: i32, en: i32, q: *const u8, v: usize) -> Self {
+-        SmemEntry { min_len, min_occ, st, en, q, v, ..Default::default() }
++/// The searches of a batch that take the same step next.
++struct List {
++    e: Vec<u32>,
++    n: usize,
++}
++
++impl List {
++    /// For a batch of n: a search is on one list at a time, so a list holds n at most; the loops write one more before
++    /// they know whether it stays.
++    fn new(n: usize) -> List {
++        List { e: vec![0; n + 1], n: 0 }
++    }
++    #[inline(always)]
++    fn push(&mut self, e: usize) {
++        self.e[self.n] = e as u32;
++        self.n += 1;
+     }
+ }
+ 
++/// A batch of SMEM searches (mb_bwt_smem_batch). The C takes them round-robin from one queue, a step at a time, so that
++/// a step's block of the BWT, prefetched the turn before, has come when it is needed. Here the searches with the same step
++/// before them form a list and go through it in one loop, which has no jumps to mispredict: the C's queue mixes the steps,
++/// and the processor guessed wrong at almost each of them. A step counts the read's base only, not all four.
++struct Batch<'a> {
++    bwt: &'a Bwt,
++    pac: Option<&'a [u64]>,
++    a: &'a mut [SmemEntry],
++    v: &'a mut [Vec<Sai>],
++    /// the k-mer's interval to look up: of a window, and of the bases before an SMEM's end (<< 1 | which)
++    kmer: List,
++    /// a window: is [x, x + min_len) in the text min_occ times? Extended backward from its end
++    window: List,
++    /// the window was found: extended forward
++    forward: List,
++    /// the SMEM's end was found: back from there, to where the next window starts
++    back: List,
++    /// forward with one occurrence left: the SA walk to its place, the value there, and the text itself
++    walk: List,
++    value: List,
++    text: List,
++    /// the searches that leave a loop
++    out: List,
++    left: usize,
++}
++
+ impl Bwt {
++    /// mb_bwt_smem_batch: the SMEM searches of a[]; each appends its intervals to v[entry.v]. pac: the l2b sequence when
++    /// the BWT's text is it and its reverse complement (the forward passes then read the text past a size-1 interval),
++    /// else None.
++    pub fn smem_batch(&self, pac: Option<&[u64]>, a: &mut [SmemEntry], v: &mut [Vec<Sai>]) {
++        self.check_padding();
++        let n = a.len();
++        let list = || List::new(n);
++        let mut b = Batch { bwt: self, pac, a, v, kmer: list(), window: list(), forward: list(), back: list(), walk: list(), value: list(), text: list(), out: list(), left: n };
++        let mut k0 = list();
++        for e in 0..n {
++            let v = &mut b.v[b.a[e].v as usize];
++            v.reserve(64usize.saturating_sub(v.len()));
++            b.next_window(e);
++        }
++        while b.left > 0 {
++            // the k-mers asked for in the last round, at the end of this one
++            std::mem::swap(&mut k0, &mut b.kmer);
++            b.kmer.n = 0;
++            // what is prefetched for a later step is a list before this one, for the next round
++            b.read_text();
++            b.sa_value();
++            b.sa_walk();
++            b.extend_forward();
++            b.extend_back::<false>();
++            b.extend_back::<true>();
++            b.kmer_interval(&k0);
++        }
++    }
++
++    /// One base c more for the interval of size rows from k: its first row, its size, and how far the interval of the other
++    /// strand moves: the rows of the bases after c, and the row of $ if it is one of these.
++    ///
++    /// # Safety
++    /// 1 <= k, k + size <= seq_len + 1, c < 4, check_padding.
+     #[inline(always)]
+-    fn se_one_step_back(&self, s: &mut SmemEntry) {
+-        let mut ok = [Sai::default(); 4];
+-        // SAFETY: s.i is inside the query.
+-        let c = unsafe { *s.q.add(s.i as usize) } as usize;
+-        debug_assert!(c < 4);
+-        self.extend(&s.p, &mut ok, true);
+-        if (ok[c].size as i64) < s.min_occ as i64 {
+-            s.x = s.i + 1;
+-            s.stage = 1;
+-        } else {
+-            s.p = ok[c];
+-            s.i -= 1;
+-            self.block_prefetch(s.p.x[0]);
+-            self.block_prefetch(s.p.x[0] + s.p.size);
++    unsafe fn extend1(&self, k: u64, size: u64, c: usize) -> (u64, u64, u64) {
++        // SAFETY: as above.
++        unsafe {
++            let d = self.data.as_ptr();
++            let l = k + size;
++            let (dk, dl) = ((k > self.primary) as u64, (l > self.primary) as u64);
++            // the C's rank2a counts the one row of a size-1 interval as a base even when it is the row of $
++            let (rk, rl) = (k - dk, if size == 1 { k - dk + 1 } else { l - dl });
++            let (ck, cl) = (occ(d, rk, c), occ(d, rl, c));
++            let size = cl - ck;
++            // C and A: the others less A; G and T: only T
++            let (o, mask) = *[(0, 0), (0, !0u64), (3, !0), (3, 0)].get_unchecked(c);
++            let other = (occ(d, rl, o) - occ(d, rk, o)) & mask;
++            let after = if c < 2 { rl - rk - size - other } else { other };
++            (*self.l2.get_unchecked(c) + 1 + ck, size, after + dl - dk)
+         }
+     }
+ 
+-    /// se_forward (apple-speed 09857f7, the idea of lh3/minibwa#79): the start of a forward pass, or its next base.
+-    /// With the text at hand (text: the BWT's text is the l2b sequence and its reverse complement), a size-1 interval
+-    /// extends forward by a base iff its one occurrence in the text is followed by that base, so instead of a rank per
+-    /// base the occurrence is found by an SA walk (stages 7 and 8; p.x[1] holds the row, p.info the steps) and the
+-    /// text is read (stage 9). The interval is the same: x[0] does not change in a forward extension of size 1. Only
+-    /// x[1] differs: it ends as the text position, flagged SA_KNOWN so that the anchors do not look it up again.
++    /// extend1 without the other strand
++    ///
++    /// # Safety
++    /// As extend1.
+     #[inline(always)]
+-    fn se_forward(&self, text: bool, s: &mut SmemEntry) {
+-        // SAFETY: s.i < s.en is inside the query.
+-        if text && s.p.size == 1 && s.min_occ == 1 && s.i < s.en && unsafe { *s.q.add(s.i as usize) } < 4 {
+-            let k = s.p.x[0];
+-            s.p.x[1] = k;
+-            s.p.info = 0;
+-            if k & ((1u64 << self.sa_bit) - 1) == 0 {
+-                prefetch(self.sa.addr((k >> self.sa_bit) as usize));
+-                s.stage = 8;
+-            } else {
+-                self.block_prefetch(k);
+-                s.stage = 7;
+-            }
+-        } else {
+-            self.block_prefetch(s.p.x[1]); // prefetch for the forward pass
+-            self.block_prefetch(s.p.x[1] + s.p.size);
+-            s.stage = 4;
++    unsafe fn extend1_only(&self, k: u64, size: u64, c: usize) -> (u64, u64) {
++        // SAFETY: as above.
++        unsafe {
++            let d = self.data.as_ptr();
++            let l = k + size;
++            let rk = k - (k > self.primary) as u64;
++            let rl = if size == 1 { rk + 1 } else { l - (l > self.primary) as u64 };
++            let ck = occ(d, rk, c);
++            (*self.l2.get_unchecked(c) + 1 + ck, occ(d, rl, c) - ck)
+         }
+     }
+ 
+@@ -718,179 +885,295 @@ impl Bwt {
+         }
+     }
+ 
+-    /// se_forward_end: the forward pass can't extend s.p at s.i < s.en: the SMEM is saved and the second backward
+-    /// pass starts.
++    /// The block of row k's rank.
++    #[inline(always)]
++    fn row_block(&self, k: u64) -> *const u64 {
++        self.block_ptr(k - (k > self.primary) as u64)
++    }
++
+     #[inline(always)]
+-    fn se_forward_end(&self, s: &mut SmemEntry, v: &mut [Vec<Sai>]) {
+-        // SAFETY: indices inside the query, as in the C.
++    fn intv_prefetch(&self, k: u64, size: u64) {
++        prefetch(self.row_block(k));
++        prefetch(self.row_block(k + size));
++    }
++}
++
++impl Batch<'_> {
++    /// Stage 1 of the C: the next window without an N of search e, or its end.
++    fn next_window(&mut self, e: usize) {
++        let s = &mut self.a[e];
++        // SAFETY: [x, en) is inside the query.
+         let q = |i: i32| unsafe { *s.q.add(i as usize) };
+-        s.p.info = (s.x as u64) << 32 | s.i as u32 as u64;
+-        v[s.v].push(s.p);
+-        let pre_len = self.pre_len as i32;
+-        if q(s.i) > 3 {
+-            // if N, skip it and move back to stage 1
+-            s.x = s.i + 1;
+-            s.stage = 1;
+-        } else if !self.pre.is_empty() && s.i - s.x - 1 >= pre_len {
+-            s.kmer = 0;
+-            for _ in 0..pre_len {
+-                s.kmer = s.kmer << 2 | q(s.i) as u32;
+-                s.i -= 1;
++        while s.en - s.x >= s.min_len {
++            if s.n && let Some(i) = (s.x..s.x + s.min_len).rev().find(|&i| q(i) > 3) {
++                s.x = i + 1;
++                continue;
+             }
+-            prefetch(self.pre.as_ptr().wrapping_add(s.kmer as usize));
+-            s.stage = 5;
+-        } else {
+-            let c = q(s.i);
++            s.i = s.x + s.min_len - 1;
++            let k = self.bwt.pre_len as i32;
++            if !self.bwt.pre.is_empty() && s.min_len >= k {
++                self.ask_kmer(e, false);
++            } else {
++                self.one_base(e, false);
++            }
++            return;
++        }
++        self.left -= 1;
++    }
++
++    /// The interval of the k-mer that ends at i is asked for.
++    #[inline(always)]
++    fn ask_kmer(&mut self, e: usize, back: bool) {
++        let s = &mut self.a[e];
++        let mut k = 0;
++        for _ in 0..self.bwt.pre_len {
++            // SAFETY: the k-mer is inside the window or the SMEM.
++            k = k << 2 | unsafe { *s.q.add(s.i as usize) } as u64;
+             s.i -= 1;
+-            self.set_intv(c, &mut s.p);
+-            s.stage = 6;
+         }
++        s.p.info = k;
++        prefetch(self.bwt.pre.as_ptr().wrapping_add(k as usize));
++        self.kmer.push(e << 1 | back as usize);
+     }
+ 
+-    /// mb_bwt_smem_batch: the SMEM searches of a[] interleaved through a round-robin queue; each appends its
+-    /// intervals to v[entry.v]. pac: the l2b sequence when the BWT's text is it and its reverse complement (the
+-    /// forward passes then read the text past a size-1 interval), else None.
+-    pub fn smem_batch(&self, pac: Option<&[u64]>, a: &mut [SmemEntry], v: &mut [Vec<Sai>]) {
+-        let n = a.len();
+-        let cap = crate::util::roundup32(n as u32) as usize;
+-        let mut tq = vec![0i32; cap];
+-        let (mut front, mut count) = (0usize, 0usize);
+-        for (i, s) in a.iter_mut().enumerate() {
+-            tq[(count + front) & (cap - 1)] = i as i32;
+-            count += 1;
+-            s.stage = 1;
+-            s.x = s.st;
+-            if v[s.v].capacity() < 64 {
+-                v[s.v].reserve(64 - v[s.v].len());
+-            }
+-        }
+-        let pre_len = self.pre_len as i32;
+-        let has_pre = !self.pre.is_empty();
+-        let text = pac.is_some();
+-        let sa_mask = (1u64 << self.sa_bit) - 1;
+-        while count > 0 {
+-            let idx = tq[front] as usize;
+-            front = (front + 1) & (cap - 1);
+-            count -= 1;
+-            let s = &mut a[idx];
+-            // SAFETY: q[st..en] is the query; every index below stays inside it, as in the C.
+-            let q = |i: i32| unsafe { *s.q.add(i as usize) };
+-            let mut push_back = true;
+-            if s.stage == 1 {
+-                if s.en - s.x < s.min_len {
+-                    continue;
+-                }
+-                let mut xn = -1;
+-                for i in s.x..s.x + s.min_len {
+-                    if q(i) > 3 {
+-                        xn = i;
+-                    }
+-                }
+-                if xn >= 0 {
+-                    s.x = xn + 1;
+-                } else {
+-                    s.i = s.x + s.min_len - 1;
+-                    if has_pre && s.min_len >= pre_len {
+-                        s.kmer = 0;
+-                        for _ in 0..pre_len {
+-                            s.kmer = s.kmer << 2 | q(s.i) as u32;
+-                            s.i -= 1;
+-                        }
+-                        prefetch(self.pre.as_ptr().wrapping_add(s.kmer as usize));
+-                        s.stage = 2;
+-                    } else {
+-                        let c = q(s.i);
+-                        s.i -= 1;
+-                        self.set_intv(c, &mut s.p);
+-                        s.stage = 3;
+-                    }
+-                }
+-            } else if s.stage == 2 || s.stage == 5 {
+-                s.p = self.pre[s.kmer as usize];
+-                if (s.p.size as i64) < s.min_occ as i64 {
+-                    s.i += pre_len;
+-                    let c = q(s.i);
+-                    s.i -= 1;
+-                    self.set_intv(c, &mut s.p);
+-                }
+-                self.block_prefetch(s.p.x[0]);
+-                self.block_prefetch(s.p.x[0] + s.p.size);
+-                s.stage += 1;
+-            } else if s.stage == 3 {
+-                if s.i < s.x {
+-                    s.i = s.x + s.min_len;
+-                    self.se_forward(text, s);
+-                } else {
+-                    self.se_one_step_back(s);
+-                }
+-            } else if s.stage == 4 {
+-                if s.i == s.en {
+-                    s.p.info = (s.x as u64) << 32 | s.i as u32 as u64;
+-                    v[s.v].push(s.p);
+-                    push_back = false;
+-                } else {
+-                    let c = 3 - q(s.i) as i32;
+-                    let mut ok = [Sai::default(); 4];
+-                    if c >= 0 {
+-                        self.extend(&s.p, &mut ok, false);
+-                    }
+-                    if c >= 0 && (ok[c as usize].size as i64) >= s.min_occ as i64 {
+-                        // stay in the forward pass
+-                        s.p = ok[c as usize];
+-                        s.i += 1;
+-                        self.se_forward(text, s);
+-                    } else {
+-                        self.se_forward_end(s, v);
+-                    }
+-                }
+-            } else if s.stage == 6 {
+-                if s.i < s.x + 1 {
+-                    s.x = s.i + 1;
+-                    s.stage = 1;
++    /// The interval of the base at i.
++    fn one_base(&mut self, e: usize, back: bool) {
++        let s = &mut self.a[e];
++        // SAFETY: i is inside the query.
++        self.bwt.set_intv(unsafe { *s.q.add(s.i as usize) }, &mut s.p);
++        s.i -= 1;
++        self.go_back(e, back);
++    }
++
++    /// Search e with an interval goes on backward from i, if there is a base left.
++    #[inline(always)]
++    fn go_back(&mut self, e: usize, back: bool) {
++        let s = &mut self.a[e];
++        if s.i < s.x + back as i32 {
++            if back {
++                s.x = s.i + 1;
++                self.next_window(e);
++            } else {
++                s.i = s.x + s.min_len;
++                self.go_forward(e);
++            }
++            return;
++        }
++        self.bwt.intv_prefetch(s.p.x[0], s.p.size);
++        if back { self.back.push(e) } else { self.window.push(e) }
++    }
++
++    /// Stages 2 and 5: the k-mers' intervals.
++    fn kmer_interval(&mut self, list: &List) {
++        for j in 0..list.n {
++            let e = list.e[j] as usize;
++            let (e, back) = (e >> 1, e & 1 != 0);
++            let s = &mut self.a[e];
++            s.p = self.bwt.pre[s.p.info as usize];
++            if (s.p.size as i64) < s.min_occ as i64 {
++                s.i += self.bwt.pre_len as i32;
++                self.one_base(e, back);
++            } else {
++                self.go_back(e, back);
++            }
++        }
++    }
++
++    /// Stages 3 (WINDOW) and 6: a base back.
++    fn extend_back<const WINDOW: bool>(&mut self) {
++        let b = self.bwt;
++        let list = if WINDOW { &mut self.window } else { &mut self.back };
++        let (a, l, out) = (self.a.as_mut_ptr(), list.e.as_mut_ptr(), self.out.e.as_mut_ptr());
++        let n = list.n;
++        let (mut r, mut m) = (0, 0);
++        for j in 0..n {
++            // SAFETY: the lists hold entries of a, r and m <= j; i is inside the query, whose bases there are no N, and
++            // the interval inside the BWT.
++            unsafe {
++                let e = *l.add(j);
++                let s = &mut *a.add(e as usize);
++                let c = *s.q.add(s.i as usize) as usize;
++                debug_assert!(c < 4);
++                if WINDOW {
++                    let (k, size, other) = b.extend1(s.p.x[0], s.p.size, c);
++                    s.p.x = [k, s.p.x[1] + other];
++                    s.p.size = size;
+                 } else {
+-                    self.se_one_step_back(s);
++                    (s.p.x[0], s.p.size) = b.extend1_only(s.p.x[0], s.p.size, c);
+                 }
+-            } else if s.stage == 7 {
+-                // SA walk of the size-1 interval's row, one step per turn
+-                let k = self.inv_psi(s.p.x[1]);
++                s.i -= 1;
++                let leave = ((s.p.size as i64) < s.min_occ as i64) | (s.i < s.x + !WINDOW as i32);
++                *l.add(r) = e;
++                r += !leave as usize;
++                *out.add(m) = e;
++                m += leave as usize;
++                let (pk, pl) = (b.row_block(s.p.x[0]), b.row_block(s.p.x[0] + s.p.size));
++                prefetch(if leave { l as *const u64 } else { pk });
++                prefetch(if leave { l as *const u64 } else { pl });
++            }
++        }
++        list.n = r;
++        for j in 0..m {
++            let e = self.out.e[j] as usize;
++            let s = &mut self.a[e];
++            if (s.p.size as i64) < s.min_occ as i64 {
++                s.x = s.i + 2; // after the base that was one too many
++                self.next_window(e);
++            } else {
++                self.go_back(e, !WINDOW);
++            }
++        }
++    }
++
++    /// se_forward (apple-speed 09857f7, the idea of lh3/minibwa#79): the start of a forward pass, or its next base.
++    /// With the text at hand (text: the BWT's text is the l2b sequence and its reverse complement), a size-1 interval
++    /// extends forward by a base iff its one occurrence in the text is followed by that base, so instead of a rank per
++    /// base the occurrence is found by an SA walk (p.x[1] holds the row, p.info the steps) and the text is read. The
++    /// interval is the same: x[0] does not change in a forward extension of size 1. Only x[1] differs: it ends as the text
++    /// position, flagged SA_KNOWN so that the anchors do not look it up again.
++    fn go_forward(&mut self, e: usize) {
++        let s = &mut self.a[e];
++        if s.i == s.en {
++            self.last_smem(e);
++        // SAFETY: i < en is inside the query.
++        } else if unsafe { *s.q.add(s.i as usize) } > 3 {
++            self.smem(e);
++        } else if self.pac.is_some() && s.p.size == 1 && s.min_occ == 1 {
++            let k = s.p.x[0];
++            s.p.x[1] = k;
++            s.p.info = 0;
++            if k & ((1u64 << self.bwt.sa_bit) - 1) == 0 {
++                prefetch(self.bwt.sa.addr((k >> self.bwt.sa_bit) as usize));
++                self.value.push(e);
++            } else {
++                prefetch(self.bwt.row_block(k));
++                self.walk.push(e);
++            }
++        } else {
++            self.bwt.intv_prefetch(s.p.x[1], s.p.size);
++            self.forward.push(e);
++        }
++    }
++
++    /// Stage 4: a base forward.
++    fn extend_forward(&mut self) {
++        let b = self.bwt;
++        let text = self.pac.is_some();
++        let (a, l, out) = (self.a.as_mut_ptr(), self.forward.e.as_mut_ptr(), self.out.e.as_mut_ptr());
++        let n = self.forward.n;
++        let (mut r, mut m) = (0, 0);
++        for j in 0..n {
++            // SAFETY: as in extend_back; i < en and its base is no N.
++            unsafe {
++                let e = *l.add(j);
++                let s = &mut *a.add(e as usize);
++                let c = 3 - *s.q.add(s.i as usize) as usize;
++                let (k, size, other) = b.extend1(s.p.x[1], s.p.size, c);
++                let ok = size as i64 >= s.min_occ as i64;
++                s.p.x = if ok { [s.p.x[0] + other, k] } else { s.p.x };
++                s.p.size = if ok { size } else { s.p.size };
++                s.p.info = ok as u64;
++                s.i += ok as i32;
++                let more = s.i < s.en;
++                let next = *s.q.add((s.i - !more as i32) as usize);
++                let stay = ok & more & (next < 4) & !(text & (size == 1) & (s.min_occ == 1));
++                *l.add(r) = e;
++                r += stay as usize;
++                *out.add(m) = e;
++                m += !stay as usize;
++                let (pk, pl) = (b.row_block(k), b.row_block(k + size));
++                prefetch(if stay { pk } else { l as *const u64 });
++                prefetch(if stay { pl } else { l as *const u64 });
++            }
++        }
++        self.forward.n = r;
++        for j in 0..m {
++            let e = self.out.e[j] as usize;
++            if self.a[e].p.info != 0 { self.go_forward(e) } else { self.smem(e) }
++        }
++    }
++
++    /// Search e's SMEM [x, i), the last one.
++    fn last_smem(&mut self, e: usize) {
++        let s = &mut self.a[e];
++        s.p.info = (s.x as u64) << 32 | s.i as u32 as u64;
++        self.v[s.v as usize].push(s.p);
++        self.left -= 1;
++    }
++
++    /// se_forward_end: the forward pass can't extend s.p at i < en: the SMEM is saved and the second backward pass starts.
++    fn smem(&mut self, e: usize) {
++        let s = &mut self.a[e];
++        s.p.info = (s.x as u64) << 32 | s.i as u32 as u64;
++        self.v[s.v as usize].push(s.p);
++        // SAFETY: i < en is inside the query.
++        if unsafe { *s.q.add(s.i as usize) } > 3 {
++            s.x = s.i + 1;
++            self.next_window(e);
++        } else if !self.bwt.pre.is_empty() && s.i - s.x > self.bwt.pre_len as i32 {
++            self.ask_kmer(e, true);
++        } else {
++            self.one_base(e, true);
++        }
++    }
++
++    /// Stage 7: a step of the SA walks.
++    fn sa_walk(&mut self) {
++        let b = self.bwt;
++        let mask = (1u64 << b.sa_bit) - 1;
++        let (a, l, out) = (self.a.as_mut_ptr(), self.walk.e.as_mut_ptr(), self.value.e.as_mut_ptr());
++        let n = self.walk.n;
++        let (mut r, mut m) = (0, self.value.n);
++        for j in 0..n {
++            // SAFETY: as in extend_back.
++            unsafe {
++                let e = *l.add(j);
++                let s = &mut *a.add(e as usize);
++                let k = b.lf(s.p.x[1]);
+                 s.p.x[1] = k;
+                 s.p.info += 1;
+-                if k & sa_mask == 0 {
+-                    prefetch(self.sa.addr((k >> self.sa_bit) as usize));
+-                    s.stage = 8;
+-                } else {
+-                    self.block_prefetch(k);
+-                }
+-            } else if s.stage == 8 {
+-                // the occurrence, as mb_bwt_sa gets it
+-                let pos = s.p.info.wrapping_add(self.sa.at((s.p.x[1] >> self.sa_bit) as usize));
+-                s.p.x[1] = pos | SA_KNOWN; // kept with the SMEM, so that its SA is not looked up again (5f9eaa5)
+-                self.se_text_prefetch(pac.unwrap(), pos + (s.i - s.x) as u64);
+-                s.stage = 9;
+-            } else if s.stage == 9 {
+-                // forward pass on the text
+-                let pac = pac.unwrap();
+-                let mut t = (s.p.x[1] ^ SA_KNOWN) + (s.i - s.x) as u64;
+-                while s.i < s.en && t < self.seq_len {
+-                    if q(s.i) != self.se_text_base(pac, t) {
+-                        break;
+-                    }
+-                    s.i += 1;
+-                    t += 1;
+-                }
+-                if s.i == s.en {
+-                    s.p.info = (s.x as u64) << 32 | s.i as u32 as u64;
+-                    v[s.v].push(s.p);
+-                    push_back = false; // finished
+-                } else {
+-                    self.se_forward_end(s, v);
+-                }
++                let hit = k & mask == 0;
++                *l.add(r) = e;
++                r += !hit as usize;
++                *out.add(m) = e;
++                m += hit as usize;
++                prefetch(if hit { b.sa.addr((k >> b.sa_bit) as usize) } else { b.row_block(k) as *const u8 });
+             }
+-            if push_back {
+-                tq[(count + front) & (cap - 1)] = idx as i32;
+-                count += 1;
++        }
++        self.walk.n = r;
++        self.value.n = m;
++    }
++
++    /// Stage 8: the occurrence, as mb_bwt_sa gets it. It is kept with the SMEM, so that its SA is not looked up again
++    /// (5f9eaa5).
++    fn sa_value(&mut self) {
++        let pac = self.pac.unwrap_or_default();
++        for j in 0..self.value.n {
++            let e = self.value.e[j] as usize;
++            let s = &mut self.a[e];
++            let pos = s.p.info.wrapping_add(self.bwt.sa.at((s.p.x[1] >> self.bwt.sa_bit) as usize));
++            s.p.x[1] = pos | SA_KNOWN;
++            self.bwt.se_text_prefetch(pac, pos + (s.i - s.x) as u64);
++            self.text.push(e);
++        }
++        self.value.n = 0;
++    }
++
++    /// Stage 9: forward on the text.
++    fn read_text(&mut self) {
++        let pac = self.pac.unwrap_or_default();
++        for j in 0..self.text.n {
++            let e = self.text.e[j] as usize;
++            let s = &mut self.a[e];
++            let mut t = (s.p.x[1] ^ SA_KNOWN) + (s.i - s.x) as u64;
++            // SAFETY: i < en is inside the query.
++            while s.i < s.en && t < self.bwt.seq_len && unsafe { *s.q.add(s.i as usize) } == self.bwt.se_text_base(pac, t) {
++                s.i += 1;
++                t += 1;
+             }
++            if s.i == s.en { self.last_smem(e) } else { self.smem(e) }
+         }
++        self.text.n = 0;
+     }
+ }
+ 
+@@ -941,6 +1224,332 @@ mod tests {
+         }
+     }
+ 
++    /// mb_smem_entry_t as the C has it
++    #[derive(Clone, Copy)]
++    struct OldEntry {
++        min_len: i32,
++        min_occ: i32,
++        st: i32,
++        en: i32,
++        q: *const u8,
++        v: usize,
++        stage: i32,
++        x: i32,
++        i: i32,
++        kmer: u32,
++        p: Sai,
++    }
++
++    impl Bwt {
++        #[inline(always)]
++        fn se_one_step_back(&self, s: &mut OldEntry) {
++            let mut ok = [Sai::default(); 4];
++            // SAFETY: s.i is inside the query.
++            let c = unsafe { *s.q.add(s.i as usize) } as usize;
++            debug_assert!(c < 4);
++            self.extend(&s.p, &mut ok, true);
++            if (ok[c].size as i64) < s.min_occ as i64 {
++                s.x = s.i + 1;
++                s.stage = 1;
++            } else {
++                s.p = ok[c];
++                s.i -= 1;
++                self.block_prefetch(s.p.x[0]);
++                self.block_prefetch(s.p.x[0] + s.p.size);
++            }
++        }
++
++        /// se_forward (apple-speed 09857f7, the idea of lh3/minibwa#79): the start of a forward pass, or its next base.
++        /// With the text at hand (text: the BWT's text is the l2b sequence and its reverse complement), a size-1 interval
++        /// extends forward by a base iff its one occurrence in the text is followed by that base, so instead of a rank per
++        /// base the occurrence is found by an SA walk (stages 7 and 8; p.x[1] holds the row, p.info the steps) and the
++        /// text is read (stage 9). The interval is the same: x[0] does not change in a forward extension of size 1. Only
++        /// x[1] differs: it ends as the text position, flagged SA_KNOWN so that the anchors do not look it up again.
++        #[inline(always)]
++        fn se_forward(&self, text: bool, s: &mut OldEntry) {
++            // SAFETY: s.i < s.en is inside the query.
++            if text && s.p.size == 1 && s.min_occ == 1 && s.i < s.en && unsafe { *s.q.add(s.i as usize) } < 4 {
++                let k = s.p.x[0];
++                s.p.x[1] = k;
++                s.p.info = 0;
++                if k & ((1u64 << self.sa_bit) - 1) == 0 {
++                    prefetch(self.sa.addr((k >> self.sa_bit) as usize));
++                    s.stage = 8;
++                } else {
++                    self.block_prefetch(k);
++                    s.stage = 7;
++                }
++            } else {
++                self.block_prefetch(s.p.x[1]); // prefetch for the forward pass
++                self.block_prefetch(s.p.x[1] + s.p.size);
++                s.stage = 4;
++            }
++        }
++
++
++
++        /// se_forward_end: the forward pass can't extend s.p at s.i < s.en: the SMEM is saved and the second backward
++        /// pass starts.
++        #[inline(always)]
++        fn se_forward_end(&self, s: &mut OldEntry, v: &mut [Vec<Sai>]) {
++            // SAFETY: indices inside the query, as in the C.
++            let q = |i: i32| unsafe { *s.q.add(i as usize) };
++            s.p.info = (s.x as u64) << 32 | s.i as u32 as u64;
++            v[s.v].push(s.p);
++            let pre_len = self.pre_len as i32;
++            if q(s.i) > 3 {
++                // if N, skip it and move back to stage 1
++                s.x = s.i + 1;
++                s.stage = 1;
++            } else if !self.pre.is_empty() && s.i - s.x - 1 >= pre_len {
++                s.kmer = 0;
++                for _ in 0..pre_len {
++                    s.kmer = s.kmer << 2 | q(s.i) as u32;
++                    s.i -= 1;
++                }
++                prefetch(self.pre.as_ptr().wrapping_add(s.kmer as usize));
++                s.stage = 5;
++            } else {
++                let c = q(s.i);
++                s.i -= 1;
++                self.set_intv(c, &mut s.p);
++                s.stage = 6;
++            }
++        }
++
++        /// mb_bwt_smem_batch: the SMEM searches of a[] interleaved through a round-robin queue; each appends its
++        /// intervals to v[entry.v]. pac: the l2b sequence when the BWT's text is it and its reverse complement (the
++        /// forward passes then read the text past a size-1 interval), else None.
++        fn smem_batch_c(&self, pac: Option<&[u64]>, a: &mut [OldEntry], v: &mut [Vec<Sai>]) {
++            let n = a.len();
++            let cap = (n as u32).next_power_of_two() as usize;
++            let mut tq = vec![0i32; cap];
++            let (mut front, mut count) = (0usize, 0usize);
++            for (i, s) in a.iter_mut().enumerate() {
++                tq[(count + front) & (cap - 1)] = i as i32;
++                count += 1;
++                s.stage = 1;
++                s.x = s.st;
++                if v[s.v].capacity() < 64 {
++                    v[s.v].reserve(64 - v[s.v].len());
++                }
++            }
++            let pre_len = self.pre_len as i32;
++            let has_pre = !self.pre.is_empty();
++            let text = pac.is_some();
++            let sa_mask = (1u64 << self.sa_bit) - 1;
++            while count > 0 {
++                let idx = tq[front] as usize;
++                front = (front + 1) & (cap - 1);
++                count -= 1;
++                let s = &mut a[idx];
++                // SAFETY: q[st..en] is the query; every index below stays inside it, as in the C.
++                let q = |i: i32| unsafe { *s.q.add(i as usize) };
++                let mut push_back = true;
++                if s.stage == 1 {
++                    if s.en - s.x < s.min_len {
++                        continue;
++                    }
++                    let mut xn = -1;
++                    for i in s.x..s.x + s.min_len {
++                        if q(i) > 3 {
++                            xn = i;
++                        }
++                    }
++                    if xn >= 0 {
++                        s.x = xn + 1;
++                    } else {
++                        s.i = s.x + s.min_len - 1;
++                        if has_pre && s.min_len >= pre_len {
++                            s.kmer = 0;
++                            for _ in 0..pre_len {
++                                s.kmer = s.kmer << 2 | q(s.i) as u32;
++                                s.i -= 1;
++                            }
++                            prefetch(self.pre.as_ptr().wrapping_add(s.kmer as usize));
++                            s.stage = 2;
++                        } else {
++                            let c = q(s.i);
++                            s.i -= 1;
++                            self.set_intv(c, &mut s.p);
++                            s.stage = 3;
++                        }
++                    }
++                } else if s.stage == 2 || s.stage == 5 {
++                    s.p = self.pre[s.kmer as usize];
++                    if (s.p.size as i64) < s.min_occ as i64 {
++                        s.i += pre_len;
++                        let c = q(s.i);
++                        s.i -= 1;
++                        self.set_intv(c, &mut s.p);
++                    }
++                    self.block_prefetch(s.p.x[0]);
++                    self.block_prefetch(s.p.x[0] + s.p.size);
++                    s.stage += 1;
++                } else if s.stage == 3 {
++                    if s.i < s.x {
++                        s.i = s.x + s.min_len;
++                        self.se_forward(text, s);
++                    } else {
++                        self.se_one_step_back(s);
++                    }
++                } else if s.stage == 4 {
++                    if s.i == s.en {
++                        s.p.info = (s.x as u64) << 32 | s.i as u32 as u64;
++                        v[s.v].push(s.p);
++                        push_back = false;
++                    } else {
++                        let c = 3 - q(s.i) as i32;
++                        let mut ok = [Sai::default(); 4];
++                        if c >= 0 {
++                            self.extend(&s.p, &mut ok, false);
++                        }
++                        if c >= 0 && (ok[c as usize].size as i64) >= s.min_occ as i64 {
++                            // stay in the forward pass
++                            s.p = ok[c as usize];
++                            s.i += 1;
++                            self.se_forward(text, s);
++                        } else {
++                            self.se_forward_end(s, v);
++                        }
++                    }
++                } else if s.stage == 6 {
++                    if s.i < s.x + 1 {
++                        s.x = s.i + 1;
++                        s.stage = 1;
++                    } else {
++                        self.se_one_step_back(s);
++                    }
++                } else if s.stage == 7 {
++                    // SA walk of the size-1 interval's row, one step per turn
++                    let k = self.inv_psi(s.p.x[1]);
++                    s.p.x[1] = k;
++                    s.p.info += 1;
++                    if k & sa_mask == 0 {
++                        prefetch(self.sa.addr((k >> self.sa_bit) as usize));
++                        s.stage = 8;
++                    } else {
++                        self.block_prefetch(k);
++                    }
++                } else if s.stage == 8 {
++                    // the occurrence, as mb_bwt_sa gets it
++                    let pos = s.p.info.wrapping_add(self.sa.at((s.p.x[1] >> self.sa_bit) as usize));
++                    s.p.x[1] = pos | SA_KNOWN; // kept with the SMEM, so that its SA is not looked up again (5f9eaa5)
++                    self.se_text_prefetch(pac.unwrap(), pos + (s.i - s.x) as u64);
++                    s.stage = 9;
++                } else if s.stage == 9 {
++                    // forward pass on the text
++                    let pac = pac.unwrap();
++                    let mut t = (s.p.x[1] ^ SA_KNOWN) + (s.i - s.x) as u64;
++                    while s.i < s.en && t < self.seq_len {
++                        if q(s.i) != self.se_text_base(pac, t) {
++                            break;
++                        }
++                        s.i += 1;
++                        t += 1;
++                    }
++                    if s.i == s.en {
++                        s.p.info = (s.x as u64) << 32 | s.i as u32 as u64;
++                        v[s.v].push(s.p);
++                        push_back = false; // finished
++                    } else {
++                        self.se_forward_end(s, v);
++                    }
++                }
++                if push_back {
++                    tq[(count + front) & (cap - 1)] = idx as i32;
++                    count += 1;
++                }
++            }
++        }
++    }
++
++    /// The searches of a batch, a list per step, give the intervals the C's queue gives (smem_batch_c), in any order: small
++    /// genomes with repeats, reads from anywhere in them (also from the start of the text) with substitutions and N, all
++    /// kinds of lengths, occurrences, k-mers and SA densities, with the text at hand and without.
++    #[test]
++    fn batch_matches_c() {
++        let mut st = 5u64;
++        let mut rnd = move |n: u64| crate::util::splitmix64(&mut st) % n;
++        for it in 0..400 {
++            let half = 40 + rnd([60, 400, 3000][it % 3]) as usize;
++            let mut g: Vec<u8> = (0..half).map(|_| rnd([4, 4, 2][it % 3]) as u8).collect();
++            for _ in 0..rnd(6) {
++                // a repeat, a little diverged
++                let len = 1 + rnd(half as u64 / 2) as usize;
++                let (a, b) = (rnd((half - len) as u64 + 1) as usize, rnd((half - len) as u64 + 1) as usize);
++                let c = g[a..a + len].to_vec();
++                g[b..b + len].copy_from_slice(&c);
++                g[b + rnd(len as u64) as usize] = rnd(4) as u8;
++            }
++            let mut l2b = crate::l2b::L2b::default();
++            (l2b.tot_len, l2b.pac) = (half as u64, vec![0; half.div_ceil(32)]);
++            for (i, &c) in g.iter().enumerate() {
++                l2b.pac[i / 32] |= (c as u64) << (i % 32 * 2);
++            }
++            let mut bwt = crate::mbindex::bwt_default(&l2b, rnd(4) as u32);
++            bwt.complete();
++            // count_kmer makes no table of single bases
++            let k = [0, 2, 3, 4, 5][rnd(5) as usize];
++            if k > 0 {
++                bwt.cache(k);
++            }
++            let text: Vec<u8> = g.iter().copied().chain(g.iter().rev().map(|c| 3 - c)).collect();
++            let reads: Vec<Vec<u8>> = (0..1 + rnd(60)).map(|_| {
++                let len = (1 + rnd(150) as usize).min(text.len());
++                let at = [0, rnd((text.len() - len) as u64 + 1), text.len() as u64 - len as u64][rnd(8).clamp(5, 7) as usize - 5] as usize;
++                let mut r = text[at..at + len].to_vec();
++                for _ in 0..rnd(6) {
++                    r[rnd(len as u64) as usize] = rnd(5) as u8;
++                }
++                r
++            }).collect();
++            let (mut a, mut b) = (Vec::new(), Vec::new());
++            for (v, r) in reads.iter().enumerate() {
++                let (min_len, min_occ) = (1 + rnd(25) as i32, 1 + (rnd(2) * rnd(5)) as i32);
++                let st = rnd(1 + r.len() as u64 / 3) as i32;
++                let en = r.len() as i32 - rnd(1 + r.len() as u64 / 3) as i32;
++                a.push(SmemEntry::new(min_len, min_occ, st, en, r, v));
++                b.push(OldEntry { min_len, min_occ, st, en, q: r.as_ptr(), v, stage: 0, x: 0, i: 0, kmer: 0, p: Sai::default() });
++            }
++            for pac in [None, Some(&l2b.pac[..])] {
++                let (mut va, mut vb) = (vec![Vec::new(); reads.len()], vec![Vec::new(); reads.len()]);
++                bwt.smem_batch(pac, &mut a.clone(), &mut va);
++                bwt.smem_batch_c(pac, &mut b.clone(), &mut vb);
++                assert_eq!(va, vb, "genome {it}, {half} bases, k {k}, text {}", pac.is_some());
++            }
++        }
++    }
++
++    /// The SA walks side by side against walking each row alone.
++    #[test]
++    fn sa_batch_matches_walks() {
++        let mut st = 9u64;
++        let mut rnd = move |n: u64| crate::util::splitmix64(&mut st) % n;
++        for len in [5usize, 32, 64, 700, 9_632, 20_000] {
++            for sa_bit in 0..5 {
++                let mut l2b = crate::l2b::L2b::default();
++                (l2b.tot_len, l2b.pac) = (len as u64, (0..len.div_ceil(32)).map(|_| rnd(1 << 62)).collect());
++                let mut bwt = crate::mbindex::bwt_default(&l2b, sa_bit);
++                bwt.complete();
++                for n in [0usize, 1, 7, 100, 1000] {
++                    let rows: Vec<u64> = (0..n).map(|_| 1 + rnd(bwt.seq_len)).collect();
++                    let want: Vec<u64> = rows.iter().map(|&k| {
++                        let (mut k, mut steps) = (k, 0u64);
++                        while k & ((1 << sa_bit) - 1) != 0 {
++                            k = bwt.inv_psi(k);
++                            steps += 1;
++                        }
++                        steps.wrapping_add(bwt.sa.at((k >> sa_bit) as usize))
++                    }).collect();
++                    let mut got = rows.clone();
++                    bwt.sa_batch(&mut got, &mut Vec::new());
++                    assert_eq!(got, want, "{len} bases, every {}th row, {n} rows", 1 << sa_bit);
++                }
++            }
++        }
++    }
++
+     #[test]
+     fn packed_sa_width() {
+         assert_eq!(PackedSa::width(0), 1);
+diff --git a/src/minibwa/gpu.rs b/src/minibwa/gpu.rs
+index 2bb2262..82e3025 100644
+--- a/src/minibwa/gpu.rs
++++ b/src/minibwa/gpu.rs
+@@ -140,6 +140,7 @@ mod imp {
+     use std::ffi::c_void;
+     use std::ptr::NonNull;
+     use std::sync::{Arc, Condvar, Mutex};
++    use std::time::Instant;
+ 
+     const SRC: &str = include_str!("rescue.metal");
+ 
+@@ -325,6 +326,8 @@ mod imp {
+     /// thread waits for each and sends the next. D2Job::wait closes the job: the mapping threads wait only for its
+     /// chunks already sent, and the calls of the others are left to the CPU (D2_LEFT). A slow GPU so takes less of
+     /// the work instead of holding the threads, and no command buffer runs long enough to meet the GPU's timeout.
++    /// Nor is a job given more than the GPU does while the threads are at other work of theirs (FeedState::room):
++    /// the calls at its end are the CPU's from the start, so that neither waits for the other.
+     pub struct D2Gpu {
+         feed: Arc<Feed>,
+         feeder: Option<std::thread::JoinHandle<()>>,
+@@ -340,6 +343,7 @@ mod imp {
+         groups: usize, // threadgroups a chunk runs on: D2_GROUPS, or fewer with SAMTOOLS_RS_GPU_GROUPS (measurements)
+         st: Mutex<FeedState>,
+         cv: Condvar,
++        free: Mutex<Vec<JobBufs>>, // of batches done, for the next ones
+     }
+ 
+     #[derive(Default)]
+@@ -348,6 +352,7 @@ mod imp {
+         jobs: Vec<JobState>, // not closed, or closed with chunks still on the GPU; oldest first
+         inflight: VecDeque<InFlight>,
+         sec_per_cost: f64, // learnt from the chunks done
++        room: f64,         // the work the GPU does until the threads come for a job, learnt from the jobs done; 0: not known yet
+         last_end: f64,     // when the GPU finished the last chunk
+         failed: u32,
+         quit: bool,
+@@ -357,8 +362,11 @@ mod imp {
+     struct JobState {
+         id: u64,
+         bufs: Arc<JobBufs>,
+-        next: usize, // the first call (in ord) not sent
++        next: usize,  // the first call (in ord) not sent
++        limit: usize, // the calls from here on are the CPU's
+         inflight: usize,
++        done: Option<Instant>, // when the GPU had done all up to limit
++        beside: bool,          // begun while the job before was open: the threads had other work until they came for it
+         closed: bool,
+         whole: bool, // sent as one chunk
+         gpu_sec: f64,
+@@ -366,16 +374,60 @@ mod imp {
+         bad: Vec<(usize, usize)>, // ord ranges of chunks that failed
+     }
+ 
++    /// A batch's calls in buffers shared with the GPU, which the mapping threads write (D2Gpu::gather) and the replay
++    /// pass reads too: the calls, their bytes, the order the GPU takes them in, the answers. Kept from batch to batch:
++    /// fresh ones cost a page fault for every 16 KB.
++    #[derive(Default)]
+     struct JobBufs {
+-        tbuf: Shared<Buf>,
+-        sbuf: Shared<Buf>,
+-        obuf: Shared<Buf>,
+-        out: Shared<Buf>,
+-        ord: Vec<u32>,
+-        pre: Vec<f64>, // the kernel's work (d2_cost) of ord[..i]
++        tbuf: Option<Buf>,
++        sbuf: Option<Buf>,
++        obuf: Option<Buf>,
++        out: Option<Buf>,
++        near: Vec<u32>, // the calls by flag and target length: gather's step before the order itself
++        pre: Vec<f64>,  // the kernel's work (d2_cost) of the first k * D2_STEP calls in that order
+         n: usize,
++        l: usize,
++    }
++    // SAFETY: Metal allows its buffers on any thread; gather's threads write parts of their own, and after it the
++    // calls are only read, the answers only once the GPU is done with them.
++    unsafe impl Send for JobBufs {}
++    unsafe impl Sync for JobBufs {}
++
++    /// A chunk ends on a multiple of so many calls.
++    const D2_STEP: usize = 256;
++
++    impl JobBufs {
++        fn start<T>(b: &Option<Buf>) -> *mut T {
++            b.as_ref().map_or(std::ptr::null_mut(), |b| b.contents().as_ptr() as *mut T)
++        }
++
++        /// The kernel's work of the first i calls in the GPU's order; i a multiple of D2_STEP, or n.
++        fn work(&self, i: usize) -> f64 {
++            self.pre[i.div_ceil(D2_STEP)]
++        }
+     }
+ 
++    /// A place several threads write, each element by one of them.
++    struct At<T>(*mut T);
++    unsafe impl<T: Send> Sync for At<T> {}
++    impl<T> At<T> {
++        /// SAFETY: i lies in the array, and no two threads take the same one.
++        unsafe fn at(&self, i: usize) -> *mut T {
++            unsafe { self.0.add(i) }
++        }
++    }
++
++    /// buf, or a new one with room for an eighth more than len bytes.
++    fn grow(device: &ProtocolObject<dyn MTLDevice>, buf: &mut Option<Buf>, len: usize) -> Option<()> {
++        if buf.as_ref().is_some_and(|b| b.length() >= len) { Some(()) } else { ensure(device, buf, len + len / 8) }
++    }
++
++    /// Runs the items 0..n on the mapping threads (mapmain's kt_for).
++    pub type Par<'a> = dyn FnMut(usize, &(dyn Fn(usize) + Sync)) + 'a;
++
++    /// A batch's calls, ready for the GPU.
++    pub struct D2Calls(Arc<JobBufs>);
++
+     struct InFlight {
+         cmd: Shared<Cmd>,
+         job: u64,
+@@ -388,7 +440,7 @@ mod imp {
+     pub struct D2Job {
+         feed: Arc<Feed>,
+         id: u64,
+-        bufs: Arc<JobBufs>,
++        bufs: Option<Arc<JobBufs>>, // Some until it is dropped
+         closed: bool,
+         gpu_sec: f64,
+         share: f64,
+@@ -403,20 +455,35 @@ mod imp {
+     }
+ 
+     impl Feed {
++        /// How many of a job's calls the GPU gets: the work it has room for, and no fewer than its smallest chunk.
++        fn limit(&self, room: f64, b: &JobBufs) -> usize {
++            if room <= 0.0 {
++                return b.n;
++            }
++            // pre[0] is 0, so at least one element is not above room
++            ((b.pre.partition_point(|&c| c <= room) - 1) * D2_STEP).max(self.chunk_min()).min(b.n)
++        }
++
++        /// The fewest calls worth a chunk: four times what runs at once.
++        fn chunk_min(&self) -> usize {
++            (self.groups * (32 / D2_SEG) * 4).next_multiple_of(D2_STEP)
++        }
++
+         /// Sends the next chunk of job ji (with the lock held).
+         fn send(&self, s: &mut FeedState, ji: usize) -> Option<()> {
+             let j = &s.jobs[ji];
+             let b = j.bufs.clone();
+-            let (st, n) = (j.next, b.n);
++            let (st, n) = (j.next, j.limit);
+             let en = if s.chunk_sec <= 0.0 || j.whole {
+                 n
+             } else if s.sec_per_cost > 0.0 {
+-                let target = b.pre[st] + s.chunk_sec / s.sec_per_cost;
+-                b.pre.partition_point(|&c| c < target).max(st + self.groups * (32 / D2_SEG) * 4).min(n)
++                let target = b.work(st) + s.chunk_sec / s.sec_per_cost;
++                (b.pre.partition_point(|&c| c < target) * D2_STEP).max(st + self.chunk_min())
+             } else {
+-                (st + D2_FIRST_CHUNK).min(n)
++                st + D2_FIRST_CHUNK
+             };
+-            let cost = b.pre[en] - b.pre[st];
++            let en = en.next_multiple_of(D2_STEP).min(n);
++            let cost = b.work(en) - b.work(st);
+             let counter = self.device.newBufferWithLength_options(16, shared())?;
+             // SAFETY: the buffer holds 16 bytes, and the GPU has not seen it yet.
+             unsafe { *(counter.contents().as_ptr() as *mut u32) = st as u32 };
+@@ -429,13 +496,13 @@ mod imp {
+             // SAFETY: the buffers match the kernel's arguments; the command buffer keeps them until the GPU is done,
+             // and the job's answers are read only once its chunks are done.
+             unsafe {
+-                enc.setBuffer_offset_atIndex(Some(&b.sbuf.0), 0, 0);
+-                enc.setBuffer_offset_atIndex(Some(&b.tbuf.0), 0, 1);
++                enc.setBuffer_offset_atIndex(b.sbuf.as_deref(), 0, 0);
++                enc.setBuffer_offset_atIndex(b.tbuf.as_deref(), 0, 1);
+                 enc.setBytes_length_atIndex(NonNull::new(params.as_ptr() as *mut c_void).unwrap(), 56, 2);
+-                enc.setBuffer_offset_atIndex(Some(&b.out.0), 0, 3);
++                enc.setBuffer_offset_atIndex(b.out.as_deref(), 0, 3);
+                 enc.setBuffer_offset_atIndex(Some(&self.scratch.0), 0, 4);
+                 enc.setBuffer_offset_atIndex(Some(&counter), 0, 5);
+-                enc.setBuffer_offset_atIndex(Some(&b.obuf.0), 0, 6);
++                enc.setBuffer_offset_atIndex(b.obuf.as_deref(), 0, 6);
+             }
+             enc.dispatchThreadgroups_threadsPerThreadgroup(MTLSize { width: groups, height: 1, depth: 1 }, MTLSize { width: 32, height: 1, depth: 1 });
+             enc.endEncoding();
+@@ -451,7 +518,7 @@ mod imp {
+         /// Fills the GPU with chunks, the oldest jobs' first (with the lock held).
+         fn pump(&self, s: &mut FeedState) {
+             for ji in 0..s.jobs.len() {
+-                while s.failed < D2_FAIL_MAX && s.inflight.len() < self.max_inflight && !s.jobs[ji].closed && s.jobs[ji].next < s.jobs[ji].bufs.n {
++                while s.failed < D2_FAIL_MAX && s.inflight.len() < self.max_inflight && !s.jobs[ji].closed && s.jobs[ji].next < s.jobs[ji].limit {
+                     if self.send(s, ji).is_none() {
+                         s.jobs[ji].closed = true; // no command buffer: the rest of the job to the CPU
+                     }
+@@ -493,6 +560,9 @@ mod imp {
+                             j.gpu_sec += sec;
+                             j.cost_done += x.cost;
+                         }
++                        if j.inflight == 0 && j.next >= j.limit {
++                            j.done = Some(Instant::now());
++                        }
+                     }
+                     self.pump(&mut s);
+                     self.cv.notify_all();
+@@ -546,6 +616,7 @@ mod imp {
+                 groups,
+                 st: Mutex::new(FeedState { chunk_sec: chunk_ms.max(0.0) * 1e-3, ..FeedState::default() }),
+                 cv: Condvar::new(),
++                free: Mutex::new(Vec::new()),
+             });
+             let f = feed.clone();
+             let feeder = std::thread::Builder::new().name("gpu-feeder".into()).spawn(move || f.run()).ok()?;
+@@ -558,58 +629,178 @@ mod imp {
+             self.feed.st.lock().unwrap().chunk_sec = chunk_ms.max(0.0) * 1e-3;
+         }
+ 
++        /// The GPU has room for so much of a job's work (tests).
++        #[cfg(test)]
++        pub fn set_room(&self, room: f64) {
++            self.feed.st.lock().unwrap().room = room;
++        }
++
+         /// False once chunks kept failing: the extension is then left to the CPU.
+         pub fn usable(&self) -> bool {
+             self.feed.st.lock().map_or(false, |s| s.failed < D2_FAIL_MAX)
+         }
+ 
+-        /// Starts the GPU on tasks (with their bytes, seq): None if it cannot.
+-        pub fn submit(&self, tasks: &[super::D2Task], seq: &[u8]) -> Option<D2Job> {
+-            self.submit_as(tasks, seq, false)
+-        }
+-
+-        /// A job sent as one chunk (the waiting threads take every answer): mapmain's with mate rescue on the GPU too.
+-        pub fn submit_whole(&self, tasks: &[super::D2Task], seq: &[u8]) -> Option<D2Job> {
+-            self.submit_as(tasks, seq, true)
+-        }
+-
+-        fn submit_as(&self, tasks: &[super::D2Task], seq: &[u8], whole: bool) -> Option<D2Job> {
+-            let n = tasks.len();
+-            if n == 0 || n > i32::MAX as usize / super::D2_OUT_N || seq.len() > u32::MAX as usize || !self.usable() {
++        /// Gathers a batch's calls from the parts the mapping threads recorded, one after the other (a part's offsets
++        /// count from its own first byte), into buffers the GPU reads, and puts them in the GPU's order: by flag, then
++        /// target and query length, all descending, so that calls of a SIMD-group take the same branches. All of it on
++        /// the mapping threads (par): on one of them it kept the others waiting for a sixth of each batch's time.
++        /// None if the GPU cannot take the batch.
++        pub fn gather(&self, parts: &[(&[super::D2Task], &[u8])], par: &mut Par) -> Option<D2Calls> {
++            use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++            const QMAX: usize = super::D2_QLEN_MAX as usize;
++            const TMAX: usize = super::D2_TLEN_MAX as usize;
++            let n: usize = parts.iter().map(|p| p.0.len()).sum();
++            let l: usize = parts.iter().map(|p| p.1.len()).sum();
++            if n == 0 || n > i32::MAX as usize / super::D2_OUT_N || l > u32::MAX as usize || !self.usable() {
+                 return None;
+             }
++            let mut b = self.feed.free.lock().ok()?.pop().unwrap_or_default();
+             let d = &*self.feed.device;
+-            // by flag, then target and query length, all descending: calls of a SIMD-group take the same branches
+-            let mut ord: Vec<u32> = (0..n as u32).collect();
+-            ord.sort_by(|&a, &b| {
+-                let (x, y) = (&tasks[a as usize], &tasks[b as usize]);
+-                (y.flag, y.tlen, y.qlen).cmp(&(x.flag, x.tlen, x.qlen))
++            grow(d, &mut b.tbuf, n * std::mem::size_of::<super::D2Task>())?;
++            grow(d, &mut b.sbuf, l)?;
++            grow(d, &mut b.obuf, n * 4)?;
++            grow(d, &mut b.out, n * super::D2_OUT_N * 4)?;
++            (b.n, b.l) = (n, l);
++            b.near.resize(n, 0);
++            let (task, seq, near) = (At::<super::D2Task>(JobBufs::start(&b.tbuf)), At::<u8>(JobBufs::start(&b.sbuf)), At(b.near.as_mut_ptr()));
++            let (ord, out) = (At::<u32>(JobBufs::start(&b.obuf)), At::<i32>(JobBufs::start(&b.out)));
++            // each part's first call and first byte
++            let mut at = Vec::with_capacity(parts.len());
++            let (mut c, mut q) = (0, 0);
++            for p in parts {
++                at.push((c, q));
++                (c, q) = (c + p.0.len(), q + p.1.len());
++            }
++            // the calls and bytes copied, every answer "not computed", and the flags in use
++            let seen = [const { AtomicU64::new(0) }; 4];
++            par(parts.len(), &|t| {
++                let ((tasks, bytes), (c0, q0)) = (parts[t], at[t]);
++                let mut f = [0u64; 4];
++                // SAFETY: the buffers hold n calls, answers and l bytes; the part's lie from c0 and q0 on, apart from
++                // the other parts'.
++                unsafe {
++                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), seq.at(q0), bytes.len());
++                    for (i, x) in tasks.iter().enumerate() {
++                        let k = (x.flag & 0xff) as usize;
++                        f[k >> 6] |= 1 << (k & 63);
++                        *task.at(c0 + i) = super::D2Task { q_off: x.q_off + q0 as u32, t_off: x.t_off + q0 as u32, ..*x };
++                        *out.at((c0 + i) * super::D2_OUT_N + 10) = super::D2_LEFT;
++                    }
++                }
++                for (s, f) in seen.iter().zip(f) {
++                    s.fetch_or(f, Relaxed);
++                }
+             });
+-            let mut pre = Vec::with_capacity(n + 1);
+-            pre.push(0.0);
+-            let mut c = 0.0;
+-            for &i in &ord {
+-                c += d2_cost(&tasks[i as usize]);
+-                pre.push(c);
+-            }
+-            // SAFETY: each pointer is readable for its length; Metal copies the bytes before returning.
+-            let (tbuf, sbuf, obuf) = unsafe {
+-                (
+-                    d.newBufferWithBytes_length_options(NonNull::new(tasks.as_ptr() as *mut c_void)?, n * std::mem::size_of::<super::D2Task>(), shared())?,
+-                    d.newBufferWithBytes_length_options(NonNull::new(seq.as_ptr() as *mut c_void)?, seq.len().max(1), shared())?,
+-                    d.newBufferWithBytes_length_options(NonNull::new(ord.as_ptr() as *mut c_void)?, n * 4, shared())?,
+-                )
+-            };
+-            let out = d.newBufferWithLength_options(n * super::D2_OUT_N * 4, shared())?;
+-            let bufs = Arc::new(JobBufs { tbuf: Shared(tbuf), sbuf: Shared(sbuf), obuf: Shared(obuf), out: Shared(out), ord, pre, n });
++            // groups of one flag and target length, in the order wanted: how many calls each part has in each, then
++            // where they go
++            let (mut rank, mut nf) = ([0usize; 256], 0);
++            for f in (0..256).rev() {
++                if seen[f >> 6].load(Relaxed) >> (f & 63) & 1 != 0 {
++                    rank[f] = nf;
++                    nf += 1;
++                }
++            }
++            let ng = nf * (TMAX + 1);
++            let group = |x: &super::D2Task| rank[(x.flag & 0xff) as usize] * (TMAX + 1) + (TMAX - (x.tlen as usize).min(TMAX));
++            let mut cnt = vec![0u32; parts.len() * ng];
++            let cp = At(cnt.as_mut_ptr());
++            par(parts.len(), &|t| {
++                // SAFETY: part t's own counts.
++                let h = unsafe { std::slice::from_raw_parts_mut(cp.at(t * ng), ng) };
++                for x in parts[t].0 {
++                    h[group(x)] += 1;
++                }
++            });
++            let mut first = vec![0usize; ng + 1];
++            let mut s = 0u32;
++            for g in 0..ng {
++                first[g] = s as usize;
++                for t in 0..parts.len() {
++                    let c = std::mem::replace(&mut cnt[t * ng + g], s);
++                    s += c;
++                }
++            }
++            first[ng] = s as usize;
++            let cp = At(cnt.as_mut_ptr());
++            par(parts.len(), &|t| {
++                // SAFETY: part t's own places, which lie in 0..n and are no other part's.
++                let h = unsafe { std::slice::from_raw_parts_mut(cp.at(t * ng), ng) };
++                for (i, x) in parts[t].0.iter().enumerate() {
++                    let p = &mut h[group(x)];
++                    unsafe { *near.at(*p as usize) = (at[t].0 + i) as u32 };
++                    *p += 1;
++                }
++            });
++            // each group by query length
++            par(ng, &|g| {
++                let (st, en) = (first[g], first[g + 1]);
++                if st == en {
++                    return;
++                }
++                // SAFETY: the group's own places st..en; the calls named there are in 0..n and only read here.
++                unsafe {
++                    let calls = std::slice::from_raw_parts(near.at(st), en - st);
++                    let short = |i: u32| QMAX - ((*task.at(i as usize)).qlen as usize).min(QMAX);
++                    let mut to = [0usize; QMAX + 2];
++                    for &i in calls {
++                        to[short(i) + 1] += 1;
++                    }
++                    for k in 0..=QMAX {
++                        to[k + 1] += to[k];
++                    }
++                    for &i in calls {
++                        let p = &mut to[short(i)];
++                        *ord.at(st + *p) = i;
++                        *p += 1;
++                    }
++                }
++            });
++            // the work before each chunk's possible end
++            const RUN: usize = 64;
++            let steps = n.div_ceil(D2_STEP);
++            b.pre.clear();
++            b.pre.resize(steps + 1, 0.0);
++            let pre = At(b.pre.as_mut_ptr());
++            par(steps.div_ceil(RUN), &|r| {
++                for k in r * RUN..((r + 1) * RUN).min(steps) {
++                    // SAFETY: as above; pre has steps + 1 elements.
++                    unsafe { *pre.at(k + 1) = (k * D2_STEP..((k + 1) * D2_STEP).min(n)).map(|i| d2_cost(&*task.at(*ord.at(i) as usize))).sum() };
++                }
++            });
++            for k in 0..steps {
++                b.pre[k + 1] += b.pre[k];
++            }
++            Some(D2Calls(Arc::new(b)))
++        }
++
++        /// Starts the GPU on a batch's calls: None if it cannot. whole: as one chunk (the waiting threads take every
++        /// answer), mapmain's with mate rescue on the GPU too.
++        pub fn start(&self, calls: D2Calls, whole: bool) -> Option<D2Job> {
++            let bufs = calls.0;
+             let mut s = self.feed.st.lock().ok()?;
+             let id = s.next_id;
+             s.next_id += 1;
+-            s.jobs.push(JobState { id, bufs: bufs.clone(), next: 0, inflight: 0, closed: false, whole, gpu_sec: 0.0, cost_done: 0.0, bad: Vec::new() });
++            let limit = if whole { bufs.n } else { self.feed.limit(s.room, &bufs) };
++            let beside = !s.jobs.is_empty();
++            s.jobs.push(JobState { id, bufs: bufs.clone(), next: 0, limit, inflight: 0, done: None, beside, closed: false, whole, gpu_sec: 0.0, cost_done: 0.0, bad: Vec::new() });
+             self.feed.pump(&mut s);
+             self.feed.cv.notify_all();
+             drop(s);
+-            Some(D2Job { feed: self.feed.clone(), id, bufs, closed: false, gpu_sec: 0.0, share: 0.0 })
++            Some(D2Job { feed: self.feed.clone(), id, bufs: Some(bufs), closed: false, gpu_sec: 0.0, share: 0.0 })
++        }
++
++        /// The calls of one part, gathered here and started.
++        #[cfg(test)]
++        pub fn submit(&self, tasks: &[super::D2Task], seq: &[u8]) -> Option<D2Job> {
++            let calls = self.gather(&[(tasks, seq)], &mut |n, f| (0..n).for_each(f))?;
++            self.start(calls, false)
++        }
++
++        /// The GPU's order of a batch's calls.
++        #[cfg(test)]
++        pub fn order(calls: &D2Calls) -> Vec<u32> {
++            // SAFETY: gather wrote n of them.
++            unsafe { std::slice::from_raw_parts(JobBufs::start::<u32>(&calls.0.obuf), calls.0.n).to_vec() }
+         }
+     }
+ 
+@@ -626,6 +817,15 @@ mod imp {
+     }
+ 
+     impl D2Job {
++        /// The job's calls and their bytes, where the GPU reads them.
++        pub fn calls(&self) -> (&[super::D2Task], &[u8]) {
++            match &self.bufs {
++                // SAFETY: gather wrote n calls and l bytes, and nothing writes them until the job is dropped.
++                Some(b) => unsafe { (std::slice::from_raw_parts(JobBufs::start(&b.tbuf), b.n), std::slice::from_raw_parts(JobBufs::start(&b.sbuf), b.l)) },
++                None => (&[], &[]),
++            }
++        }
++
+         /// The GPU's time on the job (after wait).
+         pub fn gpu_secs(&self) -> f64 {
+             self.gpu_sec
+@@ -636,19 +836,33 @@ mod imp {
+             self.share
+         }
+ 
++        /// The kernel's work of all the job's calls.
++        #[cfg(test)]
++        pub fn work(&self) -> f64 {
++            self.bufs.as_ref().map_or(0.0, |b| b.work(b.n))
++        }
++
+         /// Closes the job (if all is false) and waits for its chunks on the GPU: D2_OUT_N int32 per task, in the
+-        /// tasks' order, n_cigar D2_LEFT for the calls the GPU did not compute. all: waits for every chunk.
++        /// tasks' order, n_cigar D2_LEFT for the calls the GPU did not compute. all: every call to the GPU, and waits
++        /// for every chunk.
+         fn finish(&mut self, all: bool) -> Option<&[i32]> {
+             if self.closed {
+                 return None;
+             }
+             self.closed = true;
++            let t0 = Instant::now();
+             let f = &*self.feed;
+             let mut s = f.st.lock().ok()?;
++            if all {
++                let ji = s.jobs.iter().position(|j| j.id == self.id)?;
++                s.jobs[ji].limit = s.jobs[ji].bufs.n;
++                f.pump(&mut s);
++                f.cv.notify_all();
++            }
+             loop {
+                 let ji = s.jobs.iter().position(|j| j.id == self.id)?;
+                 let j = &mut s.jobs[ji];
+-                if !all || j.next >= self.bufs.n || j.closed {
++                if !all || j.next >= j.limit || j.closed {
+                     j.closed = true;
+                 }
+                 if j.closed && j.inflight == 0 {
+@@ -661,18 +875,26 @@ mod imp {
+             }
+             let ji = s.jobs.iter().position(|j| j.id == self.id)?;
+             let j = s.jobs.remove(ji);
++            if !all && j.beside && !j.whole && j.bad.is_empty() && j.gpu_sec > 0.0 {
++                // how long the threads waited for the GPU, or (below 0) it for them, in work of its own: two hundredths
++                // less than what fits, as a wait costs all the threads
++                let late = j.done.filter(|&d| d < t0).map_or_else(|| t0.elapsed().as_secs_f64(), |d| -(t0 - d).as_secs_f64());
++                let room = 0.98 * j.cost_done * (1.0 - late / j.gpu_sec).max(0.0);
++                s.room = if s.room > 0.0 { 0.5 * (s.room + room) } else { room };
++            }
+             f.pump(&mut s); // the next job's turn
+             drop(s);
+-            let b = &*self.bufs;
+-            let out = b.out.0.contents().as_ptr() as *mut i32;
+-            for (st, en) in std::iter::once((j.next, b.n)).chain(j.bad.iter().copied()) {
+-                for &i in &b.ord[st..en] {
+-                    // SAFETY: no chunk of this job is on the GPU; i < n.
+-                    unsafe { *out.add(i as usize * super::D2_OUT_N + 10) = super::D2_LEFT };
++            let b = &**self.bufs.as_ref()?;
++            let (out, ord) = (JobBufs::start::<i32>(&b.out), JobBufs::start::<u32>(&b.obuf));
++            // the calls not sent still have the D2_LEFT gather gave them; a chunk that failed may have written some
++            for &(st, en) in &j.bad {
++                for k in st..en {
++                    // SAFETY: no chunk of this job is on the GPU; k < n, and so is the call there.
++                    unsafe { *out.add(*ord.add(k) as usize * super::D2_OUT_N + 10) = super::D2_LEFT };
+                 }
+             }
+             self.gpu_sec = j.gpu_sec;
+-            self.share = if b.pre[b.n] > 0.0 { j.cost_done / b.pre[b.n] } else { 1.0 };
++            self.share = if b.work(b.n) > 0.0 { j.cost_done / b.work(b.n) } else { 1.0 };
+             // SAFETY: the kernel wrote n answers (or D2_LEFT), and no chunk of this job is on the GPU.
+             Some(unsafe { std::slice::from_raw_parts(out as *const i32, b.n * super::D2_OUT_N) })
+         }
+@@ -694,6 +916,12 @@ mod imp {
+             if !self.closed {
+                 let _ = self.finish(false);
+             }
++            // no chunk of the job is on the GPU any more: its buffers for a later batch
++            if let (Some(b), Ok(mut free)) = (self.bufs.take().and_then(Arc::into_inner), self.feed.free.lock()) {
++                if free.len() < 3 {
++                    free.push(b);
++                }
++            }
+         }
+     }
+ 
+@@ -747,15 +975,17 @@ mod imp {
+ 
+     pub struct D2Gpu;
+     pub struct D2Job;
++    pub struct D2Calls;
++    pub type Par<'a> = dyn FnMut(usize, &(dyn Fn(usize) + Sync)) + 'a;
+ 
+     impl D2Gpu {
+         pub fn new(_mat: &[i8; 25], _q: i32, _e: i32, _q2: i32, _e2: i32) -> Option<D2Gpu> {
+             None
+         }
+-        pub fn submit_whole(&self, _tasks: &[super::D2Task], _seq: &[u8]) -> Option<D2Job> {
++        pub fn gather(&self, _parts: &[(&[super::D2Task], &[u8])], _par: &mut Par) -> Option<D2Calls> {
+             None
+         }
+-        pub fn submit(&self, _tasks: &[super::D2Task], _seq: &[u8]) -> Option<D2Job> {
++        pub fn start(&self, _calls: D2Calls, _whole: bool) -> Option<D2Job> {
+             None
+         }
+         pub fn usable(&self) -> bool {
+@@ -771,6 +1001,9 @@ mod imp {
+         pub fn wait_all(&mut self) -> Option<&[i32]> {
+             None
+         }
++        pub fn calls(&self) -> (&[super::D2Task], &[u8]) {
++            (&[], &[])
++        }
+         pub fn gpu_secs(&self) -> f64 {
+             0.0
+         }
+@@ -780,7 +1013,7 @@ mod imp {
+     }
+ }
+ 
+-pub use imp::{Arena, D2Gpu, D2Job, Gpu, Job};
++pub use imp::{Arena, D2Calls, D2Gpu, D2Job, Gpu, Job};
+ 
+ #[cfg(all(test, target_os = "macos"))]
+ mod tests {
+@@ -978,6 +1211,133 @@ mod tests {
+         drop(job);
+     }
+ 
++    /// A job gets as much as the GPU does while the threads are at other work: with room for a third of it the GPU
++    /// computes the first third and leaves the rest, whose room then follows the time the threads take to come.
++    #[test]
++    fn gpu_extd2_room() {
++        let mut s = 0x7007_u64;
++        let mut mat = [0i8; 25];
++        ksw2::gen_nt4_mat(&mut mat, 2, 8, 0, 1, 0);
++        let Some(gpu) = D2Gpu::new(&mat, 12, 2, 23, 1) else {
++            eprintln!("no Metal device: the GPU test does nothing");
++            return;
++        };
++        let (mut tasks, mut seq) = (Vec::new(), Vec::new());
++        for _ in 0..60_000 {
++            let (qs, ts, w, zdrop, eb, flag) = ext_call(&mut s);
++            let off = seq.len() as u32;
++            tasks.push(D2Task { q_off: off, t_off: off + qs.len() as u32, qlen: qs.len() as u16, tlen: ts.len() as u16, w: w as i16, zdrop: zdrop as i16, end_bonus: eb as i16, flag: flag as u16 });
++            seq.extend_from_slice(&qs);
++            seq.extend_from_slice(&ts);
++        }
++        let left = |out: &[i32]| (0..tasks.len()).filter(|&k| out[k * D2_OUT_N + 10] == D2_LEFT).count();
++        let mut job = gpu.submit(&tasks, &seq).expect("submit");
++        let all: Vec<i32> = job.wait_all().expect("the GPU failed").to_vec();
++        assert_eq!(left(&all), 0);
++        let work = job.work();
++        drop(job);
++        gpu.set_chunk_ms(0.0); // what the job gets is one chunk, which wait takes whole
++        gpu.set_room(work / 3.0);
++        let mut job = gpu.submit(&tasks, &seq).expect("submit");
++        let out = job.wait().expect("the GPU failed");
++        for k in 0..tasks.len() {
++            let r = k * D2_OUT_N..(k + 1) * D2_OUT_N;
++            if out[r.start + 10] != D2_LEFT {
++                let n = 11 + out[r.start + 10].max(0) as usize;
++                assert_eq!(out[r.clone()][..n], all[r][..n], "call {k}");
++            }
++        }
++        let n = left(out);
++        assert!(n > tasks.len() / 3, "{n} left");
++        assert!(job.share() <= 1.0 / 3.0 && job.share() > 0.25, "share {}", job.share());
++        drop(job);
++        // threads that come at once leave no room, late ones room for everything
++        for (sleep, few) in [(0, true), (400, false)] {
++            // each job begun beside the one before, as the batches do: a job alone teaches nothing
++            let (mut share, mut before) = (0.0, gpu.submit(&tasks, &seq).expect("submit"));
++            for _ in 0..8 {
++                let job = gpu.submit(&tasks, &seq).expect("submit");
++                std::thread::sleep(std::time::Duration::from_millis(sleep));
++                before.wait().expect("the GPU failed");
++                share = before.share();
++                before = job;
++            }
++            eprintln!("the threads come after {sleep} ms: the GPU's share {share:.3}");
++            assert!(if few { share < 0.3 } else { share > 0.999 }, "{sleep} ms: share {share}");
++        }
++    }
++
++    /// Calls gathered from the parts of several threads, twice through the same buffers: the order is by flag, target
++    /// and query length with every call in it once, and call k has the answer of the k-th call of the parts in turn.
++    #[test]
++    fn gpu_extd2_parts() {
++        let mut s = 0x9a27_u64;
++        let mut mat = [0i8; 25];
++        ksw2::gen_nt4_mat(&mut mat, 2, 8, 0, 1, 0);
++        let (q, e, q2, e2) = (12i8, 2i8, 23i8, 1i8);
++        let Some(gpu) = D2Gpu::new(&mat, q as i32, e as i32, q2 as i32, e2 as i32) else {
++            eprintln!("no Metal device: the GPU test does nothing");
++            return;
++        };
++        let (mut kb, mut ez) = (ksw2::KswBuf::default(), ksw2::Ez::default());
++        for sizes in [&[3000usize, 0, 1, 5000, 700][..], &[10, 2000, 0], &[4000, 4000, 4000, 4000]] {
++            let mut calls = Vec::new();
++            let parts: Vec<(Vec<D2Task>, Vec<u8>)> = sizes
++                .iter()
++                .map(|&n| {
++                    let (mut tasks, mut seq) = (Vec::new(), Vec::new());
++                    for _ in 0..n {
++                        let (qs, ts, w, zdrop, eb, flag) = ext_call(&mut s);
++                        let off = seq.len() as u32;
++                        tasks.push(D2Task { q_off: off, t_off: off + qs.len() as u32, qlen: qs.len() as u16, tlen: ts.len() as u16, w: w as i16, zdrop: zdrop as i16, end_bonus: eb as i16, flag: flag as u16 });
++                        seq.extend_from_slice(&qs);
++                        seq.extend_from_slice(&ts);
++                        calls.push((qs, ts, w, zdrop, eb, flag));
++                    }
++                    (tasks, seq)
++                })
++                .collect();
++            let refs: Vec<(&[D2Task], &[u8])> = parts.iter().map(|p| (&p.0[..], &p.1[..])).collect();
++            let gathered = gpu
++                .gather(&refs, &mut |n, f| {
++                    let next = std::sync::atomic::AtomicUsize::new(0);
++                    std::thread::scope(|sc| {
++                        for _ in 0..4 {
++                            sc.spawn(|| {
++                                loop {
++                                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++                                    if i >= n {
++                                        break;
++                                    }
++                                    f(i);
++                                }
++                            });
++                        }
++                    });
++                })
++                .expect("gather");
++            let ord = D2Gpu::order(&gathered);
++            let key = |i: u32| (calls[i as usize].5 as u16, calls[i as usize].1.len(), calls[i as usize].0.len());
++            assert!(ord.windows(2).all(|w| key(w[0]) >= key(w[1])), "the order");
++            let mut all = ord.clone();
++            all.sort_unstable();
++            assert!(all.iter().enumerate().all(|(i, &x)| i as u32 == x) && all.len() == calls.len(), "every call once");
++            let mut job = gpu.start(gathered, false).expect("start");
++            {
++                let (tasks, seq) = job.calls();
++                for (t, c) in tasks.iter().zip(&calls) {
++                    assert_eq!((&seq[t.q_off as usize..][..t.qlen as usize], &seq[t.t_off as usize..][..t.tlen as usize]), (&c.0[..], &c.1[..]));
++                }
++            }
++            let out = job.wait_all().expect("the GPU failed");
++            for (k, (qs, ts, w, zdrop, eb, flag)) in calls.iter().enumerate() {
++                ksw2::extd2(&mut kb, qs.len() as i32, qs, ts.len() as i32, ts, 5, &mat, q, e, q2, e2, *w, *zdrop, *eb, *flag, &mut ez);
++                let o = &out[k * D2_OUT_N..(k + 1) * D2_OUT_N];
++                assert_eq!((o[0], o[8], o[10] < 0), (ez.max as i32, ez.score, ez.cigar.len() > D2_CIGAR_MAX), "call {k}");
++            }
++        }
++    }
++
+     /// Random rescue calls, in batches through one arena that has to grow: the GPU gives ksw2::ll_u8_core's score,
+     /// te, qe, score2 and te2, with the defaults' scoring (pe.rs matesw_scoring) and another.
+     #[test]
+diff --git a/src/minibwa/ksw2.rs b/src/minibwa/ksw2.rs
+index 14cfdfc..0b1136c 100644
+--- a/src/minibwa/ksw2.rs
++++ b/src/minibwa/ksw2.rs
+@@ -168,6 +168,9 @@ pub struct KswBuf {
+     h: Vec<i32>,
+     p: Vec<u8>,
+     off: Vec<i32>,
++    #[cfg(target_arch = "aarch64")]
++    pub(crate) ll: crate::ll_neon::LlBuf,
++    pub(crate) narrow: Box<crate::narrow::Buf>,
+ }
+ 
+ #[inline(always)]
+@@ -1059,7 +1062,7 @@ pub fn ll_i16(q: &mut LlQuery, tlen: i32, target: &[u8], gapo: i32, gape: i32, q
+     r.score
+ }
+ 
+-fn push_b(b: &mut Vec<u64>, imax: i32, i: i32) {
++pub fn push_b(b: &mut Vec<u64>, imax: i32, i: i32) {
+     let n_b = b.len();
+     if n_b == 0 || (b[n_b - 1] as i32) + 1 != i {
+         b.push((imax as u64) << 32 | i as u32 as u64);
+diff --git a/src/minibwa/l2b.rs b/src/minibwa/l2b.rs
+index 4ea4bac..0e2a048 100644
+--- a/src/minibwa/l2b.rs
++++ b/src/minibwa/l2b.rs
+@@ -26,6 +26,43 @@ pub struct L2b {
+     pub pac: Vec<u64>,
+     pub ambi: Vec<Intv>,
+     pub mask: Vec<Intv>,
++    maps: Maps,
++}
++
++/// Two small maps over the bases that settle most of pos2cid's and getambi's binary searches in one look each (a read
++/// makes dozens of both); made by load, and without them the searches run as in the C.
++#[derive(Default)]
++struct Maps {
++    /// Bit b: an ambiguous base lies in the 2^AMBI_BITS bases from b << AMBI_BITS.
++    ambi: Vec<u64>,
++    /// The contig of base b << CTG_BITS, and the last contig at the end.
++    ctg: Vec<u32>,
++}
++
++const AMBI_BITS: u32 = 15;
++const CTG_BITS: u32 = 20;
++
++impl Maps {
++    fn new(tot_len: u64, ambi: &[Intv], ctg: &[Ctg]) -> Maps {
++        let mut m = Maps { ambi: vec![0; ((tot_len >> AMBI_BITS >> 6) + 1) as usize], ctg: Vec::new() };
++        for v in ambi.iter().filter(|v| v.st < v.en) {
++            for b in v.st >> AMBI_BITS..=(v.en - 1) >> AMBI_BITS {
++                match m.ambi.get_mut((b >> 6) as usize) {
++                    Some(w) => *w |= 1 << (b & 63),
++                    None => return Maps::default(), // an interval past the sequence (a damaged index)
++                }
++            }
++        }
++        let mut k = 0usize;
++        for b in 0..=tot_len >> CTG_BITS {
++            while k + 1 < ctg.len() && ctg[k].off + ctg[k].len <= b << CTG_BITS {
++                k += 1;
++            }
++            m.ctg.push(k as u32);
++        }
++        m.ctg.push(ctg.len().saturating_sub(1) as u32);
++        m
++    }
+ }
+ 
+ #[inline(always)]
+@@ -41,7 +78,11 @@ impl L2b {
+     }
+ 
+     fn pos2cid(&self, s: i64, len: i64, cst: &mut i64) -> i64 {
+-        let (mut lo, mut hi) = (0i64, self.ctg.len() as i64);
++        let b = (s >> CTG_BITS) as usize;
++        let (mut lo, mut hi) = match self.maps.ctg.get(b..b + 2) {
++            Some(m) => (m[0] as i64, m[1] as i64 + 1),
++            None => (0i64, self.ctg.len() as i64),
++        };
+         while lo < hi {
+             let mid = (lo + hi) / 2;
+             let c = &self.ctg[mid as usize];
+@@ -73,6 +114,14 @@ impl L2b {
+         self.pos2cid(s, (en - st) as i64, cst)
+     }
+ 
++    /// Whether the map shows that bases [st, en) of the whole sequence hold no ambiguous one.
++    #[inline(always)]
++    pub fn no_ambi(&self, st: u64, en: u64) -> bool {
++        st < en
++            && (st >> AMBI_BITS..=(en - 1) >> AMBI_BITS)
++                .all(|b| self.maps.ambi.get((b >> 6) as usize).is_some_and(|w| w >> (b & 63) & 1 == 0))
++    }
++
+     /// l2b_getambi: the first ambiguous interval overlapping [st,en) of contig tid and their count.
+     pub fn getambi(&self, tid: i64, mut st: i64, mut en: i64, n_ambi: &mut i32) -> i64 {
+         *n_ambi = 0;
+@@ -134,6 +183,9 @@ impl L2b {
+         let (gst, gnd) = (st + off, en + off);
+         if gnd > gst {
+             get_bases(&self.pac, gst as u64, &mut seq[..(gnd - gst) as usize]);
++            if self.no_ambi(gst as u64, gnd as u64) {
++                return gnd - gst;
++            }
+         }
+         let mut n_ambi = 0;
+         let aid = self.getambi(tid, gst - off, gnd - off, &mut n_ambi);
+@@ -160,7 +212,7 @@ impl L2b {
+ }
+ 
+ /// 2-bit bases [st, st+out.len()) of pac, a word at a time.
+-fn get_bases(pac: &[u64], st: u64, out: &mut [u8]) {
++pub fn get_bases(pac: &[u64], st: u64, out: &mut [u8]) {
+     let mut i = st;
+     let mut k = 0usize;
+     let n = out.len();
+@@ -395,6 +447,7 @@ impl L2b {
+         if pn as u64 != len_name || pc as u64 != len_comm {
+             return None;
+         }
++        l2b.maps = Maps::new(tot_len, &l2b.ambi, &l2b.ctg);
+         Some(l2b)
+     }
+ 
+@@ -459,4 +512,61 @@ mod tests {
+             }
+         }
+     }
++
++    /// The maps change no answer: contigs of all sizes (also empty ones), ambiguous intervals of all sizes, looked up
++    /// with the maps and without.
++    #[test]
++    fn maps_change_no_answer() {
++        let mut st = 11u64;
++        let mut rnd = move |n: u64| crate::util::splitmix64(&mut st) % n;
++        for it in 0..60 {
++            let mut l2b = L2b::default();
++            for _ in 0..1 + rnd(40) {
++                let len = [0, rnd(300), rnd(40_000), rnd(3_000_000)][rnd(4) as usize];
++                l2b.ctg.push(Ctg { name: Vec::new(), comm: None, len, off: l2b.tot_len });
++                l2b.tot_len += len;
++            }
++            l2b.ctg.push(Ctg { name: Vec::new(), comm: None, len: 5000, off: l2b.tot_len });
++            l2b.tot_len += 5000;
++            let mut p = 0u64;
++            loop {
++                let a = p + 1 + rnd(1_500_000 >> (it % 8));
++                let e = a + 1 + [0, rnd(100), rnd(100_000)][rnd(3) as usize];
++                if e > l2b.tot_len {
++                    break;
++                }
++                l2b.ambi.push(Intv { st: a, en: e });
++                p = e;
++            }
++            l2b.pac = (0..l2b.tot_len / 32 + 2).map(|_| rnd(u64::MAX)).collect();
++            let maps = Maps::new(l2b.tot_len, &l2b.ambi, &l2b.ctg);
++            for _ in 0..4000 {
++                // around contig and interval ends as often as anywhere
++                let at = match rnd(3) {
++                    0 => l2b.ctg[rnd(l2b.ctg.len() as u64) as usize].off,
++                    1 if !l2b.ambi.is_empty() => l2b.ambi[rnd(l2b.ambi.len() as u64) as usize].en,
++                    _ => rnd(l2b.tot_len),
++                };
++                let s = (at + rnd(400)).saturating_sub(200).min(l2b.tot_len - 1);
++                let len = 1 + rnd(400);
++                let rev = rnd(2) == 1;
++                let (q0, q1) = if rev { (2 * l2b.tot_len - (s + len).min(l2b.tot_len), 2 * l2b.tot_len - s) } else { (s, s + len) };
++                let mut got = Vec::new();
++                for with in [false, true] {
++                    l2b.maps = if with { Maps { ambi: maps.ambi.clone(), ctg: maps.ctg.clone() } } else { Maps::default() };
++                    let (mut cst, mut r) = (-1, -1);
++                    let c = l2b.intv2cid(q0, q1, &mut cst, &mut r);
++                    let tid = rnd_tid(&l2b, s);
++                    let b = s as i64 - l2b.ctg[tid].off as i64;
++                    let mut seq = vec![9u8; len as usize];
++                    let n = l2b.getseq(tid as i64, b, b + len as i64, &mut seq);
++                    got.push((c, cst, r, n, seq));
++                }
++                assert_eq!(got[0], got[1], "it {it} s {s} len {len} rev {rev}");
++            }
++        }
++        fn rnd_tid(l2b: &L2b, s: u64) -> usize {
++            l2b.ctg.iter().position(|c| c.off <= s && s < c.off + c.len).unwrap()
++        }
++    }
+ }
+diff --git a/src/minibwa/ll_neon.rs b/src/minibwa/ll_neon.rs
+new file mode 100644
+index 0000000..7940b5d
+--- /dev/null
++++ b/src/minibwa/ll_neon.rs
+@@ -0,0 +1,499 @@
++//! Mate rescue's local Smith-Waterman for Apple's cores: ksw2::ll_u8_core's answers byte for byte, in the same striped
++//! layout, in a fraction of the time. Three things make the difference:
++//!
++//! - Most of a rescue window has nothing to do with the read. While every score is at most the price of a gap's first
++//!   base, no gap can open, so a cell is its diagonal neighbour plus the match, and the diagonals do not depend on one
++//!   another: rows go four at a time with one addition a cell. The first higher score sends the rows it is in through the
++//!   full recurrence, which goes on until no gap is open and the scores are low again.
++//! - The full recurrence waits for F two cells at a time: a gap opened from a cell F itself gave is never the better
++//!   one, so F's chain needs only the scores without it. What F carries from one lane into the next is added up at once
++//!   and laid over the row in one more pass, instead of a loop that goes round until nothing changes.
++//! - The caller says which score it needs. A window that cannot reach it with the rows it has left is given up there.
++//!
++//! Scores are kept as value - 128, so that one signed saturating addition both adds and stops at zero.
++
++use crate::ksw2::LlRst;
++use core::arch::aarch64::*;
++
++/// Rows the gapless pass takes at a time.
++const R: usize = 4;
++
++/// One thread's buffers, and the profile of the last query (a read's windows come one after another).
++#[derive(Default)]
++pub struct LlBuf {
++    q: Vec<u8>,
++    mat: Vec<i8>,
++    slen: usize,
++    prof: Vec<V16>,
++    h: Vec<V16>,
++    hn: Vec<V16>,
++    e: Vec<V16>,
++    hmax: Vec<V16>,
++    live: Vec<V16>,
++    loud: Vec<V16>,
++    b: Vec<u64>,
++}
++
++#[repr(C, align(16))]
++#[derive(Clone, Copy)]
++struct V16([i8; 16]);
++const Z: V16 = V16([-128; 16]);
++
++impl LlBuf {
++    /// The query's striped profile; kept when the query and the scoring are the last ones.
++    fn prepare(&mut self, q: &[u8], mat: &[i8; 25]) {
++        if self.q == q && self.mat == mat {
++            return;
++        }
++        let slen = q.len().div_ceil(16);
++        self.q.clear();
++        self.q.extend_from_slice(q);
++        self.mat.clear();
++        self.mat.extend_from_slice(mat);
++        if self.slen != slen {
++            self.slen = slen;
++            self.prof = vec![Z; slen * 5];
++            self.h = vec![Z; slen];
++            self.hn = vec![Z; slen];
++            self.e = vec![Z; slen];
++            self.hmax = vec![Z; slen];
++            self.live = vec![Z; slen];
++            self.loud = vec![Z; slen];
++        }
++        for j in 0..slen {
++            let mut s = [5u8; 16];
++            for (k, x) in s.iter_mut().enumerate() {
++                if let Some(&c) = q.get(j + k * slen) {
++                    *x = c;
++                }
++            }
++            for a in 0..5 {
++                let mut row = [-1i8; 16];
++                row[..5].copy_from_slice(&mat[a * 5..a * 5 + 5]);
++                // SAFETY: plain vectors of 16 bytes.
++                unsafe {
++                    let v = vqtbl1q_s8(vld1q_s8(row.as_ptr()), vld1q_u8(s.as_ptr()));
++                    vst1q_s8(self.prof[a * slen + j].0.as_mut_ptr(), v);
++                }
++            }
++        }
++    }
++}
++
++#[inline(always)]
++unsafe fn at(p: *const V16, i: usize) -> int8x16_t {
++    unsafe { *(p.add(i) as *const int8x16_t) }
++}
++
++#[inline(always)]
++unsafe fn put(p: *mut V16, i: usize, v: int8x16_t) {
++    unsafe { *(p.add(i) as *mut int8x16_t) = v }
++}
++
++/// ksw2::ll_u8_core with LL_SUBO, for callers that throw away every score under `need`: such a window's answer is any
++/// score under `need`, everything else is the same. None when the scoring or the lengths are outside what this can do.
++pub fn ll_u8(buf: &mut LlBuf, q: &[u8], t: &[u8], mat: &[i8; 25], gapo: i32, gape: i32, minsc: i32, need: i32) -> Option<LlRst> {
++    let slen = q.len().div_ceil(16);
++    let oe = gapo + gape;
++    let (hi, lo) = (*mat.iter().max().unwrap() as i32, *mat.iter().min().unwrap() as i32);
++    let most = q.len().min(t.len()) as i32 * hi;
++    if slen <= R || hi < 1 || lo >= 0 || most - lo >= 255 || gape < 1 || gapo < 1 || oe > 127 || slen as i32 * gape > 31 || minsc <= oe || need <= oe {
++        return None;
++    }
++    if most < need {
++        return Some(LlRst { score: 0, te: -1, qe: -1, score2: -1, te2: -1 });
++    }
++    buf.prepare(q, mat);
++    // SAFETY: prof has 5 * slen vectors (target bases are 0..=4, checked in debug), the rest slen each.
++    unsafe {
++        debug_assert!(t.iter().all(|&c| c < 5));
++        let Some((score, te, qe)) = reach(buf, t, hi, oe, gape, need) else {
++            return Some(LlRst { score: 0, te: -1, qe: -1, score2: -1, te2: -1 });
++        };
++        let mut r = LlRst { score, te, qe, score2: -1, te2: -1 };
++        // the second best ends more than d rows from the best: with no such rows after it, those before it are enough
++        let d = (score + hi - 1) / hi;
++        let rows = if te + d + 1 >= t.len() as i32 { te - d + 1 } else { t.len() as i32 };
++        if rows * hi >= minsc {
++            second(buf, &t[..rows as usize], oe, gape, minsc);
++            for &x in &buf.b {
++                let at = x as i32;
++                if (at < te - d || at > te + d) && ((x >> 32) as i32) > r.score2 {
++                    r.score2 = (x >> 32) as i32;
++                    r.te2 = at;
++                }
++            }
++        }
++        Some(r)
++    }
++}
++
++/// Does the window hold an alignment with a score of `need` or more, and if so the best one's score and end (te, qe).
++/// A cell counts only while the bases the read has left could still bring its score to `need`, so gaps matter only on
++/// the few cells that have lost little so far; everything else goes through the gapless pass.
++unsafe fn reach(buf: &mut LlBuf, t: &[u8], hi: i32, oe: i32, gape: i32, need: i32) -> Option<(i32, i32, i32)> {
++    unsafe {
++        let (slen, tlen, qlen) = (buf.slen, t.len(), buf.q.len() as i32);
++        let z = vdupq_n_s8(-128);
++        // per column: the lowest E that can still matter less one, and the lowest H that opens a gap worth having or is a
++        // hit less one (both - 128)
++        for j in 0..slen {
++            let (mut a, mut b) = ([127i8; 16], [127i8; 16]);
++            for k in 0..16 {
++                let c = (j + k * slen) as i32;
++                if c < qlen {
++                    let live = (need - (qlen - 1 - c) * hi).max(1);
++                    a[k] = (live - 1 - 128) as i8;
++                    b[k] = ((oe + live).min(need) - 1 - 128) as i8;
++                }
++            }
++            buf.live[j] = V16(a);
++            buf.loud[j] = V16(b);
++        }
++        buf.h.fill(Z);
++        let prof = buf.prof.as_ptr();
++        let (live, loud) = (buf.live.as_ptr(), buf.loud.as_ptr());
++        let (mut h, mut hn) = (buf.h.as_mut_ptr(), buf.hn.as_mut_ptr());
++        let (e, hmax) = (buf.e.as_mut_ptr(), buf.hmax.as_mut_ptr());
++        let (voe, vge, vge2) = (vdupq_n_s8(oe as i8), vdupq_n_s8(gape as i8), vdupq_n_s8(2 * gape as i8));
++        let s1 = vdupq_n_s8((slen as i32 * gape) as i8);
++        let s2 = vdupq_n_s8((slen as i32 * gape * 2) as i8);
++        let s4 = vdupq_n_s8((slen as i32 * gape * 4) as i8);
++        let (mut gmax, mut te) = (need - 1, -1i32);
++        let mut i = 0usize;
++        'rows: while i < tlen {
++            while i + R <= tlen {
++                let p: [*const V16; R] = core::array::from_fn(|k| prof.add(*t.get_unchecked(i + k) as usize * slen));
++                let mut m = [vdupq_n_u8(0); R];
++                for j in 0..slen - R {
++                    let mut x = at(h, j);
++                    for k in 0..R {
++                        x = vqaddq_s8(x, at(p[k], j + 1 + k));
++                        m[k] = vorrq_u8(m[k], vcgtq_s8(x, at(loud, j + 1 + k)));
++                    }
++                    put(hn, j + R, x);
++                }
++                for w in 0..R {
++                    let mut x = at(h, slen - R + w);
++                    for k in 0..R - 1 - w {
++                        x = vqaddq_s8(x, at(p[k], slen - R + w + 1 + k));
++                        m[k] = vorrq_u8(m[k], vcgtq_s8(x, at(loud, slen - R + w + 1 + k)));
++                    }
++                    x = vextq_s8::<15>(z, x);
++                    for k in R - 1 - w..R {
++                        x = vqaddq_s8(x, at(p[k], k + w + 1 - R));
++                        m[k] = vorrq_u8(m[k], vcgtq_s8(x, at(loud, k + w + 1 - R)));
++                    }
++                    put(hn, w, x);
++                }
++                let m = vorrq_u8(vorrq_u8(m[0], m[1]), vorrq_u8(m[2], m[3]));
++                if vmaxvq_u8(m) != 0 {
++                    break;
++                }
++                std::mem::swap(&mut h, &mut hn);
++                i += R;
++            }
++            for j in 0..slen {
++                put(e, j, z);
++            }
++            while i < tlen {
++                let p = prof.add(*t.get_unchecked(i) as usize * slen);
++                let (mut f, mut mx, mut on) = (z, z, vdupq_n_u8(0));
++                let mut d = vextq_s8::<15>(z, at(h, slen - 1));
++                let mut j = 0;
++                while j + 1 < slen {
++                    let a0 = vqaddq_s8(d, at(p, j));
++                    let a1 = vqaddq_s8(at(h, j), at(p, j + 1));
++                    d = at(h, j + 1);
++                    let (e0, e1) = (at(e, j), at(e, j + 1));
++                    let (h0, h1) = (vmaxq_s8(a0, e0), vmaxq_s8(a1, e1));
++                    let (t0, t1) = (vqsubq_s8(h0, voe), vqsubq_s8(h1, voe));
++                    let f1 = vmaxq_s8(vqsubq_s8(f, vge), t0);
++                    let (h0, h1) = (vmaxq_s8(h0, f), vmaxq_s8(h1, f1));
++                    f = vmaxq_s8(vqsubq_s8(f, vge2), vmaxq_s8(vqsubq_s8(t0, vge), t1));
++                    mx = vmaxq_s8(mx, vmaxq_s8(h0, h1));
++                    put(h, j, h0);
++                    put(h, j + 1, h1);
++                    let e0 = vmaxq_s8(vqsubq_s8(e0, vge), vqsubq_s8(h0, voe));
++                    let e1 = vmaxq_s8(vqsubq_s8(e1, vge), vqsubq_s8(h1, voe));
++                    put(e, j, e0);
++                    put(e, j + 1, e1);
++                    on = vorrq_u8(on, vorrq_u8(vcgtq_s8(e0, at(live, j)), vcgtq_s8(e1, at(live, j + 1))));
++                    j += 2;
++                }
++                if j < slen {
++                    let e0 = at(e, j);
++                    let h0 = vmaxq_s8(vqaddq_s8(d, at(p, j)), e0);
++                    let t0 = vqsubq_s8(h0, voe);
++                    let h0 = vmaxq_s8(h0, f);
++                    f = vmaxq_s8(vqsubq_s8(f, vge), t0);
++                    mx = vmaxq_s8(mx, h0);
++                    put(h, j, h0);
++                    let e0 = vmaxq_s8(vqsubq_s8(e0, vge), vqsubq_s8(h0, voe));
++                    put(e, j, e0);
++                    on = vorrq_u8(on, vcgtq_s8(e0, at(live, j)));
++                }
++                let mut c = vextq_s8::<15>(z, f);
++                if vmaxvq_u8(vcgtq_s8(c, at(live, 0))) != 0 {
++                    c = vmaxq_s8(c, vqsubq_s8(vextq_s8::<15>(z, c), s1));
++                    c = vmaxq_s8(c, vqsubq_s8(vextq_s8::<14>(z, c), s2));
++                    c = vmaxq_s8(c, vqsubq_s8(vextq_s8::<12>(z, c), s4));
++                    c = vmaxq_s8(c, vqsubq_s8(vqsubq_s8(vextq_s8::<8>(z, c), s4), s4));
++                    for j in 0..slen {
++                        put(h, j, vmaxq_s8(at(h, j), c));
++                        c = vqsubq_s8(c, vge);
++                    }
++                }
++                let imax = vmaxvq_s8(mx) as i32 + 128;
++                if imax > gmax {
++                    gmax = imax;
++                    te = i as i32;
++                    core::ptr::copy_nonoverlapping(h, hmax, slen);
++                }
++                i += 1;
++                if vmaxvq_u8(on) == 0 && i + R <= tlen {
++                    continue 'rows;
++                }
++            }
++        }
++        if te < 0 {
++            return None;
++        }
++        Some((gmax, te, first(hmax, slen, gmax)))
++    }
++}
++
++/// The first of the read's positions with the score `best` in a row.
++unsafe fn first(h: *const V16, slen: usize, best: i32) -> i32 {
++    unsafe {
++        let best = vdupq_n_s8((best - 128) as i8);
++        let mut qe = usize::MAX;
++        for j in 0..slen {
++            let eq = vceqq_s8(at(h, j), best);
++            let bits = vget_lane_u64::<0>(vreinterpret_u64_u8(vshrn_n_u16::<4>(vreinterpretq_u16_u8(eq))));
++            if bits != 0 {
++                qe = qe.min(j + (bits.trailing_zeros() / 4) as usize * slen);
++            }
++        }
++        qe as i32
++    }
++}
++
++/// The rows with a score of `minsc` or more, as ksw2::push_b keeps them, into buf.b.
++unsafe fn second(buf: &mut LlBuf, t: &[u8], oe: i32, gape: i32, minsc: i32) {
++    unsafe {
++        let slen = buf.slen;
++        let tlen = t.len();
++        buf.h.fill(Z);
++        buf.e.fill(Z);
++        buf.b.clear();
++        let prof = buf.prof.as_ptr();
++        let (mut h, mut hn) = (buf.h.as_mut_ptr(), buf.hn.as_mut_ptr());
++        let e = buf.e.as_mut_ptr();
++        let z = vdupq_n_s8(-128);
++        let (voe, vge, vge2) = (vdupq_n_s8(oe as i8), vdupq_n_s8(gape as i8), vdupq_n_s8(2 * gape as i8));
++        let s1 = vdupq_n_s8((slen as i32 * gape) as i8);
++        let s2 = vdupq_n_s8((slen as i32 * gape * 2) as i8);
++        let s4 = vdupq_n_s8((slen as i32 * gape * 4) as i8);
++        let quiet = (oe - 128) as i8;
++        let mut i = 0usize;
++        'rows: while i < tlen {
++            // no gap can open: R rows at a time along the diagonals
++            while i + R <= tlen {
++                let p: [*const V16; R] = core::array::from_fn(|k| prof.add(*t.get_unchecked(i + k) as usize * slen));
++                let mut m = [z; R];
++                for j in 0..slen - R {
++                    let mut x = at(h, j);
++                    for k in 0..R {
++                        x = vqaddq_s8(x, at(p[k], j + 1 + k));
++                        m[k] = vmaxq_s8(m[k], x);
++                    }
++                    put(hn, j + R, x);
++                }
++                for w in 0..R {
++                    // the diagonals that pass from one lane into the next in these rows
++                    let mut x = at(h, slen - R + w);
++                    for k in 0..R - 1 - w {
++                        x = vqaddq_s8(x, at(p[k], slen - R + w + 1 + k));
++                        m[k] = vmaxq_s8(m[k], x);
++                    }
++                    x = vextq_s8::<15>(z, x);
++                    for k in R - 1 - w..R {
++                        x = vqaddq_s8(x, at(p[k], k + w + 1 - R));
++                        m[k] = vmaxq_s8(m[k], x);
++                    }
++                    put(hn, w, x);
++                }
++                let m = vmaxq_s8(vmaxq_s8(m[0], m[1]), vmaxq_s8(m[2], m[3]));
++                if vmaxvq_s8(m) > quiet {
++                    break;
++                }
++                std::mem::swap(&mut h, &mut hn);
++                i += R;
++            }
++            // the full recurrence, row by row, until no gap is open and the scores are low again
++            let mut open = 0i32; // the highest E
++            while i < tlen {
++                let p = prof.add(*t.get_unchecked(i) as usize * slen);
++                let (mut f, mut mx) = (z, z);
++                let mut d = vextq_s8::<15>(z, at(h, slen - 1));
++                let mut j = 0;
++                while j + 1 < slen {
++                    let a0 = vqaddq_s8(d, at(p, j));
++                    let a1 = vqaddq_s8(at(h, j), at(p, j + 1));
++                    d = at(h, j + 1);
++                    let (e0, e1) = (at(e, j), at(e, j + 1));
++                    let (h0, h1) = (vmaxq_s8(a0, e0), vmaxq_s8(a1, e1));
++                    let (t0, t1) = (vqsubq_s8(h0, voe), vqsubq_s8(h1, voe));
++                    let f1 = vmaxq_s8(vqsubq_s8(f, vge), t0);
++                    let (h0, h1) = (vmaxq_s8(h0, f), vmaxq_s8(h1, f1));
++                    f = vmaxq_s8(vqsubq_s8(f, vge2), vmaxq_s8(vqsubq_s8(t0, vge), t1));
++                    mx = vmaxq_s8(mx, vmaxq_s8(h0, h1));
++                    put(h, j, h0);
++                    put(h, j + 1, h1);
++                    put(e, j, vmaxq_s8(vqsubq_s8(e0, vge), vqsubq_s8(h0, voe)));
++                    put(e, j + 1, vmaxq_s8(vqsubq_s8(e1, vge), vqsubq_s8(h1, voe)));
++                    j += 2;
++                }
++                if j < slen {
++                    let e0 = at(e, j);
++                    let h0 = vmaxq_s8(vqaddq_s8(d, at(p, j)), e0);
++                    let t0 = vqsubq_s8(h0, voe);
++                    let h0 = vmaxq_s8(h0, f);
++                    f = vmaxq_s8(vqsubq_s8(f, vge), t0);
++                    mx = vmaxq_s8(mx, h0);
++                    put(h, j, h0);
++                    put(e, j, vmaxq_s8(vqsubq_s8(e0, vge), vqsubq_s8(h0, voe)));
++                }
++                // F into the next lanes: from the lane before, from the two before, the four and the eight
++                let mut c = vextq_s8::<15>(z, f);
++                if vmaxvq_s8(c) > -128 {
++                    c = vmaxq_s8(c, vqsubq_s8(vextq_s8::<15>(z, c), s1));
++                    c = vmaxq_s8(c, vqsubq_s8(vextq_s8::<14>(z, c), s2));
++                    c = vmaxq_s8(c, vqsubq_s8(vextq_s8::<12>(z, c), s4));
++                    c = vmaxq_s8(c, vqsubq_s8(vqsubq_s8(vextq_s8::<8>(z, c), s4), s4));
++                    for j in 0..slen {
++                        put(h, j, vmaxq_s8(at(h, j), c));
++                        c = vqsubq_s8(c, vge);
++                    }
++                }
++                let imax = vmaxvq_s8(mx) as i32 + 128;
++                if imax >= minsc {
++                    crate::ksw2::push_b(&mut buf.b, imax, i as i32);
++                }
++                i += 1;
++                open = (open - gape).max(imax - oe);
++                if open <= 0 && i + R <= tlen {
++                    continue 'rows;
++                }
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use crate::ksw2::{gen_nt4_mat, ll_qinit, ll_u8_core, LL_SUBO};
++    use super::*;
++
++    fn same(a: &LlRst, b: &LlRst, need: i32) -> bool {
++        if b.score < need { a.score < need } else { (a.score, a.te, a.qe, a.score2, a.te2) == (b.score, b.te, b.qe, b.score2, b.te2) }
++    }
++
++    fn old(q: &[u8], t: &[u8], mat: &[i8; 25], o: i32, e: i32, minsc: i32) -> LlRst {
++        let mut qp = ll_qinit(1, q.len() as i32, q, 5, mat);
++        ll_u8_core(&mut qp, t.len() as i32, t, o, e, LL_SUBO | minsc)
++    }
++
++    /// Windows with the read in them once, twice or in pieces, with changes, gaps, repeats and unknown bases.
++    #[test]
++    fn matches_ll_u8_core() {
++        let mut s = 11u64;
++        let mut rng = |n: usize| (crate::util::splitmix64(&mut s) % n as u64) as usize;
++        let mut buf = LlBuf::default();
++        let (mut done, mut high) = (0, 0);
++        for it in 0..60_000 {
++            let mut mat = [0i8; 25];
++            let (a, b, o, e) = [(1, 4, 6, 1), (1, 4, 6, 1), (1, 2, 3, 1), (2, 5, 9, 2)][it % 4];
++            gen_nt4_mat(&mut mat, a, b, 0, 1, 0);
++            let ql = [150, 151, 100, 65 + rng(180), 65 + rng(180)][rng(5)];
++            let tl = [300, 1175, ql + rng(900), 1 + rng(400)][rng(4)];
++            let letters = [4, 4, 2, 1][rng(4)] as usize;
++            let mut q: Vec<u8> = (0..ql).map(|_| rng(4) as u8).collect();
++            if rng(4) == 0 {
++                let unit = 1 + rng(6);
++                for i in unit..ql {
++                    if rng(12) != 0 { q[i] = q[i - unit]; }
++                }
++            }
++            let mut t: Vec<u8> = (0..tl).map(|_| rng(letters) as u8).collect();
++            for _ in 0..rng(4) {
++                // a piece of the read, with changes and gaps
++                let (from, len) = (rng(ql), 10 + rng(ql));
++                let (mut i, mut j) = (from, rng(tl));
++                let rate = [1000, 100, 30, 10][rng(4)];
++                while i < ql.min(from + len) && j < tl {
++                    t[j] = if rng(rate) == 0 { rng(5) as u8 } else { q[i] };
++                    if rng(rate * 2) == 0 { i += rng(12); }
++                    if rng(rate * 2) == 0 { j += rng(12); }
++                    i += 1;
++                    j += 1;
++                }
++            }
++            if rng(10) == 0 { let i = rng(ql); q[i] = 4; }
++            let minsc = o + e + 1 + rng(20) as i32;
++            let need = o + e + 1 + rng(ql) as i32;
++            if let Some(got) = ll_u8(&mut buf, &q, &t, &mat, o, e, minsc, need) {
++                let want = old(&q, &t, &mat, o, e, minsc);
++                assert!(same(&got, &want, need), "it {it}: {got:?} for {want:?}, need {need}\n{q:?}\n{t:?}");
++                done += 1;
++                high += (want.score >= need) as i32;
++            }
++        }
++        assert!(done > 40_000 && high > 10_000, "{done} compared, {high} with a hit");
++    }
++
++    /// Real windows: MB_LL_CORPUS = records of qlen, tlen, the score needed (i32), read, window. Best of 5, one thread.
++    #[test]
++    #[ignore]
++    fn ll_corpus_bench() {
++        let Some(path) = std::env::var_os("MB_LL_CORPUS") else { return };
++        let d = std::fs::read(path).unwrap();
++        let i32at = |o: usize| i32::from_le_bytes(d[o..o + 4].try_into().unwrap());
++        let mut recs = Vec::new();
++        let mut o = 0;
++        while o + 12 <= d.len() {
++            let (ql, tl, need) = (i32at(o) as usize, i32at(o + 4) as usize, i32at(o + 8).max(30));
++            recs.push((&d[o + 12..o + 12 + ql], &d[o + 12 + ql..o + 12 + ql + tl], need));
++            o += 12 + ql + tl;
++        }
++        let mut mat = [0i8; 25];
++        gen_nt4_mat(&mut mat, 1, 4, 0, 1, 0);
++        let mut buf = LlBuf::default();
++        let cells: f64 = recs.iter().map(|r| r.0.len() as f64 * r.1.len() as f64).sum();
++        let mut bad = 0;
++        let mut hits = 0;
++        for (q, t, need) in &recs {
++            let want = old(q, t, &mat, 6, 1, 19);
++            let got = ll_u8(&mut buf, q, t, &mat, 6, 1, 19, *need).unwrap_or(want);
++            bad += !same(&got, &want, *need) as usize;
++            hits += (want.score >= *need) as usize;
++        }
++        let time = |f: &mut dyn FnMut() -> i64| (0..5).map(|_| { let t0 = std::time::Instant::now(); std::hint::black_box(f()); t0.elapsed().as_secs_f64() }).fold(f64::MAX, f64::min);
++        let a = time(&mut || recs.iter().map(|(q, t, _)| old(q, t, &mat, 6, 1, 19).score as i64).sum());
++        let b = time(&mut || recs.iter().map(|(q, t, n)| ll_u8(&mut buf, q, t, &mat, 6, 1, 19, *n).map_or(0, |r| r.score as i64)).sum());
++        eprintln!("{} windows, {hits} with a hit, {:.0} rows each; different: {bad}", recs.len(), recs.iter().map(|r| r.1.len()).sum::<usize>() as f64 / recs.len() as f64);
++        eprintln!("before {:.3} s = {:.2} Gcells/s, now {:.3} s = {:.2} Gcells/s, {:.2} times faster", a, cells / a / 1e9, b, cells / b / 1e9, a / b);
++        for name in ["fail", "hit in a narrow window", "hit in a wide window, its zone reaches the end", "hit in a wide window"] {
++            let sel: Vec<_> = recs.iter().filter(|(q, t, n)| {
++                let r = old(q, t, &mat, 6, 1, 19);
++                let k = if r.score < *n { "fail" } else if t.len() <= 2 * q.len() { "hit in a narrow window" } else if r.te + r.score >= t.len() as i32 - 1 { "hit in a wide window, its zone reaches the end" } else { "hit in a wide window" };
++                k == name
++            }).collect();
++            let b = time(&mut || sel.iter().map(|(q, t, n)| ll_u8(&mut buf, q, t, &mat, 6, 1, 19, *n).map_or(0, |r| r.score as i64)).sum());
++            let rows = sel.iter().map(|r| r.1.len()).sum::<usize>() as f64;
++            eprintln!("  {name}: {} windows, {:.1} M rows, {:.3} s, {:.1} ns a row", sel.len(), rows / 1e6, b, b * 1e9 / rows);
++        }
++        assert_eq!(bad, 0);
++    }
++}
+diff --git a/src/minibwa/main.rs b/src/minibwa/main.rs
+index c1a9ed1..8668c13 100644
+--- a/src/minibwa/main.rs
++++ b/src/minibwa/main.rs
+@@ -35,7 +35,10 @@ mod ksw2;
+ mod l2b;
+ mod lchain;
+ mod libsais;
++#[cfg(target_arch = "aarch64")]
++mod ll_neon;
+ mod mapmain;
++mod narrow;
+ mod opt;
+ mod pe;
+ mod radix;
+@@ -88,7 +91,8 @@ pub const VERBOSE: i32 = 3;
+ /// What `minibwa version` and `map --version` print: the C's version, naming the port.
+ pub fn version() -> String {
+     // the second line lists the port's rs- options, for a caller to see before it uses one (AGENTS.md, rule 6)
+-    format!("{} (samtools-rs {})\nExtensions: rs-fixmate rs-output-fmt", MB_VERSION, env!("CARGO_PKG_VERSION"))
++    // "genacgt": built with GenACGT's patch (its scripts/patches), the same output in less time
++    format!("{} (samtools-rs {})\nExtensions: rs-fixmate rs-output-fmt genacgt", MB_VERSION, env!("CARGO_PKG_VERSION"))
+ }
+ 
+ fn usage(to_stdout: bool, long: bool) -> i32 {
+diff --git a/src/minibwa/mapmain.rs b/src/minibwa/mapmain.rs
+index c03f3c2..3715a80 100644
+--- a/src/minibwa/mapmain.rs
++++ b/src/minibwa/mapmain.rs
+@@ -13,7 +13,7 @@ use crate::kseq::{bseq_open, bseq_read, bseq_read_frag, qname_same, BSeq, BSeqFi
+ use crate::l2b::L2b;
+ use crate::opt::*;
+ use crate::align::{D2Batch, D2Mode};
+-use crate::gpu::{Arena, D2Gpu, D2Job, D2Task, Gpu, Job};
++use crate::gpu::{Arena, D2Calls, D2Gpu, D2Job, D2Task, Gpu, Job};
+ use crate::pe::{matesw_scoring, pair, pestat, FillRef, PairBuf, PeStat, RescueMode};
+ use crate::util::{c_atof, c_atoi, c_strtod, c_strtol, die_abort, parse_num, percent_cpu, realtime, NT4};
+ use std::io::Write;
+@@ -96,13 +96,66 @@ struct WorkBuf {
+     z: Vec<(u64, u64)>,
+ }
+ 
++/// SAMTOOLS_RS_GPU_STATS=1: the mapping loop's time by phase (one after the other), and how much of it the threads
++/// worked; nothing is computed differently.
++mod phase {
++    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
++    pub const READ: usize = 0;
++    pub const SEED: usize = 1;
++    pub const JOIN: usize = 2;
++    pub const WAIT: usize = 3;
++    pub const EXTEND: usize = 4;
++    pub const PESTAT: usize = 5;
++    pub const PAIR: usize = 6;
++    pub const WRITER: usize = 7;
++    pub const FORMAT: usize = 8;
++    pub const N: usize = 9;
++    const NAMES: [&str; N] = ["waiting for reads", "seeds and chains", "calls to the GPU", "waiting for the GPU", "extension", "insert sizes", "pairing", "waiting for the writer", "formatting"];
++    static CUR: AtomicUsize = AtomicUsize::new(SEED);
++    static WALL: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
++    static BUSY: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
++
++    /// kt_for's next items belong to phase p.
++    pub fn at(p: usize) {
++        CUR.store(p, Relaxed);
++    }
++    pub fn cur() -> usize {
++        CUR.load(Relaxed)
++    }
++    pub fn add(p: usize, wall: std::time::Duration, busy: std::time::Duration) {
++        WALL[p].fetch_add(wall.as_nanos() as u64, Relaxed);
++        BUSY[p].fetch_add(busy.as_nanos() as u64, Relaxed);
++    }
++    /// A phase of one thread.
++    pub fn alone<T>(p: usize, f: impl FnOnce() -> T) -> T {
++        let t = std::time::Instant::now();
++        let r = f();
++        let d = t.elapsed();
++        add(p, d, if matches!(p, READ | WAIT | WRITER) { std::time::Duration::ZERO } else { d });
++        r
++    }
++    pub fn print(nt: usize) {
++        let s = |x: &AtomicU64| x.load(Relaxed) as f64 * 1e-9;
++        let (mut w, mut i) = (0.0, 0.0);
++        for p in 0..N {
++            let (wall, busy) = (s(&WALL[p]), s(&BUSY[p]));
++            let idle = wall * nt as f64 - busy;
++            (w, i) = (w + wall, i + idle);
++            eprintln!("[phase] {:24} {:7.2} s, {:5.1} of {nt} threads at work, {:7.2} thread-seconds idle", NAMES[p], wall, if wall > 0.0 { busy / wall } else { 0.0 }, idle);
++        }
++        eprintln!("[phase] {:24} {:7.2} s, {:5.1} of {nt} threads at work, {:7.2} thread-seconds idle", "all", w, nt as f64 - i / w.max(1e-9), i);
++    }
++}
++
+ /// kt_for: items handed out in order to n threads (the C steals work the same way; results do not depend on it).
+ fn kt_for<F: Fn(usize, &mut WorkBuf) + Sync>(bufs: &mut [WorkBuf], n: usize, f: F) {
+     let nt = bufs.len();
++    let (p, t0) = (phase::cur(), std::time::Instant::now());
+     if nt <= 1 || n <= 1 {
+         for i in 0..n {
+             f(i, &mut bufs[0]);
+         }
++        phase::add(p, t0.elapsed(), t0.elapsed());
+         return;
+     }
+     let next = AtomicUsize::new(0);
+@@ -111,6 +164,7 @@ fn kt_for<F: Fn(usize, &mut WorkBuf) + Sync>(bufs: &mut [WorkBuf], n: usize, f:
+             let next = &next;
+             let f = &f;
+             sc.spawn(move || {
++                let t = std::time::Instant::now();
+                 loop {
+                     let i = next.fetch_add(1, Ordering::Relaxed);
+                     if i >= n {
+@@ -118,9 +172,21 @@ fn kt_for<F: Fn(usize, &mut WorkBuf) + Sync>(bufs: &mut [WorkBuf], n: usize, f:
+                     }
+                     f(i, b);
+                 }
++                phase::add(p, std::time::Duration::ZERO, t.elapsed());
+             });
+         }
+     });
++    phase::add(p, t0.elapsed(), std::time::Duration::ZERO);
++}
++
++/// kt_for with the items handed out `by` at a time, for many short ones: one at a time, the threads queue for the
++/// counter.
++fn kt_for_by<F: Fn(usize, &mut WorkBuf) + Sync>(bufs: &mut [WorkBuf], n: usize, by: usize, f: F) {
++    kt_for(bufs, n.div_ceil(by), |k, b| {
++        for i in k * by..((k + 1) * by).min(n) {
++            f(i, b);
++        }
++    });
+ }
+ 
+ /// SAMTOOLS_RS_ACCEL=gpu: the GPU for mate rescue and for the extension DP, and the rescue buffers of the batches
+@@ -134,6 +200,8 @@ struct Accel<'a> {
+     want_task: usize,
+     n_batch: u64,
+     judge: D2Judge,
++    /// The reads' states of batches done, all empty again.
++    states: Vec<Vec<ReadState>>,
+ }
+ 
+ /// With a slow GPU the threads compute much of each extension job themselves (the chunks it did not reach, D2Gpu),
+@@ -141,7 +209,8 @@ struct Accel<'a> {
+ /// the share of its calls' work the GPU did, times the share of the batch's time the threads did not spend waiting
+ /// for it (from the end of the batch before; a batch after one mapped on the CPU counts its work share alone). The
+ /// work share alone missed a slow GPU that finishes most of each job while the threads wait (an M4 Pro held to 40
+-/// threadgroups: 0.73 of the work, the threads waiting a third of the time, 43% slower than the CPU). With mate
++/// threadgroups: 0.73 of the work, the threads waiting a third of the time, 43% slower than the CPU). What a job
++/// gets less because the GPU has no room for it (FeedState::room) counts here as work the GPU did not do. With mate
+ /// rescue on the GPU too the job is sent whole (d2_submit), so its work share is 1 and the wait decides. Below
+ /// SAMTOOLS_RS_GPU_MIN_SHARE (0.7), on average over three batches or more, the next batches map on the CPU as
+ /// without the GPU, and the GPU is tried again after 16 of them (then 32, up to 256). The first two batches after a
+@@ -199,11 +268,9 @@ enum Pending {
+ /// A batch's extension-DP calls on the GPU, and its reads between map_sai_pre and map_sai_post.
+ struct D2Pending {
+     states: Vec<ReadState>,
+-    tasks: Vec<D2Task>,
+-    seq: Vec<u8>,
+-    base: Vec<usize>, // per thread, its first call in tasks
++    base: Vec<usize>, // per thread, its first call in the batch
++    calls: Option<D2Calls>, // gathered, and not started yet (d2_submit)
+     job: Option<D2Job>,
+-    submitted: bool,
+     bid: u64,
+ }
+ 
+@@ -231,7 +298,8 @@ fn pair_all(opt: &Opt, idx: &Idx, s: &mut Step, bufs: &mut [WorkBuf], prep: &(dy
+     let hits = Slots(s.hits.as_mut_ptr(), n_seq);
+     let seqs = &s.seqs;
+     let (seg_off, seg_cnt) = (&s.seg_off, &s.seg_cnt);
+-    kt_for(bufs, seg_off.len(), |i, b| {
++    phase::at(phase::PAIR);
++    kt_for_by(bufs, seg_off.len(), 16, |i, b| {
+         if seg_cnt[i] != 2 {
+             return;
+         }
+@@ -312,7 +380,7 @@ fn map_finish(opt: &Opt, idx: &Idx, s: &mut Step, bufs: &mut [WorkBuf], p: Pendi
+             let mut p = Some(Pending::Map(d));
+             d2_submit(&mut p, acc.as_deref()); // if it was not started yet
+             let Some(Pending::Map(d)) = p else { unreachable!() };
+-            d2_finish(opt, idx, s, bufs, d, acc.as_deref_mut().map(|a| &mut a.judge));
++            d2_finish(opt, idx, s, bufs, d, acc.as_deref_mut());
+             if let Some(Pending::Rescue(r)) = pair_start(opt, idx, s, bufs, acc.as_deref_mut()) {
+                 rescue_finish(opt, idx, s, bufs, r, acc);
+             }
+@@ -404,7 +472,8 @@ fn map_start(opt: &Opt, idx: &Idx, s: &mut Step, bufs: &mut [WorkBuf], mut acc:
+                 // without mate rescue on the GPU the job starts at once: the GPU works on it while the batch before
+                 // finishes, its chunks after that batch's (D2Gpu); with it, after that batch has paired (d2_submit)
+                 let early = a.gpu.is_none();
+-                return Some(Pending::Map(d2_start(opt, idx, s, bufs, d2, bid, early)));
++                let states = a.states.pop().unwrap_or_default();
++                return Some(Pending::Map(d2_start(opt, idx, s, bufs, d2, bid, early, states)));
+             }
+             if let Ok(mut st) = D2_STATS.lock() {
+                 st.batches_cpu += 1;
+@@ -413,6 +482,7 @@ fn map_start(opt: &Opt, idx: &Idx, s: &mut Step, bufs: &mut [WorkBuf], mut acc:
+     }
+     let hits = Slots(s.hits.as_mut_ptr(), n_seq);
+     let ss = &*s;
++    phase::at(phase::SEED);
+     kt_for(bufs, ss.sb_cnt.len(), |i, b| {
+         let mut ids = Vec::new();
+         seed_sb(opt, idx, ss, i, b, &mut ids);
+@@ -435,12 +505,15 @@ fn map_start(opt: &Opt, idx: &Idx, s: &mut Step, bufs: &mut [WorkBuf], mut acc:
+ 
+ /// The collect pass of the extension DP on the GPU: every read mapped up to the base alignment (map_sai_pre), whose
+ /// ksw2::extd2 calls each thread records (align.rs D2Mode::Collect), for one job of the GPU (D2Gpu).
+-fn d2_start(opt: &Opt, idx: &Idx, s: &mut Step, bufs: &mut [WorkBuf], gpu: &D2Gpu, bid: u64, early: bool) -> D2Pending {
++#[allow(clippy::too_many_arguments)]
++fn d2_start(opt: &Opt, idx: &Idx, s: &mut Step, bufs: &mut [WorkBuf], gpu: &D2Gpu, bid: u64, early: bool, mut states: Vec<ReadState>) -> D2Pending {
+     let n_seq = s.seqs.len();
+-    let mut states: Vec<ReadState> = Vec::new();
+-    states.resize_with(n_seq, ReadState::default);
++    if states.len() < n_seq {
++        states.resize_with(n_seq, ReadState::default);
++    }
+     let st = Slots(states.as_mut_ptr(), n_seq);
+     let ss = &*s;
++    phase::at(phase::SEED);
+     kt_for(bufs, ss.sb_cnt.len(), |i, b| {
+         let mut ids = Vec::new();
+         seed_sb(opt, idx, ss, i, b, &mut ids);
+@@ -460,34 +533,34 @@ fn d2_start(opt: &Opt, idx: &Idx, s: &mut Step, bufs: &mut [WorkBuf], gpu: &D2Gp
+         }
+         b.mb.al.d2.mode = D2Mode::Off;
+     });
+-    // the threads' calls one after the other, with their bytes
+-    let n: usize = bufs.iter().map(|b| b.mb.al.d2.tasks.len()).sum();
+-    let l: usize = bufs.iter().map(|b| b.mb.al.d2.seq.len()).sum();
+-    let mut tasks = Vec::with_capacity(n);
+-    let mut seq = Vec::with_capacity(l);
+-    let mut base = vec![0usize; bufs.len()];
+-    for b in bufs.iter_mut() {
+-        let d = &mut b.mb.al.d2;
+-        base[b.tid] = tasks.len();
+-        let off = seq.len() as u32;
+-        tasks.extend(d.tasks.iter().map(|t| D2Task { q_off: t.q_off + off, t_off: t.t_off + off, ..*t }));
+-        seq.extend_from_slice(&d.seq);
+-        d.tasks.clear();
+-        d.seq.clear();
+-    }
+-    let job = if early { gpu.submit(&tasks, &seq) } else { None }; // else in d2_submit
+-    D2Pending { states, tasks, seq, base, job, submitted: early, bid }
++    // the threads' calls one after the other, gathered by all of them
++    let mut parts: Vec<(Vec<D2Task>, Vec<u8>)> = bufs.iter_mut().map(|b| (std::mem::take(&mut b.mb.al.d2.tasks), std::mem::take(&mut b.mb.al.d2.seq))).collect();
++    let mut base = Vec::with_capacity(parts.len()); // the parts are in the threads' order (WorkBuf::tid)
++    let mut n = 0;
++    for p in &parts {
++        base.push(n);
++        n += p.0.len();
++    }
++    let refs: Vec<(&[D2Task], &[u8])> = parts.iter().map(|p| (&p.0[..], &p.1[..])).collect();
++    phase::at(phase::JOIN);
++    let mut calls = gpu.gather(&refs, &mut |n, f| kt_for(bufs, n, |i, _| f(i)));
++    for (b, p) in bufs.iter_mut().zip(parts.iter_mut()) {
++        p.0.clear();
++        p.1.clear();
++        (b.mb.al.d2.tasks, b.mb.al.d2.seq) = std::mem::take(p);
++    }
++    let job = if early { calls.take().and_then(|c| gpu.start(c, false)) } else { None }; // else in d2_submit
++    D2Pending { states, base, calls, job, bid }
+ }
+ 
+ /// Starts the GPU on a collected batch's calls (after the batch before it has paired, so that a rescue job of that
+ /// batch does not wait behind this one).
+ fn d2_submit(p: &mut Option<Pending>, acc: Option<&Accel>) {
+     if let (Some(Pending::Map(d)), Some(gpu)) = (p.as_mut(), acc.and_then(|a| a.d2)) {
+-        if !d.submitted {
++        if let Some(calls) = d.calls.take() {
+             // whole: with mate rescue on the GPU, rescue jobs between its chunks made the chunks small (their time
+             // counts in a chunk's), and the GPU took 45% longer on the extension than with one job (8M pairs, M4 Pro)
+-            d.job = gpu.submit_whole(&d.tasks, &d.seq);
+-            d.submitted = true;
++            d.job = gpu.start(calls, true);
+         }
+     }
+ }
+@@ -506,7 +579,7 @@ struct D2Stats {
+ 
+ static D2_STATS: std::sync::Mutex<D2Stats> = std::sync::Mutex::new(D2Stats { wait: 0.0, gpu: 0.0, jobs: 0, share: 0.0, batches_cpu: 0 });
+ 
+-fn d2_finish(opt: &Opt, idx: &Idx, s: &mut Step, bufs: &mut [WorkBuf], mut d: D2Pending, judge: Option<&mut D2Judge>) {
++fn d2_finish(opt: &Opt, idx: &Idx, s: &mut Step, bufs: &mut [WorkBuf], mut d: D2Pending, acc: Option<&mut Accel>) {
+     let t0 = std::time::Instant::now();
+     let out = d.job.as_mut().and_then(|j| j.wait()).map(|o| (o.as_ptr(), o.len()));
+     let share = match (&d.job, out) {
+@@ -514,8 +587,10 @@ fn d2_finish(opt: &Opt, idx: &Idx, s: &mut Step, bufs: &mut [WorkBuf], mut d: D2
+         _ => 0.0,
+     };
+     let wait = t0.elapsed().as_secs_f64();
+-    if let Some(jd) = judge {
+-        jd.judge(d.bid, share, wait);
++    phase::add(phase::WAIT, t0.elapsed(), std::time::Duration::ZERO);
++    let mut acc = acc;
++    if let Some(a) = acc.as_deref_mut() {
++        a.judge.judge(d.bid, share, wait);
+     }
+     if let Ok(mut st) = D2_STATS.lock() {
+         st.wait += wait;
+@@ -523,21 +598,20 @@ fn d2_finish(opt: &Opt, idx: &Idx, s: &mut Step, bufs: &mut [WorkBuf], mut d: D2
+         st.jobs += 1;
+         st.share += share;
+     }
+-    let batch = D2Batch {
+-        task: d.tasks.as_ptr(),
+-        n_task: d.tasks.len(),
+-        seq: d.seq.as_ptr(),
+-        n_seq: d.seq.len(),
+-        out: match out {
+-            Some((o, len)) if len == d.tasks.len() * crate::gpu::D2_OUT_N => o,
+-            _ => std::ptr::null(),
+-        },
++    // without the GPU's answers the pass needs no calls either: it computes its own
++    let batch = match (&d.job, out) {
++        (Some(j), Some((o, len))) if len == j.calls().0.len() * crate::gpu::D2_OUT_N => {
++            let (tasks, seq) = j.calls();
++            D2Batch { task: tasks.as_ptr(), n_task: tasks.len(), seq: seq.as_ptr(), n_seq: seq.len(), out: o }
++        }
++        _ => D2Batch::default(),
+     };
+     let n_seq = s.seqs.len();
+     let hits = Slots(s.hits.as_mut_ptr(), n_seq);
+     let st = Slots(d.states.as_mut_ptr(), n_seq);
+     let (seqs, base) = (&s.seqs, &d.base);
+-    kt_for(bufs, n_seq, |r, b| {
++    phase::at(phase::EXTEND);
++    kt_for_by(bufs, n_seq, 32, |r, b| {
+         // SAFETY: read r is taken by this item only.
+         let (rs, h) = unsafe { (st.get(r), hits.get(r)) };
+         let t = &seqs[r];
+@@ -554,6 +628,9 @@ fn d2_finish(opt: &Opt, idx: &Idx, s: &mut Step, bufs: &mut [WorkBuf], mut d: D2
+         *rs = ReadState::default();
+     });
+     drop(d.job.take());
++    if let Some(a) = acc {
++        a.states.push(d.states);
++    }
+ }
+ 
+ /// Pairing of a mapped batch (the rest of step 1): with mate rescue on the GPU, the collect pass, the rest left for
+@@ -570,7 +647,7 @@ fn pair_start(opt: &Opt, idx: &Idx, s: &mut Step, bufs: &mut [WorkBuf], acc: Opt
+             s.pes[1].lo = opt.pe_lo;
+             s.pes[1].hi = opt.pe_hi;
+         } else {
+-            s.pes = pestat(opt, seg_off, seg_cnt, &s.hits);
++            s.pes = phase::alone(phase::PESTAT, || pestat(opt, seg_off, seg_cnt, &s.hits));
+         }
+         if let Some(acc) = acc {
+             if let Some(gpu) = acc.gpu {
+@@ -666,6 +743,7 @@ fn fmt_step(opt: &Opt, idx: &Idx, s: &mut Step, rg_id: &[u8], bufs: &mut [WorkBu
+     let hits = Slots(s.hits.as_mut_ptr(), s.hits.len());
+     let (seg_off, seg_cnt) = (&s.seg_off, &s.seg_cnt);
+     let tx = crate::conc::sync::Mutex::new(tx.clone());
++    phase::at(phase::FORMAT);
+     kt_for(bufs, n_chunk, |c, _| {
+         let (f0, f1) = (c * frags_per, ((c + 1) * frags_per).min(n_frag));
+         let r0 = seg_off[f0] as usize;
+@@ -871,7 +949,7 @@ fn map_file(opt: &Opt, mem: &MemOpt, idx: &Idx, files: &[Vec<u8>], hdr: &[u8], f
+         (b.mb.al.d2.mat, b.mb.al.d2.gap) = d2_scoring;
+     }
+     let mut acc = if gpu.is_some() || d2gpu.is_some() {
+-        Some(Accel { gpu: gpu.as_ref(), d2: d2gpu.as_ref(), free: Vec::new(), want_seq: 0, want_task: 0, n_batch: 0, judge: D2Judge::new() })
++        Some(Accel { gpu: gpu.as_ref(), d2: d2gpu.as_ref(), free: Vec::new(), want_seq: 0, want_task: 0, n_batch: 0, judge: D2Judge::new(), states: Vec::new() })
+     } else {
+         None
+     };
+@@ -989,7 +1067,8 @@ fn map_file(opt: &Opt, mem: &MemOpt, idx: &Idx, files: &[Vec<u8>], hdr: &[u8], f
+             let mut k = 0;
+             // with a GPU the loop runs a batch behind: a batch's rescue is aligned while the next one maps
+             let mut prev: Option<(Step, Option<Pending>)> = None;
+-            for next in rx_r.into_iter().map(Some).chain(std::iter::once(None)) {
++            let mut reads = rx_r.into_iter().map(Some).chain(std::iter::once(None));
++            while let Some(next) = phase::alone(phase::READ, || reads.next()) {
+                 let cur = next.map(|mut s| {
+                     let p = map_start(opt, idx, &mut s, &mut bufs, acc.as_mut());
+                     (s, p)
+@@ -1008,7 +1087,7 @@ fn map_file(opt: &Opt, mem: &MemOpt, idx: &Idx, files: &[Vec<u8>], hdr: &[u8], f
+                 if let Some((_, p)) = prev.as_mut() {
+                     d2_submit(p, acc.as_ref());
+                 }
+-                if k > 0 && rx_done.recv().is_err() {
++                if k > 0 && phase::alone(phase::WRITER, || rx_done.recv()).is_err() {
+                     break;
+                 }
+                 s.n_seq = s.seqs.len();
+@@ -1058,6 +1137,7 @@ fn map_file(opt: &Opt, mem: &MemOpt, idx: &Idx, files: &[Vec<u8>], hdr: &[u8], f
+         let _ = writer.join();
+     });
+     if std::env::var_os("SAMTOOLS_RS_GPU_STATS").is_some() {
++        phase::print(nt);
+         if let Ok(st) = D2_STATS.lock() {
+             eprintln!(
+                 "[gpu] extension DP: {} jobs, the GPU on them {:.2} s, the threads waited {:.2} s, the GPU's share of their work {:.3}; {} batches without the GPU",
+diff --git a/src/minibwa/narrow.rs b/src/minibwa/narrow.rs
+new file mode 100644
+index 0000000..badaf42
+--- /dev/null
++++ b/src/minibwa/narrow.rs
+@@ -0,0 +1,516 @@
++//! Extension from an anchor to the read's end (ksw2::extd2 with EZ_EXTZ_ONLY), in a band of 16 diagonals.
++//!
++//! ksw_extd2 fills the band the hit asks for, up to 161 diagonals each way, while nearly every answer lies within a few
++//! diagonals of the anchor's. This kernel fills the diagonals -8..=7 only and proves that the wide band has nothing
++//! better, or says that it can not; then the caller runs extd2. What it answers is extd2's answer: the CIGAR, and the
++//! score and the cell of the end the CIGAR goes to.
++//!
++//! The proof has four parts:
++//! - **What a path can win outside the band.** There it goes from diagonal to diagonal over gaps of 14 or more, and every
++//!   diagonal farther out costs 1 or more on the way. With match 2 and mismatch -8 a piece of a diagonal whose runs of matches
++//!   are four long at most wins 8 at most; every match that ends a run of five or more (a "5-match") adds 2. So the pieces
++//!   on diagonals with c <= 3 of them at most pay for their gaps and leave 14 for one of them (12 when no diagonal has
++//!   more than two), each of the others adds 2c - 6, and the farthest one the path goes to costs its distance from the band.
++//!   `outside` finds the most that makes.
++//! - **What comes back.** Everything outside the band is one state, U: the best score that left the band so far plus
++//!   that gain. The cells at the band's edges take U, less the opening of a gap, as the gap that comes in from
++//!   outside. All scores in the band are then upper bounds of the true ones. A traced path that never leaves the band
++//!   is a real one, so its score is the true one and nothing beats it; the first cell with the best score is the first
++//!   in extd2's order too, and every choice on the path is the one extd2 makes, for the alternatives it passed over
++//!   were, if anything, too high.
++//! - **Z-drop.** extd2 stops where the scores fell by more than the Z-drop. Along a path that loses at most `loss` of
++//!   the perfect score no row is more than loss + 22 below the best before it, so a small loss rules that out.
++//! - **The other stop.** extd2 also stops when the best of the last two rows can not win enough any more. It looks at cells
++//!   only, so it may overlook a path still in the gap it begins with, which runs along the edge. The cells beside
++//!   that gap have at most 8 less than its row before: if even these can win enough, extd2 went on.
++//!
++//! Vectors hold the cells of one anti-diagonal r = i + j (target i, query j), 16-bit scores, lane k on diagonal
++//! i - j = 2k - 8 (r even) or 2k - 7 (r odd).
++
++use crate::ksw2::{push_cigar, Ez, CIGAR_DEL, CIGAR_INS, CIGAR_MATCH};
++use crate::simd::V;
++
++/// The scoring this file is for (the short-read preset): match, mismatch, and the two gaps' open and extend.
++pub const SCORING: [i32; 6] = [2, 8, 12, 2, 23, 1];
++
++const Q_MAX: usize = 128;
++/// The farthest diagonal of the wide band that is looked at.
++const W_MAX: i32 = 300;
++const ROWS: usize = 2 * Q_MAX + 10;
++const NEG: i16 = -8192;
++const OPEN1: i16 = -14;
++const OPEN2: i16 = -24;
++/// Simple sequence matches all over: with this many 5-matches or a gain above MOST the band hardly ever holds the best path (measured on
++/// 750,000 calls of two labs: below 1% and none), so its time is saved.
++const LOOK: i32 = 200;
++const MOST: i32 = 24;
++
++/// The band's rows (r = -1 first): scores and choices. One per thread.
++#[repr(align(16))]
++pub struct Buf {
++    h: [[i16; 8]; ROWS],
++    p: [[u16; 8]; ROWS],
++    t: [u16; Q_MAX + 24],
++    q: [u16; Q_MAX + 24],
++}
++
++impl Default for Buf {
++    fn default() -> Buf {
++        Buf { h: [[0; 8]; ROWS], p: [[0; 8]; ROWS], t: [0; Q_MAX + 24], q: [0; Q_MAX + 24] }
++    }
++}
++
++/// extd2's answer in `ez`, or false when the band can not prove it. EZ_EXTZ_ONLY calls with SCORING, N against anything
++/// -1; `right` and `rev_cigar` are EZ_RIGHT and EZ_REV_CIGAR.
++#[allow(clippy::too_many_arguments)]
++pub fn extend(buf: &mut Buf, q: &[u8], t: &[u8], w: i32, zdrop: i32, end_bonus: i32, right: bool, rev_cigar: bool, ez: &mut Ez) -> bool {
++    if q.len() > Q_MAX || t.len() < q.len() || q.is_empty() || !(8..=W_MAX).contains(&w) || end_bonus < 1 {
++        return false;
++    }
++    let t = &t[..t.len().min(q.len() + w as usize)];
++    let Some(gain) = outside(q, t, w) else { return false };
++    #[cfg(target_arch = "aarch64")]
++    {
++        fill::<crate::simd::neon::Neon>(buf, q, t, gain, right).answer(buf, q, t, zdrop, end_bonus, rev_cigar, ez)
++    }
++    #[cfg(target_arch = "x86_64")]
++    {
++        if !std::is_x86_feature_detected!("sse4.1") {
++            return false;
++        }
++        // SAFETY: SSE4.1 is present.
++        unsafe { fill_sse41(buf, q, t, gain, right) }.answer(buf, q, t, zdrop, end_bonus, rev_cigar, ez)
++    }
++    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
++    {
++        let _ = (gain, zdrop, right, rev_cigar, buf, ez);
++        false
++    }
++}
++
++#[cfg(target_arch = "x86_64")]
++#[target_feature(enable = "sse4.1")]
++unsafe fn fill_sse41(buf: &mut Buf, q: &[u8], t: &[u8], gain: i16, right: bool) -> Best {
++    fill::<crate::simd::sse::Sse>(buf, q, t, gain, right)
++}
++
++#[inline(always)]
++fn fill<S: V>(buf: &mut Buf, q: &[u8], t: &[u8], gain: i16, right: bool) -> Best {
++    if right {
++        fill_k::<S, true>(buf, q, t, gain)
++    } else {
++        fill_k::<S, false>(buf, q, t, gain)
++    }
++}
++
++/// Query positions j outside the band, i - j not in -8..=7, for target position i.
++const OUT: [u128; Q_MAX + 8] = {
++    let mut o = [0u128; Q_MAX + 8];
++    let mut i = 0;
++    while i < o.len() {
++        let mut j = 0;
++        while j < Q_MAX {
++            if j + 7 < i || j > i + 8 {
++                o[i] |= 1 << j;
++            }
++            j += 1;
++        }
++        i += 1;
++    }
++    o
++};
++
++/// The low bits of the bases as one mask.
++#[inline(always)]
++fn plane(x: u64) -> u64 {
++    (x & 0x0101_0101_0101_0101).wrapping_mul(0x0102_0408_1020_4080) >> 56
++}
++
++/// The most a path can win outside the band and within w diagonals of the main one (extd2's own band); None: there is an N, or
++/// simple sequence that matches all over.
++fn outside(q: &[u8], t: &[u8], w: i32) -> Option<i16> {
++    let (mut b0, mut b1, mut bad) = (0u128, 0u128, 0u64);
++    for (k, c) in q.chunks(8).enumerate() {
++        let mut x = [0u8; 8];
++        x[..c.len()].copy_from_slice(c);
++        let x = u64::from_le_bytes(x);
++        bad |= x & 0xfcfc_fcfc_fcfc_fcfc;
++        b0 |= (plane(x) as u128) << (8 * k);
++        b1 |= (plane(x >> 1) as u128) << (8 * k);
++    }
++    bad |= t.iter().fold(0, |b, &c| b | (c & 0xfc)) as u64;
++    if bad != 0 {
++        return None;
++    }
++    let all = !0u128 >> (128 - q.len());
++    let eq = [!b0 & !b1 & all, b0 & !b1, !b0 & b1, b0 & b1];
++    // per diagonal: its 5-matches
++    let mut n = [0u8; Q_MAX + Q_MAX + W_MAX as usize + 1];
++    let (mut m1, mut a1, mut a2, mut r1) = (0u128, 0u128, 0u128, 0u128);
++    let (mut most, mut left) = (0u8, LOOK);
++    for (i, &c) in t.iter().enumerate() {
++        let m = eq[(c & 3) as usize];
++        let a = m & (m1 << 1); // runs of 2 that end here
++        let r = a & (a2 << 2); // of 4
++        let mut five = m & (r1 << 1) & OUT[i.min(OUT.len() - 1)];
++        (m1, a2, a1, r1) = (m, a1, a, r);
++        while five != 0 {
++            let j = five.trailing_zeros() as usize;
++            five &= five - 1;
++            if i.abs_diff(j) as i32 > w {
++                continue;
++            }
++            left -= 1;
++            if left == 0 {
++                return None;
++            }
++            let x = &mut n[i + Q_MAX - j];
++            *x += 1; // 128 at most
++            most = most.max(*x);
++        }
++    }
++    if most < 4 {
++        return Some(if most < 3 { 12 } else { 14 });
++    }
++    let (mut sum, mut best) = (0, 0);
++    for (far, (&up, &down)) in n[Q_MAX + 8..].iter().zip(n[..Q_MAX - 8].iter().rev().chain(std::iter::repeat(&0))).enumerate().take(w as usize - 7) {
++        if up > 3 || down > 3 {
++            sum += (2 * up as i32 - 6).max(0) + (2 * down as i32 - 6).max(0);
++            best = best.max(sum - far as i32);
++        }
++    }
++    (14 + best <= MOST).then_some(14 + best as i16)
++}
++
++/// What the band holds.
++struct Best {
++    /// per lane: the best score above 0 and the first row with it
++    max: [i16; 8],
++    row: [i16; 8],
++    /// the most a path that left the band can have had at any time
++    out: i16,
++}
++
++#[inline(always)]
++fn fill_k<S: V, const RIGHT: bool>(buf: &mut Buf, q: &[u8], t: &[u8], gain: i16) -> Best {
++    let ql = q.len();
++    // target position i at tt[i + 4], query position j at qr[ql + 7 - j]; what lies outside the sequences matches nothing
++    let (tt, qr) = (&mut buf.t[..ql + 11], &mut buf.q[..ql + 12]);
++    tt.fill(0xff);
++    for (x, &c) in tt[4..].iter_mut().zip(t) {
++        *x = c as u16;
++    }
++    qr.fill(0xfe);
++    for (x, &c) in qr[8..].iter_mut().zip(q.iter().rev()) {
++        *x = c as u16;
++    }
++    let (open1, open2, ext1, ext2) = (S::set1_16(OPEN1), S::set1_16(OPEN2), S::set1_16(-2), S::set1_16(-1));
++    let (gain, ten, eight) = (S::set1_16(gain), S::set1_16(10), S::set1_16(-8));
++    let bits: [S; 8] = std::array::from_fn(|k| S::set1_16([1, 2, 3, 4, 8, 16, 32, 64][k]));
++    let one = bits[0];
++    let neg = S::set1_16(NEG);
++    // where `win` is strictly above `lose` (extd2's left-aligning form), or not below it (EZ_RIGHT)
++    let sel = |a: S, b: S, win: S, lose: S| if RIGHT { S::blendv(b, a, lose.cmpgt16(win)) } else { S::blendv(a, b, win.cmpgt16(lose)) };
++    let on = |bit: S, win: S, lose: S| if RIGHT { lose.cmpgt16(win).andnot(bit) } else { win.cmpgt16(lose).and(bit) };
++    // row -2: the corner; h1 is the row before, h2 the one before that; e*, f* what the row before passes on
++    let mut start = [NEG; 8];
++    start[4] = 0;
++    // SAFETY: 16 bytes.
++    let mut h1 = unsafe { S::load(start.as_ptr() as *const u8) };
++    let mut h2 = neg;
++    let (mut e1, mut f1) = (h1.adds16(open1), h1.adds16(open1));
++    let (mut e2, mut f2) = (h1.adds16(open2), h1.adds16(open2));
++    // above: lane 0 holds U of diagonals 8 and up; below: lane 7 that of -9 and down
++    let (mut above, mut below) = (neg, neg);
++    let (mut max, mut first, mut row) = (S::zero(), S::set1_16(-1), S::set1_16(-1));
++    let (tp, qp) = (tt.as_ptr(), qr.as_ptr());
++    let (hp, pp) = (buf.h.as_mut_ptr(), buf.p.as_mut_ptr());
++    macro_rules! cells {
++        ($n:expr, $t:expr, $q:expr) => {
++            // SAFETY: t and q hold ql + 11 and ql + 12 values, h and p ROWS rows; $n < ROWS (the loop below).
++            let s = unsafe { S::load(tp.add($t) as *const u8).cmpeq16(S::load(qp.add($q) as *const u8)) }.and(ten).adds16(eight);
++            let mut z = h2.adds16(s);
++            let mut d = on(bits[0], e1, z);
++            z = z.max16(e1);
++            d = sel(d, bits[1], f1, z);
++            z = z.max16(f1);
++            d = sel(d, bits[2], e2, z);
++            z = z.max16(e2);
++            d = sel(d, bits[3], f2, z);
++            z = z.max16(f2);
++            let (o1, o2) = (z.adds16(open1), z.adds16(open2));
++            let (x1, y1, x2, y2) = (e1.adds16(ext1), f1.adds16(ext1), e2.adds16(ext2), f2.adds16(ext2));
++            d = d.or(on(bits[4], x1, o1)).or(on(bits[5], y1, o1)).or(on(bits[6], x2, o2)).or(on(bits[7], y2, o2));
++            (e1, f1, e2, f2) = (x1.max16(o1), y1.max16(o1), x2.max16(o2), y2.max16(o2));
++            let up = z.cmpgt16(max);
++            max = max.max16(z);
++            first = S::blendv(first, row, up);
++            row = row.adds16(one);
++            // SAFETY: as above.
++            unsafe {
++                z.store(hp.add($n) as *mut u8);
++                d.store(pp.add($n) as *mut u8);
++            }
++            (h2, h1) = (h1, z);
++        };
++    }
++    for n in 0..ql + 4 {
++        // row 2n - 1, diagonals -7..=7: insertions come from one lane up, and the one of diagonal -8 leaves the band
++        let f = f1.max16(f2);
++        below = below.max16(f.shin_hi(f).adds16(gain));
++        f1 = f1.shin_hi(above.adds16(open1));
++        f2 = f2.shin_hi(above.adds16(open2));
++        cells!(2 * n, n, ql + 4 - n);
++        // row 2n, diagonals -8..=6: deletions come from one lane down, and the one of diagonal 7 leaves the band
++        let e = e1.max16(e2);
++        above = above.max16(e.shin_lo(e).adds16(gain));
++        e1 = e1.shin_lo(below.adds16(open1));
++        e2 = e2.shin_lo(below.adds16(open2));
++        cells!(2 * n + 1, n, ql + 3 - n);
++    }
++    let _ = h1;
++    let mut b = Best { max: [0; 8], row: [0; 8], out: 0 };
++    let (mut a, mut c) = ([0i16; 8], [0i16; 8]);
++    // SAFETY: 16 bytes each.
++    unsafe {
++        max.store(b.max.as_mut_ptr() as *mut u8);
++        first.store(b.row.as_mut_ptr() as *mut u8);
++        above.store(a.as_mut_ptr() as *mut u8);
++        below.store(c.as_mut_ptr() as *mut u8);
++    }
++    b.out = a[0].max(c[7]);
++    b
++}
++
++/// The lane of diagonal d; -1 and 8 (or beyond) are outside the band.
++#[inline(always)]
++fn lane(d: i32) -> i32 {
++    (d + 8) >> 1
++}
++
++impl Best {
++    #[allow(clippy::too_many_arguments)]
++    fn answer(self, buf: &Buf, q: &[u8], t: &[u8], zdrop: i32, end_bonus: i32, rev_cigar: bool, ez: &mut Ez) -> bool {
++        let (ql, tl, out) = (q.len() as i32, t.len() as i32, self.out as i32);
++        let max = *self.max.iter().max().unwrap() as i32;
++        // the end of the query: its best cell, the lowest target position first
++        let (mut mqe, mut mqe_t) = (i32::MIN / 2, -1);
++        for d in -8..8 {
++            let i = ql - 1 + d;
++            if i >= 0 && i < tl {
++                let h = buf.h[(i + ql) as usize][lane(d) as usize] as i32;
++                if h > mqe {
++                    (mqe, mqe_t) = (h, i);
++                }
++            }
++        }
++        let reach = mqe > out && mqe + end_bonus > max;
++        if !reach && mqe.max(out) + end_bonus > max {
++            return false; // a path outside the band may get to the end
++        }
++        ez.reset();
++        if !reach && max == 0 {
++            return true;
++        }
++        let (i, j, score) = if reach {
++            (mqe_t, ql - 1, mqe)
++        } else {
++            // the first row with the best score; two cells of it: extd2's order of lanes decides, so leave it to it
++            let r = (0..8).filter(|&k| self.max[k] as i32 == max).map(|k| self.row[k]).min().unwrap();
++            let mut at = (0..8).filter(|&k| self.max[k] as i32 == max && self.row[k] == r);
++            let k = at.next().unwrap() as i32;
++            if at.next().is_some() {
++                return false;
++            }
++            let (r, d) = (r as i32, 2 * k - 8 + (r as i32 & 1));
++            ((r + d) / 2, (r - d) / 2, max)
++        };
++        if 2 * (j + 1) - score + 22 > zdrop || !trace(&buf.p, i, j, &mut ez.cigar) {
++            return false;
++        }
++        if let Some((k, op)) = ez.cigar.last().map(|&c| ((c >> 4) as i32, c & 15)) {
++            let left = if op == CIGAR_DEL { ql.min(tl - k) } else { (ql - k).min(tl) };
++            if op != CIGAR_MATCH && k > 1 && 2 * left - 8 - (10 + 2 * k).min(22 + k) + end_bonus < max {
++                return false;
++            }
++        }
++        if !rev_cigar {
++            ez.cigar.reverse();
++        }
++        if reach {
++            ez.reach_end = true;
++            (ez.mqe, ez.mqe_t) = (mqe, mqe_t);
++        }
++        // with reach_end the best score is an upper bound, and nobody reads it
++        (ez.max, ez.max_t, ez.max_q) = (max as u32, i, j);
++        true
++    }
++}
++
++/// ksw_backtrack in the band, from the path's end to its start; false if the path leaves the band.
++fn trace(p: &[[u16; 8]; ROWS], mut i: i32, mut j: i32, cigar: &mut Vec<u32>) -> bool {
++    let mut state = 0u16;
++    while i >= 0 && j >= 0 {
++        let k = lane(i - j);
++        if !(0..8).contains(&k) {
++            return false;
++        }
++        let c = p[(i + j + 1) as usize][k as usize];
++        if state == 0 || c >> (state + 2) & 1 == 0 {
++            state = c & 7;
++        }
++        match state {
++            0 => {
++                // a run of matches stays on its lane
++                let (i0, k) = (i, k as usize);
++                loop {
++                    (i, j) = (i - 1, j - 1);
++                    if i < 0 || j < 0 || p[(i + j + 1) as usize][k] & 7 != 0 {
++                        break;
++                    }
++                }
++                push_cigar(cigar, CIGAR_MATCH, i0 - i);
++            }
++            1 | 3 => {
++                push_cigar(cigar, CIGAR_DEL, 1);
++                i -= 1;
++            }
++            _ => {
++                push_cigar(cigar, CIGAR_INS, 1);
++                j -= 1;
++            }
++        }
++    }
++    if !(0..8).contains(&lane(i - j)) {
++        return false;
++    }
++    if i >= 0 {
++        push_cigar(cigar, CIGAR_DEL, i + 1);
++    }
++    if j >= 0 {
++        push_cigar(cigar, CIGAR_INS, j + 1);
++    }
++    true
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::ksw2;
++
++    struct Rng(u64);
++    impl Rng {
++        fn next(&mut self, n: u64) -> u64 {
++            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
++            (self.0 >> 33) % n
++        }
++    }
++
++    /// What extd2's callers read.
++    pub fn read(ez: &Ez) -> (bool, i32, i32, i32, Vec<u32>) {
++        if ez.reach_end {
++            (true, ez.mqe, ez.mqe_t, 0, ez.cigar.clone())
++        } else {
++            (false, ez.max as i32, ez.max_t, ez.max_q, ez.cigar.clone())
++        }
++    }
++
++    /// Reads against their target with substitutions, gaps, junctions to unrelated sequence and low-complexity stretches:
++    /// what the band answers is extd2's answer, and it answers most.
++    #[test]
++    fn narrow_band_is_extd2() {
++        let mut mat = [0i8; 25];
++        ksw2::gen_nt4_mat(&mut mat, 2, 8, 0, 1, 0);
++        let (mut kb, mut full, mut band, mut buf) = (ksw2::KswBuf::default(), Ez::default(), Ez::default(), Buf::default());
++        let mut g = Rng(11);
++        let (mut n, mut told) = (0, [0; 4]);
++        for round in 0..60_000 {
++            let unit = 1 + g.next(6) as usize;
++            let simple = g.next(5) == 0;
++            let mut t: Vec<u8> = Vec::new();
++            for i in 0..30 + g.next(230) as usize {
++                let c = if simple && i >= unit && g.next(12) != 0 { t[i - unit] } else { g.next(4) as u8 };
++                t.push(c);
++            }
++            let (mut q, mut i) = (Vec::new(), if g.next(6) == 0 { g.next(9) as usize } else { 0 });
++            let (err, gap, junction) = (8 + g.next(60), 10 + g.next(150), if g.next(3) == 0 { g.next(128) as usize } else { 999 });
++            let ql = 1 + g.next(if round % 4 == 0 { 20 } else { 128 }) as usize;
++            while q.len() < ql && i < t.len() {
++                if g.next(gap) == 0 {
++                    let most = if g.next(4) == 0 { 40 } else { 6 };
++                    let k = 1 + g.next(most) as usize;
++                    if g.next(2) == 0 { i += k } else { (0..k).for_each(|_| q.push(g.next(4) as u8)) }
++                    continue;
++                }
++                q.push(if q.len() >= junction || g.next(err) == 0 { g.next(4) as u8 } else { t[i] });
++                i += 1;
++            }
++            q.truncate(ql);
++            if g.next(40) == 0 && !q.is_empty() {
++                let k = g.next(q.len() as u64) as usize;
++                q[k] = 4;
++            }
++            if q.is_empty() || t.len() < q.len() {
++                continue;
++            }
++            let w = 8 + g.next(150) as i32;
++            for flag in [ksw2::EZ_EXTZ_ONLY, ksw2::EZ_EXTZ_ONLY | ksw2::EZ_RIGHT | ksw2::EZ_REV_CIGAR] {
++                n += 1;
++                if !extend(&mut buf, &q, &t, w, 172, 10, flag & ksw2::EZ_RIGHT != 0, flag & ksw2::EZ_REV_CIGAR != 0, &mut band) {
++                    continue;
++                }
++                ksw2::extd2(&mut kb, q.len() as i32, &q, t.len() as i32, &t, 5, &mat, 12, 2, 23, 1, w, 172, 10, flag, &mut full);
++                assert_eq!(read(&band), read(&full), "round {round} w {w} flag {flag:#x} {q:?} {t:?}");
++                told[if full.reach_end { full.cigar.len().min(2) } else if full.cigar.is_empty() { 0 } else { 3 }] += 1;
++            }
++        }
++        // from real reads: nine bases that match behind a gap of 7; extd2 stops before it sees them
++        for (q, t) in [
++            (&[0u8, 2, 0, 1, 0, 2, 0, 2, 3][..], &[3u8, 3, 3, 3, 3, 3, 2, 0, 2, 0, 1, 0, 2, 0, 2, 3, 1][..]),
++            (&[2, 0, 2, 0, 1, 2, 2, 0, 2], &[3, 3, 3, 3, 3, 3, 3, 2, 0, 2, 0, 1, 2, 2, 0, 2, 3]),
++        ] {
++            ksw2::extd2(&mut kb, q.len() as i32, q, t.len() as i32, t, 5, &mat, 12, 2, 23, 1, 71, 172, 10, ksw2::EZ_EXTZ_ONLY, &mut full);
++            assert!(full.cigar.is_empty() && !extend(&mut buf, q, t, 71, 172, 10, false, false, &mut band));
++        }
++        println!("{n} calls, answered: none {}, to the end {}, with gaps {}, clipped {}", told[0], told[1], told[2], told[3]);
++        assert!(told.iter().sum::<i32>() * 2 > n && told.iter().all(|&x| x > n / 200), "{told:?} of {n}");
++    }
++
++    /// The bases outside the band that match in runs of five or more, against the plain count.
++    #[test]
++    fn narrow_band_gain_outside() {
++        let (mut g, mut cut) = (Rng(5), 0);
++        for _ in 0..2000 {
++            let ql = 1 + g.next(128) as usize;
++            let letters = 2 + g.next(3);
++            let q: Vec<u8> = (0..ql).map(|_| g.next(letters) as u8).collect();
++            let t: Vec<u8> = (0..ql + g.next(160) as usize).map(|_| g.next(letters) as u8).collect();
++            let w = 8 + g.next(150) as i32;
++            let (mut most, mut all, mut best) = (0, 0, 0);
++            let mut good = Vec::new();
++            for d in 1 - ql as i32..t.len() as i32 {
++                if (-8..8).contains(&d) || d.abs() > w {
++                    continue;
++                }
++                let (mut run, mut c) = (0, 0);
++                for j in 0..ql as i32 {
++                    let same = (0..t.len() as i32).contains(&(j + d)) && q[j as usize] == t[(j + d) as usize];
++                    run = if same { run + 1 } else { 0 };
++                    c += (run >= 5) as i32;
++                }
++                most = most.max(c);
++                all += c;
++                if c > 3 {
++                    good.push((if d > 0 { d - 8 } else { -9 - d }, 2 * c - 6));
++                }
++            }
++            for &(far, _) in &good {
++                best = best.max(good.iter().filter(|x| x.0 <= far).map(|x| x.1).sum::<i32>() - far);
++            }
++            let want = if all >= LOOK { None } else if most < 4 { Some(12 + 2 * (most == 3) as i16) } else { Some(14 + best as i16).filter(|&g| g as i32 <= MOST) };
++            cut += want.is_none() as i32;
++            assert_eq!(outside(&q, &t, w), want, "w {w} {q:?} {t:?}");
++        }
++        assert!(cut < 1000, "{cut}");
++    }
++}
+diff --git a/src/minibwa/opt.rs b/src/minibwa/opt.rs
+index 89aec0f..b1e96ea 100644
+--- a/src/minibwa/opt.rs
++++ b/src/minibwa/opt.rs
+@@ -100,7 +100,7 @@ impl Opt {
+             pe_lo: 50,
+             pe_hi: 800,
+             sb_len: 1000000,
+-            sb_seq: 24,
++            sb_seq: 192, // the C: 24; more reads side by side wait less for the index
+             n_thread: 1,
+             seed: 11,
+             out_s: 0.8,
+diff --git a/src/minibwa/pe.rs b/src/minibwa/pe.rs
+index 39bb8b4..51d4416 100644
+--- a/src/minibwa/pe.rs
++++ b/src/minibwa/pe.rs
+@@ -306,16 +306,105 @@ fn pair_hits(opt: &Opt, l2b: &L2b, hit: &mut [Vec<Hit>; 2], pes: &[PeStat; 4], r
+     }
+ }
+ 
+-/// mb_ungap: a Hough-transform-like search for the best ungapped diagonal by k-mer hits.
+ /// ungap's scratch, one per pairing thread: the k-mer table, all zero between calls (a call clears the entries its
+-/// query set), and the diagonal counts. The C allocates and zeroes both per call.
++/// query set), and the diagonal counts. The C allocates and zeroes both per call. tab, cnt, serial: the same for
++/// UgTab's count.
+ #[derive(Default)]
+ pub struct UgBuf {
+     h: Vec<u16>,
+     a: Vec<i32>,
+     refs: Vec<u8>,
++    tab: [UgTab; 2],
++    cnt: Vec<u8>,
++    serial: u64,
+ }
+ 
++const UG_K: usize = 7;
++const UG_CAP: usize = 1 << (2 * UG_K);
++
++/// The 7-mers of a query of up to 255 bases, base j of a 7-mer at bits 2j as in the packed reference: h holds the last
++/// position each ends at (0 for none), set the ones that are there. Kept while key stays, so that a read whose mate has
++/// ten candidates enters its 7-mers once per orientation, not once per window.
++#[derive(Default)]
++struct UgTab {
++    key: u64,
++    h: Vec<u8>,
++    set: Vec<u16>,
++}
++
++impl UgTab {
++    fn fill(&mut self, q: &[u8], key: u64) {
++        if self.key == key {
++            return;
++        }
++        self.key = key;
++        self.h.resize(UG_CAP, 0);
++        for &x in &self.set {
++            self.h[x as usize] = 0;
++        }
++        self.set.clear();
++        let (mut x, mut l) = (0usize, 0usize);
++        for (i, &c) in q.iter().enumerate() {
++            if c < 4 {
++                x = x >> 2 | (c as usize) << (2 * UG_K - 2);
++                l += 1;
++                if l >= UG_K {
++                    if self.h[x] == 0 {
++                        self.set.push(x as u16);
++                    }
++                    self.h[x] = i as u8;
++                }
++            } else {
++                (x, l) = (0, 0);
++            }
++        }
++    }
++
++    /// ungap over the n bases of pac from g, none of them ambiguous: the most 7-mers on one diagonal and the first
++    /// diagonal that has them (-1 for none). cnt keeps the counts, one byte each: a diagonal meets each of the
++    /// query's positions at most once.
++    fn count(&self, pac: &[u64], g: u64, n: usize, cnt: &mut Vec<u8>) -> (i32, i32) {
++        cnt.clear();
++        cnt.resize(n, 0);
++        let h: &[u8; UG_CAP] = self.h[..].try_into().unwrap();
++        const STEP: usize = 24; // a word read at any base holds the 7-mers of its first 26 bases
++        let mut s = 0usize;
++        while s + UG_K <= n {
++            let b = g + s as u64;
++            let (w, sh) = ((b >> 5) as usize, (b & 31) << 1);
++            let mut v = ((pac[w + 1] as u128) << 64 | pac[w] as u128) >> sh;
++            for e in s + UG_K - 1..(s + UG_K - 1 + STEP).min(n) {
++                let i = h[v as usize & (UG_CAP - 1)] as usize;
++                if i > 0 && i <= e {
++                    cnt[e - i] += 1;
++                }
++                v >>= 2;
++            }
++            s += STEP;
++        }
++        let max = cnt.iter().fold(0u8, |m, &v| m.max(v));
++        if max == 0 {
++            return (0, -1);
++        }
++        let mut at = 0usize;
++        for c in cnt.chunks(32) {
++            if c.iter().fold(false, |f, &v| f | (v == max)) {
++                at += c.iter().position(|&v| v == max).unwrap();
++                break;
++            }
++            at += c.len();
++        }
++        (max as i32, at as i32)
++    }
++}
++
++/// Whether one diagonal alone has more than half of max 7-mers.
++fn one_good(cnt: &[u8], max: i32) -> bool {
++    let half = (max >> 1) as u8;
++    cnt.chunks(128).map(|c| c.iter().fold(0u8, |s, &v| s + (v > half) as u8) as usize).sum::<usize>() == 1
++}
++
++/// mb_ungap: a Hough-transform-like search for the best ungapped diagonal by k-mer hits.
+ #[allow(clippy::too_many_arguments)]
+ fn ungap(qseq: &[u8], tseq: &[u8], kmer: i32, mt: i32, max_i: &mut i32, n_good: &mut i32, n_kmer: &mut i32, ug: &mut UgBuf) -> i32 {
+     const C2T: [u8; 4] = [0, 3, 2, 3];
+@@ -426,7 +515,14 @@ fn matesw_align(opt: &Opt, qseq: &mut [u8], tseq: &mut [u8], h: &mut Hit, min_sc
+     let gpu_rst = if rc.mode == RescueMode::Replay && gpu_ok { rc.take() } else { None };
+     let rst = match gpu_rst {
+         Some(r) => r,
+-        None => {
++        // a score under both limits below is thrown away, so the kernel may stop looking there
++        None => 'cpu: {
++            #[cfg(target_arch = "aarch64")]
++            if sz == 1
++                && let Some(r) = crate::ll_neon::ll_u8(&mut kb.ll, qseq, tseq, &mat, gapo, gape, opt.min_len, opt.min_dp_max.max(min_sc))
++            {
++                break 'cpu r;
++            }
+             let mut qp = ksw2::ll_qinit(sz, qlen, qseq, 5, &mat);
+             if sz == 1 { ksw2::ll_u8_core(&mut qp, tlen, tseq, gapo, gape, xtra) } else { ksw2::ll_i16_core(&mut qp, tlen, tseq, gapo, gape, xtra) }
+         }
+@@ -473,7 +569,7 @@ fn matesw_align(opt: &Opt, qseq: &mut [u8], tseq: &mut [u8], h: &mut Hit, min_sc
+ 
+ /// mb_matesw_core: the mate of h0 looked for in each permitted orientation's window; a rescued hit is appended to h1.
+ #[allow(clippy::too_many_arguments)]
+-fn matesw_core(opt: &Opt, l2b: &L2b, pes: &[PeStat; 4], h0: &Hit, r0: usize, seq: &mut [Vec<u8>; 2], mt0: i32, h1: &mut Vec<Hit>, min_sc: i32, ez: &mut Ez, kb: &mut KswBuf, ug: &mut UgBuf, rc: &mut RescueCtx) -> Option<usize> {
++fn matesw_core(opt: &Opt, l2b: &L2b, pes: &[PeStat; 4], h0: &Hit, r0: usize, seq: &mut [Vec<u8>; 2], key: u64, mt0: i32, h1: &mut Vec<Hit>, min_sc: i32, ez: &mut Ez, kb: &mut KswBuf, ug: &mut UgBuf, rc: &mut RescueCtx) -> Option<usize> {
+     let len = seq[0].len() as i64;
+     let skip: [bool; 4] = [pes[0].failed, pes[1].failed, pes[2].failed, pes[3].failed];
+     if skip.iter().all(|&s| s) {
+@@ -500,11 +596,26 @@ fn matesw_core(opt: &Opt, l2b: &L2b, pes: &[PeStat; 4], h0: &Hit, r0: usize, seq
+             let (mut ts2, mut te2) = (ts, te);
+             let (mut max_i, mut n_good, mut n_kmer) = (0, 0, 0);
+             let mut refs = std::mem::take(&mut ug.refs);
+-            refs.clear();
+-            refs.resize((te - ts) as usize, 0);
+             let mt = if is_rev != 0 { match mt0 { 0 => 0, 1 => 2, _ => 1 } } else { mt0 };
+-            l2b.getseq(h0.tid, ts, te, &mut refs);
+-            let max_ug = ungap(&seq[is_rev], &refs, 7, mt, &mut max_i, &mut n_good, &mut n_kmer, ug);
++            // the window's first base in the whole sequence, when its 7-mers can be read from the packed bases
++            let g = l2b.ctg[h0.tid as usize].off + ts as u64;
++            let packed = mt == 0 && len <= 255 && l2b.no_ambi(g, g + (te - ts) as u64);
++            let max_ug = if packed {
++                let t = &mut ug.tab[is_rev];
++                t.fill(&seq[is_rev], key);
++                n_kmer = t.set.len() as i32;
++                let (max, at) = t.count(&l2b.pac, g, (te - ts) as usize, &mut ug.cnt);
++                max_i = at;
++                if max >= 10 && max as i64 >= len >> 1 {
++                    n_good = one_good(&ug.cnt, max) as i32;
++                }
++                max
++            } else {
++                refs.clear();
++                refs.resize((te - ts) as usize, 0);
++                l2b.getseq(h0.tid, ts, te, &mut refs);
++                ungap(&seq[is_rev], &refs, UG_K as i32, mt, &mut max_i, &mut n_good, &mut n_kmer, ug)
++            };
+             if max_ug >= 10 && max_ug as i64 >= len >> 1 && n_good == 1 {
+                 ts2 = ts + max_i as i64 - len / 2;
+                 te2 = ts2 + len * 2;
+@@ -518,7 +629,15 @@ fn matesw_core(opt: &Opt, l2b: &L2b, pes: &[PeStat; 4], h0: &Hit, r0: usize, seq
+             let mut ht = Hit::default();
+             rc.cur_dir = dir as i32;
+             if max_ug >= 10 || max_ug as f64 >= n_kmer as f64 * 0.33 {
+-                let (a, b) = ((ts2 - ts) as usize, (te2 - ts) as usize);
++                let (mut a, mut b) = ((ts2 - ts) as usize, (te2 - ts) as usize);
++                if packed {
++                    b -= a;
++                    if refs.len() < b {
++                        refs.resize(b, 0);
++                    }
++                    crate::l2b::get_bases(&l2b.pac, g + a as u64, &mut refs[..b]);
++                    a = 0;
++                }
+                 matesw_align(opt, &mut seq[is_rev], &mut refs[a..b], &mut ht, min_sc, mt, ez, kb, rc);
+             }
+             ug.refs = refs;
+@@ -541,7 +660,7 @@ fn matesw_core(opt: &Opt, l2b: &L2b, pes: &[PeStat; 4], h0: &Hit, r0: usize, seq
+ }
+ 
+ #[allow(clippy::too_many_arguments)]
+-fn matesw(opt: &Opt, l2b: &L2b, hit: &mut [Vec<Hit>; 2], pes: &[PeStat; 4], paux0: &PairAux, qseq: [&[u8]; 2], is_meth: bool, ez: &mut Ez, kb: &mut KswBuf, ug: &mut UgBuf, rc: &mut RescueCtx) -> i32 {
++fn matesw(opt: &Opt, l2b: &L2b, hit: &mut [Vec<Hit>; 2], pes: &[PeStat; 4], paux0: &PairAux, qseq: [&[u8]; 2], is_meth: bool, qs: &mut [[Vec<u8>; 2]; 2], ez: &mut Ez, kb: &mut KswBuf, ug: &mut UgBuf, rc: &mut RescueCtx) -> i32 {
+     if opt.max_rescue == 0 {
+         return 0;
+     }
+@@ -564,12 +683,9 @@ fn matesw(opt: &Opt, l2b: &L2b, hit: &mut [Vec<Hit>; 2], pes: &[PeStat; 4], paux
+         return 0;
+     }
+     radix_sort(a.as_mut_slice());
+-    let mut qs: [[Vec<u8>; 2]; 2] = Default::default();
+-    for r in 0..2 {
+-        let f: Vec<u8> = qseq[r].iter().map(|&c| NT4[c as usize]).collect();
+-        let rc: Vec<u8> = f.iter().rev().map(|&c| if c < 4 { 3 - c } else { 4 }).collect();
+-        qs[r] = [f, rc];
+-    }
++    // both orientations of the read looked for: made when its first candidate comes
++    let mut made = [false, false];
++    ug.serial += 1;
+     let min_sc = [hit_sum_score(&hit[0]) / opt.a - opt.pen_unpair, hit_sum_score(&hit[1]) / opt.a - opt.pen_unpair];
+     let mut max = [paux0.score, paux0.score];
+     let mut max2 = [paux0.sub_sc, paux0.sub_sc];
+@@ -591,7 +707,17 @@ fn matesw(opt: &Opt, l2b: &L2b, hit: &mut [Vec<Hit>; 2], pes: &[PeStat; 4], paux
+         };
+         let h0 = &h0s[j];
+         rc.cur_i = (a.len() - 1 - i) as i32;
+-        let res = matesw_core(opt, l2b, pes, h0, r, &mut qs[1 - r], mt, h1s, min_sc[1 - r], ez, kb, ug, rc);
++        let q = &mut qs[1 - r];
++        if !made[1 - r] {
++            made[1 - r] = true;
++            let [f, rev] = q;
++            f.clear();
++            f.extend(qseq[1 - r].iter().map(|&c| NT4[c as usize]));
++            rev.clear();
++            rev.extend(f.iter().rev().map(|&c| if c < 4 { 3 - c } else { 4 }));
++        }
++        let key = ug.serial << 1 | r as u64;
++        let res = matesw_core(opt, l2b, pes, h0, r, q, key, mt, h1s, min_sc[1 - r], ez, kb, ug, rc);
+         if let Some(k) = res {
+             let sc = pair_score(h0, &h1s[k], pes, opt.a) as i32;
+             if sc > max[r] {
+@@ -714,6 +840,7 @@ pub struct PairBuf {
+     cov: Vec<u64>,
+     w: Vec<usize>,
+     ug: UgBuf,
++    qs: [[Vec<u8>; 2]; 2],
+     pub rc: RescueCtx,
+ }
+ 
+@@ -733,7 +860,7 @@ pub fn pair(opt: &Opt, l2b: &L2b, hit: &mut [Vec<Hit>; 2], pes: &[PeStat; 4], ql
+     let do_matesw = !(paux.n_pp > 0 && paux.score == paux.sub_sc);
+     if do_matesw && opt.max_rescue > 0 {
+         let sub_diff = if opt.a + opt.b > opt.q + opt.e { opt.a + opt.b } else { opt.q + opt.e };
+-        let n_add = matesw(opt, l2b, hit, pes, &paux, qseq, is_meth, &mut pb.ez, &mut pb.kb, &mut pb.ug, &mut pb.rc);
++        let n_add = matesw(opt, l2b, hit, pes, &paux, qseq, is_meth, &mut pb.qs, &mut pb.ez, &mut pb.kb, &mut pb.ug, &mut pb.rc);
+         if pb.rc.mode == RescueMode::Collect {
+             return; // nothing rescued, nothing changed
+         }
+@@ -961,4 +1088,45 @@ mod tests {
+             assert!(ug.h.iter().all(|&v| v == 0), "it {it}: the table is not back to zero");
+         }
+     }
++
++    /// The count from the packed bases answers as the C's does: windows at any base, queries with N and repeats, a
++    /// table kept for the same key and one filled over another query's.
++    #[test]
++    fn ungap_packed_matches_c() {
++        let mut s = 13u64;
++        let mut rnd = move |n: usize| (crate::util::splitmix64(&mut s) % n as u64) as usize;
++        let (mut t, mut cnt, mut q) = (UgTab::default(), Vec::new(), Vec::new());
++        for it in 0..4000u64 {
++            let g = rnd(200);
++            let n = [rnd(20), rnd(700), 100 + rnd(2000)][rnd(3)];
++            let mut refs: Vec<u8> = (0..n).map(|_| rnd(if it % 7 == 0 { 2 } else { 4 }) as u8).collect();
++            if it % 4 != 3 {
++                q = (0..1 + rnd(255)).map(|_| if rnd(60) == 0 { 4 } else { rnd(4) as u8 }).collect();
++                if it % 5 == 0 {
++                    let p = 1 + rnd(9);
++                    for i in p..q.len() {
++                        q[i] = q[i - p];
++                    }
++                }
++            }
++            if n > q.len() && it % 2 == 0 {
++                let at = rnd(n - q.len());
++                for (x, &c) in refs[at..].iter_mut().zip(&q) {
++                    *x = c & 3;
++                }
++            }
++            let mut pac = vec![0u64; (g + n) / 32 + 2];
++            for (i, &c) in refs.iter().enumerate() {
++                pac[(g + i) >> 5] |= (c as u64) << (((g + i) & 31) << 1);
++            }
++            t.fill(&q, 1 + it / 4 * 4 + (it % 4).min(2));
++            let (max, at) = t.count(&pac, g as u64, n, &mut cnt);
++            let (m, i, good, n_kmer) = ungap_c(&q, &refs, UG_K as i32, 0);
++            assert_eq!((max, at, t.set.len() as i32), (m, i, n_kmer), "it {it}");
++            assert_eq!(one_good(&cnt, max), good == 1, "it {it}");
++            let mut b = vec![0u8; n];
++            crate::l2b::get_bases(&pac, g as u64, &mut b);
++            assert_eq!(b, refs, "it {it}");
++        }
++    }
+ }
+diff --git a/src/minibwa/seed.rs b/src/minibwa/seed.rs
+index 45c1d1d..09331ba 100644
+--- a/src/minibwa/seed.rs
++++ b/src/minibwa/seed.rs
+@@ -56,10 +56,13 @@ fn as_k<T>(a: &mut [Sai]) -> &mut [T] {
+     unsafe { std::slice::from_raw_parts_mut(a.as_mut_ptr() as *mut T, a.len()) }
+ }
+ 
++/// Queries searched side by side: enough of them that every index block has arrived when its turn comes, few enough that
++/// their lists stay in the L2 cache.
++const MAX_BATCH: usize = 400;
++
+ /// mb_seed_intv_batch: SMEMs, then sub-SMEMs inside the long ones with few occurrences, for a batch of queries; pac as
+ /// in Bwt::smem_batch.
+ pub fn seed_intv_batch(bwt: &Bwt, pac: Option<&[u64]>, seqs: &[&[u8]], min_len: i32, max_sub_occ: i32, v: &mut [Vec<Sai>], s: &mut Vec<SmemEntry>) {
+-    const MAX_BATCH: usize = 50;
+     let n_seq = seqs.len();
+     for x in v.iter_mut() {
+         x.clear();
+@@ -69,7 +72,7 @@ pub fn seed_intv_batch(bwt: &Bwt, pac: Option<&[u64]>, seqs: &[&[u8]], min_len:
+         let en = (i + MAX_BATCH).min(n_seq);
+         s.clear();
+         for j in i..en {
+-            s.push(SmemEntry::new(min_len, 1, 0, seqs[j].len() as i32, seqs[j].as_ptr(), j));
++            s.push(SmemEntry::new(min_len, 1, 0, seqs[j].len() as i32, seqs[j], j));
+         }
+         bwt.smem_batch(pac, s, v);
+         i = en;
+@@ -86,7 +89,7 @@ pub fn seed_intv_batch(bwt: &Bwt, pac: Option<&[u64]>, seqs: &[&[u8]], min_len:
+             }
+             let half = (en - st) / 2;
+             let ml = if half as i64 > min_len as i64 { half as i32 } else { min_len };
+-            s.push(SmemEntry::new(ml, (p.size + 1) as i32, st as i32, en as i32, seqs[i].as_ptr(), i));
++            s.push(SmemEntry::new(ml, (p.size + 1) as i32, st as i32, en as i32, seqs[i], i));
+             if s.len() == MAX_BATCH {
+                 bwt.smem_batch(pac, s, v);
+                 s.clear();
+@@ -334,3 +337,87 @@ pub fn anchor_sort(l2b: &L2b, a: &mut [Anchor]) {
+         x.tpos -= (ctg.off * 2 + ctg.len * (x.sid & 1) as u64) as i64;
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::conc::sync::atomic::{AtomicUsize, Ordering};
++    use std::time::Instant;
++
++    /// The seeding of real reads as mapmain's seed_sb does it: ns per read and thread of each part, and a hash of all
++    /// SMEMs and SA values, which must not change. MB_SEED_INDEX=<prefix> MB_SEED_READS=<R1.fastq.gz,R2.fastq.gz>
++    /// [T=1] [K=10] [ROUNDS=3] cargo test --release seed_bench -- --ignored --nocapture
++    #[test]
++    #[ignore]
++    fn seed_bench() {
++        let env = |k: &str, d: usize| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
++        let (Ok(prefix), Ok(reads)) = (std::env::var("MB_SEED_INDEX"), std::env::var("MB_SEED_READS")) else { return };
++        let t0 = Instant::now();
++        let idx = crate::mapmain::idx_load(prefix.as_bytes(), env("K", 10) as u32).expect("index");
++        let mut fps: Vec<_> = reads.split(',').map(|p| crate::kseq::bseq_open(p.as_bytes(), false, false, 0).expect("reads")).collect();
++        let seqs: Vec<Vec<u8>> = crate::kseq::bseq_read_frag(&mut fps, 1 << 40, Vec::new()).expect("reads")
++            .into_iter().map(|s| s.seq.iter().map(|&c| crate::util::NT4[c as usize]).collect()).collect();
++        println!("loaded in {:.1} s, {} reads", t0.elapsed().as_secs_f64(), seqs.len());
++        let (sb, nt) = (env("SB", 48), env("T", 1));
++        for round in 0..env("ROUNDS", 3) {
++            let next = AtomicUsize::new(0);
++            let t0 = Instant::now();
++            let res: Vec<([f64; 3], u64, usize, usize)> = std::thread::scope(|sc| {
++                let hs: Vec<_> = (0..nt).map(|_| sc.spawn(|| {
++                    let (mut sai, mut ent) = (vec![Vec::new(); sb], Vec::new());
++                    let (mut rows, mut unknown, mut z) = (Vec::new(), Vec::new(), Vec::new());
++                    let (mut t, mut hash, mut n_smem, mut n_row) = ([0f64; 3], 0u64, 0usize, 0usize);
++                    loop {
++                        let i = next.fetch_add(1, Ordering::Relaxed) * sb;
++                        if i >= seqs.len() {
++                            break;
++                        }
++                        let qs: Vec<&[u8]> = seqs[i..(i + sb).min(seqs.len())].iter().map(|s| &s[..]).collect();
++                        let n = qs.len();
++                        let a = Instant::now();
++                        seed_intv_batch(&idx.bwt, idx.text(), &qs, 19, 10, &mut sai[..n], &mut ent);
++                        let b = Instant::now();
++                        rows.clear();
++                        let ends: Vec<usize> = sai[..n].iter_mut().map(|u| {
++                            anchor_rows(u, 250, &mut rows);
++                            rows.len()
++                        }).collect();
++                        unknown.clear();
++                        unknown.extend(rows.iter().filter(|&&r| r & SA_KNOWN == 0));
++                        let c = Instant::now();
++                        idx.bwt.sa_batch(&mut unknown, &mut z);
++                        let d = Instant::now();
++                        t[0] += (b - a).as_secs_f64();
++                        t[1] += (c - b).as_secs_f64();
++                        t[2] += (d - c).as_secs_f64();
++                        n_row += unknown.len();
++                        // a hash per read, so that the batches' sizes do not matter; x[1] counts only where it holds the SA
++                        // value: nothing else reads it
++                        let (mut r0, mut found) = (0, unknown.iter());
++                        for (r, (u, &r1)) in sai[..n].iter().zip(&ends).enumerate() {
++                            let mut h = (i + r) as u64;
++                            let mut add = |x: u64| h = (h ^ x).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29);
++                            n_smem += u.len();
++                            for s in u {
++                                let sa = if s.x[1] & SA_KNOWN != 0 { s.x[1] } else { 0 };
++                                [s.x[0], sa, s.size, s.info].into_iter().for_each(&mut add);
++                            }
++                            for &row in &rows[r0..r1] {
++                                add(if row & SA_KNOWN != 0 { row ^ SA_KNOWN } else { *found.next().unwrap() });
++                            }
++                            r0 = r1;
++                            hash = hash.wrapping_add(h);
++                        }
++                    }
++                    (t, hash, n_smem, n_row)
++                })).collect();
++                hs.into_iter().map(|h| h.join().unwrap()).collect()
++            });
++            let wall = t0.elapsed().as_secs_f64();
++            let ns = |k: usize| res.iter().map(|r| r.0[k]).sum::<f64>() * 1e9 / seqs.len() as f64;
++            println!("round {round}: {wall:.2} s, {nt} threads; ns a read: search {:.0}, sort {:.0}, SA {:.0}; {} SMEMs, {} rows, hash {:016x}",
++                ns(0), ns(1), ns(2), res.iter().map(|r| r.2).sum::<usize>(), res.iter().map(|r| r.3).sum::<usize>(),
++                res.iter().fold(0u64, |s, r| s.wrapping_add(r.1)));
++        }
++    }
++}
+diff --git a/src/minibwa/simd.rs b/src/minibwa/simd.rs
+index 8edd0eb..251e655 100644
+--- a/src/minibwa/simd.rs
++++ b/src/minibwa/simd.rs
+@@ -42,6 +42,12 @@ pub trait V: Copy {
+     fn max16(self, b: Self) -> Self;
+     fn adds16(self, b: Self) -> Self;
+     fn subs_u16(self, b: Self) -> Self;
++    fn cmpeq16(self, b: Self) -> Self;
++    fn cmpgt16(self, b: Self) -> Self;
++    /// The 16-bit lanes one up, lane 0 from lane 7 of x (_mm_alignr_epi8(self, x, 14))
++    fn shin_lo(self, x: Self) -> Self;
++    /// The 16-bit lanes one down, lane 7 from lane 0 of x (_mm_alignr_epi8(x, self, 2))
++    fn shin_hi(self, x: Self) -> Self;
+     fn hmax_u8(self) -> i32;
+     fn hmax_i16(self) -> i32;
+     /// every byte of a <= the one of b (unsigned)
+@@ -309,6 +315,24 @@ impl V for Scalar {
+         self.map16(b, |x, y| (x as u16).saturating_sub(y as u16) as i16)
+     }
+     #[inline(always)]
++    fn cmpeq16(self, b: Self) -> Self {
++        self.map16(b, |x, y| -((x == y) as i16))
++    }
++    #[inline(always)]
++    fn cmpgt16(self, b: Self) -> Self {
++        self.map16(b, |x, y| -((x > y) as i16))
++    }
++    #[inline(always)]
++    fn shin_lo(self, x: Self) -> Self {
++        let (a, b) = (self.i16s(), x.i16s());
++        Scalar::from_i16s(std::array::from_fn(|k| if k == 0 { b[7] } else { a[k - 1] }))
++    }
++    #[inline(always)]
++    fn shin_hi(self, x: Self) -> Self {
++        let (a, b) = (self.i16s(), x.i16s());
++        Scalar::from_i16s(std::array::from_fn(|k| if k == 7 { b[0] } else { a[k + 1] }))
++    }
++    #[inline(always)]
+     fn hmax_u8(self) -> i32 {
+         *self.0.iter().max().unwrap() as i32
+     }
+@@ -554,6 +578,22 @@ pub mod neon {
+             Neon(unsafe { vreinterpretq_u8_u16(vqsubq_u16(vreinterpretq_u16_u8(self.0), vreinterpretq_u16_u8(b.0))) })
+         }
+         #[inline(always)]
++        fn cmpeq16(self, b: Self) -> Self {
++            Neon(unsafe { vreinterpretq_u8_u16(vceqq_s16(vreinterpretq_s16_u8(self.0), vreinterpretq_s16_u8(b.0))) })
++        }
++        #[inline(always)]
++        fn cmpgt16(self, b: Self) -> Self {
++            Neon(unsafe { vreinterpretq_u8_u16(vcgtq_s16(vreinterpretq_s16_u8(self.0), vreinterpretq_s16_u8(b.0))) })
++        }
++        #[inline(always)]
++        fn shin_lo(self, x: Self) -> Self {
++            Neon(unsafe { vextq_u8::<14>(x.0, self.0) })
++        }
++        #[inline(always)]
++        fn shin_hi(self, x: Self) -> Self {
++            Neon(unsafe { vextq_u8::<2>(self.0, x.0) })
++        }
++        #[inline(always)]
+         fn hmax_u8(self) -> i32 {
+             unsafe { vmaxvq_u8(self.0) as i32 }
+         }
+@@ -717,6 +757,22 @@ pub mod sse {
+             Sse(unsafe { _mm_subs_epu16(self.0, b.0) })
+         }
+         #[inline(always)]
++        fn cmpeq16(self, b: Self) -> Self {
++            Sse(unsafe { _mm_cmpeq_epi16(self.0, b.0) })
++        }
++        #[inline(always)]
++        fn cmpgt16(self, b: Self) -> Self {
++            Sse(unsafe { _mm_cmpgt_epi16(self.0, b.0) })
++        }
++        #[inline(always)]
++        fn shin_lo(self, x: Self) -> Self {
++            Sse(unsafe { _mm_alignr_epi8::<14>(self.0, x.0) })
++        }
++        #[inline(always)]
++        fn shin_hi(self, x: Self) -> Self {
++            Sse(unsafe { _mm_alignr_epi8::<2>(x.0, self.0) })
++        }
++        #[inline(always)]
+         fn hmax_u8(self) -> i32 {
+             unsafe {
+                 let mut x = self.0;
+diff --git a/src/minibwa/util.rs b/src/minibwa/util.rs
+index 9f6e5b9..01d3e5c 100644
+--- a/src/minibwa/util.rs
++++ b/src/minibwa/util.rs
+@@ -250,18 +250,6 @@ pub fn prefetch<T>(p: *const T) {
+     }
+ }
+ 
+-/// kom_roundup32
+-#[inline]
+-pub fn roundup32(mut x: u32) -> u32 {
+-    x = x.wrapping_sub(1);
+-    x |= x >> 1;
+-    x |= x >> 2;
+-    x |= x >> 4;
+-    x |= x >> 8;
+-    x |= x >> 16;
+-    x.wrapping_add(1)
+-}
+-
+ /// Seconds since the first call (kom_realtime) and the CPU time (kom_cputime), for the [M::] lines.
+ pub fn realtime() -> f64 {
+     use std::sync::OnceLock;

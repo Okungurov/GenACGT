@@ -8,8 +8,9 @@ import SwiftUI
 /// 2026, the person's wish; Kit `HomebrewInstall`): Update Now runs `brew upgrade --formula okungurov/genacgt/genacgt` (`--cask` for the cask) and restarts, and with
 /// updates.install on (the default) it does so by itself while nothing runs, restarting only while GenACGT is not the
 /// app in front (else the bar says Restart). A copy from the zip updates itself the same way from the release's zip on
-/// GitHub (16 December 2026, the person's wish; Kit `ZipUpdate`): downloaded beside the app, checked by GitHub's SHA-256,
-/// its bundle ID, version and signature, and put in place of the old copy once GenACGT has quit. The formula's copy
+/// GitHub (16 December 2026, the person's wish; Kit `ZipUpdate`): downloaded beside the app, checked by GenACGT's own
+/// signature of it (Kit `UpdateSignature`, 23 December 2026), GitHub's SHA-256, its bundle ID, version and code signature,
+/// and put in place of the old copy once GenACGT has quit. The formula's copy
 /// links itself into /Applications (~/Applications when it can't write there). Off in Settings › General (updates.check). A build whose Info.plist names no
 /// repository (GenACGTRepository) asks nothing.
 @Observable
@@ -37,8 +38,14 @@ final class AppUpdater {
     static func canInstall(_ release: AppRelease) -> Bool {
         if homebrew != nil { return true }
         guard zipUpdate != nil, let zip = release.appZip else { return false }
-        return ZipUpdate.isAllowed(zip.url, repository: repository, testing: AppUpdate.localTestURL(UserDefaults.standard.string(forKey: testURLKey)) != nil)
+        return isAllowed(zip.url)
     }
+
+    /// A file of the release at the repository's own address on GitHub (or on this Mac, in the local test).
+    private static func isAllowed(_ url: URL) -> Bool {
+        ZipUpdate.isAllowed(url, repository: repository, testing: AppUpdate.localTestURL(UserDefaults.standard.string(forKey: testURLKey)) != nil)
+    }
+
     /// Where the check asks: the local test's address, else the repository's latest release on GitHub.
     static var releaseURL: URL? {
         AppUpdate.localTestURL(UserDefaults.standard.string(forKey: testURLKey))
@@ -134,11 +141,14 @@ final class AppUpdater {
         }
         state = .installing(release)
         let result: String?
+        var untrusted = false
         if let homebrew = Self.homebrew {
             result = await Task.detached { Self.runBrew(homebrew) }.value
         } else if let zipUpdate = Self.zipUpdate, let asset = release.appZip {
-            result = await Self.prepare(zipUpdate, asset: asset, version: release.version)
-            if result == nil { staged = zipUpdate }
+            let failure = await Self.prepare(zipUpdate, release: release, asset: asset)
+            result = failure?.text
+            untrusted = failure?.isUntrusted ?? false
+            if failure == nil { staged = zipUpdate }
         } else {
             result = "this copy can't install it"
         }
@@ -148,6 +158,9 @@ final class AppUpdater {
             if announce {
                 if Self.homebrew != nil {
                     Self.say("Homebrew could not update GenACGT", failure + "\n\nIn Terminal: \(AppUpdate.brewCommand() ?? AppUpdate.formulaCommand)")
+                } else if untrusted {
+                    // Never the release's page here: what is there may not be GenACGT.
+                    Self.say("GenACGT did not install version \(release.tag)", failure + "\n\nThis copy stays as it is. Don’t install that version by hand either, until GenACGT’s page explains it.")
                 } else {
                     Self.say("GenACGT could not update itself", failure + "\n\nThe release’s page has it: \(release.page.absoluteString)")
                 }
@@ -158,13 +171,15 @@ final class AppUpdater {
         if announce || !NSApp.isActive, isQuiet() { restart() }
     }
 
-    /// The release's zip into the staging folder beside this copy, checked by GitHub's SHA-256, unpacked with ditto, and
-    /// the new app checked (bundle ID, version, signature) and freed of a quarantine mark; nil, or what went wrong (the
-    /// staging folder then goes).
-    nonisolated private static func prepare(_ update: ZipUpdate, asset: AppRelease.Asset, version: AppVersion?) async -> String? {
+    /// The release's zip into the staging folder beside this copy: GenACGT's own signature read and checked first (it
+    /// vouches for this version with this SHA-256), then the zip downloaded, held to that SHA-256, unpacked with ditto, and
+    /// the new app checked (bundle ID, version, code signature) and freed of a quarantine mark; nil, or what went wrong
+    /// (the staging folder then goes).
+    nonisolated private static func prepare(_ update: ZipUpdate, release: AppRelease, asset: AppRelease.Asset) async -> ZipFailure? {
         let fm = FileManager.default
         try? fm.removeItem(at: update.staging)
         do {
+            try await checkSignature(of: release, asset: asset)
             try fm.createDirectory(at: update.staging, withIntermediateDirectories: true)
             var request = URLRequest(url: asset.url, timeoutInterval: 60)
             let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
@@ -179,7 +194,7 @@ final class AppUpdater {
             guard run("/usr/bin/ditto", ["-x", "-k", update.zip.path, update.unpacked.path]).status == 0 else {
                 throw ZipFailure("the zip could not be unpacked")
             }
-            if let problem = ZipUpdate.problem(newApp: update.newApp, bundleID: Bundle.main.bundleIdentifier, version: version) {
+            if let problem = ZipUpdate.problem(newApp: update.newApp, bundleID: Bundle.main.bundleIdentifier, version: release.version) {
                 throw ZipFailure(problem)
             }
             let signature = run("/usr/bin/codesign", ["--verify", "--deep", "--strict", update.newApp.path])
@@ -189,11 +204,33 @@ final class AppUpdater {
             return nil
         } catch {
             try? fm.removeItem(at: update.staging)
-            return (error as? ZipFailure)?.text ?? error.localizedDescription
+            return error as? ZipFailure ?? ZipFailure(error.localizedDescription)
         }
     }
 
-    private struct ZipFailure: Error { let text: String; init(_ text: String) { self.text = text } }
+    /// Throws unless the release carries a signature by GenACGT's key for this version and this zip's SHA-256.
+    nonisolated private static func checkSignature(of release: AppRelease, asset: AppRelease.Asset) async throws {
+        guard let signature = release.appZipSignature, let sha256 = asset.sha256 else {
+            throw ZipFailure("The release has no signature by GenACGT’s author, so nothing shows that it comes from them.", isUntrusted: true)
+        }
+        guard await isAllowed(signature.url), (signature.size ?? 0) <= UpdateSignature.longest else {
+            throw ZipFailure("The release’s signature is not where or what it should be.", isUntrusted: true)
+        }
+        let (data, response) = try await URLSession.shared.data(for: URLRequest(url: signature.url, timeoutInterval: 30))
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw ZipFailure("the signature's download answered \((response as? HTTPURLResponse)?.statusCode ?? 0)")
+        }
+        guard UpdateSignature.verifies(String(decoding: data, as: UTF8.self), version: release.tag, sha256: sha256) else {
+            throw ZipFailure("The release’s signature is not GenACGT’s author’s, or is for another file.", isUntrusted: true)
+        }
+    }
+
+    /// `isUntrusted`: the release is not shown to be GenACGT's own, so the person is not sent to its page.
+    private struct ZipFailure: Error {
+        let text: String
+        let isUntrusted: Bool
+        nonisolated init(_ text: String, isUntrusted: Bool = false) { self.text = text; self.isUntrusted = isUntrusted }
+    }
 
     nonisolated private static func run(_ tool: String, _ arguments: [String]) -> (status: Int32, output: String) {
         let process = Process()
@@ -347,7 +384,7 @@ final class AppUpdater {
         alert.addButton(withTitle: brew ? "Open Release Page" : "Later")
         if brew { alert.addButton(withTitle: "Later") }
         alert.showsSuppressionButton = true
-        alert.suppressionButton?.title = "Don’t remind me about this version"
+        alert.suppressionButton?.title = said("Don’t remind me about this version")
         NSApp.activate()
         let answer = alert.runModal()
         if alert.suppressionButton?.state == .on {
@@ -422,8 +459,8 @@ struct UpdateSettings: View {
             Button("Check for Updates Now") { Task { await updater.check(announce: true) } }
                 .disabled(updater.state == .checking || AppUpdater.repository == nil)
         } header: {
-            Text("Updates")
-        } footer: {
+            Heading("Updates")
+        } note: {
             Text(AppUpdater.repository == nil
                  ? "This copy names no place to look for new versions."
                  : AppUpdater.homebrew != nil

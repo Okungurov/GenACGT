@@ -89,6 +89,12 @@ public struct AppRelease: Decodable, Equatable, Sendable {
         assets.first { $0.name == "GenACGT-\(tag).zip" && $0.sha256 != nil }
     }
 
+    /// The zip's signature by GenACGT's own key (`UpdateSignature`), a small file beside it; nil when the release has none.
+    public var appZipSignature: Asset? {
+        guard let appZip else { return nil }
+        return assets.first { $0.name == UpdateSignature.fileName(forZip: appZip.name) }
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         tag = try c.decode(String.self, forKey: .tag)

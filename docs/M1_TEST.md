@@ -12,7 +12,7 @@ It needs the macOS in VERSION.txt or later (bcftools asks for it). macOS asks ag
 - It opens, no "damaged" or "unidentified developer" message after the xattr line; the window shows.
 - Settings › Hardware names the chip, the cores (P and E), and the memory right.
 - Settings › Folders: choose Reference, Results, Temp (Temp on the internal disk); Database row shows GenACGTAllkitsinfo.sqlite in Application Support/GenACGT.
-- Settings › References: download GRCh38 (and its index: Download, not Build, when listed).
+- Settings › Genomes: download GRCh38 (and its index: Download, not Build, when listed).
 - Open a kit (a small one first: a Y and MT cut or a 0.4x file): header, first analysis, haplogroups.
 
 ## 2. Runs worth timing (same kit on both Macs, so the times compare)

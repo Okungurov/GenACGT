@@ -55,7 +55,13 @@ final class MenuState: ObservableObject {
     @Published private(set) var running = false
     @Published private(set) var paused = false
 
+    /// What the open kit has, for the commands that need it (B3, 21 December 2026: with a FASTQ kit they were on and said
+    /// "Something Went Wrong" when chosen); set by `AppModel.updateKitMenu`.
+    struct Kit: Equatable { var aligned = false, unalignable = false, mixed = false, bam37 = false, ySource = false, mtSource = false, measured = false }
+    @Published private(set) var kit = Kit()
+
     func update(hasSession: Bool) { if self.hasSession != hasSession { self.hasSession = hasSession } }
+    func update(kit: Kit) { if self.kit != kit { self.kit = kit } }
     func update(running: Bool, paused: Bool) {
         if self.running != running { self.running = running }
         if self.paused != paused { self.paused = paused }
@@ -71,33 +77,37 @@ final class AppModel {
     /// The room the run now starting or going will take on its work's disk (`roomForWork`), shown by the bottom bar's
     /// Disk while a run goes.
     var workReservation: WorkReservation?
-    /// Where the Reference Genome folder is being moved to, while its files move (Settings › References › Move…).
+    /// Whole-genome builds that were cut off and can go on (`findCutOffBuilds`), the latest first.
+    var cutOffBuilds: [CarryOn.Cut] = []
+    /// Where the Reference Genome folder is being moved to, while its files move (Settings › Genomes › Move…).
     var referenceMoveTarget: URL?
     /// Replaced when the database moves (Settings › Folders › Database), without a restart.
     private(set) var vault: SessionVault
     let hardware = HardwareMonitor()
     let tools = ToolCatalogModel()
     let runs = RunController()
-    /// Files, forensics, and runs of the selected session.
-    private(set) var workspace: SessionWorkspace?
+    /// Files, forensics, and runs of the open kit.
+    private(set) var openWorkspace: SessionWorkspace?
+    /// The kit a run is being started for when another one is open (`onKit`), read apart from the page. Set only while that
+    /// start goes, so `workspace` and `selectedSession` name the kit the run is for everywhere it asks.
+    private var workKit: (session: UUID, workspace: SessionWorkspace)?
+    /// The kit in work: the open one, or the one a queued or waiting run starts for (`onKit`).
+    var workspace: SessionWorkspace? { workKit?.workspace ?? openWorkspace }
     /// Where a session's Source folder seems to have gone (it is not where the session says): found by its files.
     var relocations: [UUID: URL] = [:]
     /// ZIPs of the lab's reads being unpacked now (Problems' Unpack), by path.
     var unpacking: Set<String> = []
     /// The input whose forensics sheet is open.
     var forensicsInput: SequencingInput?
+    /// The file Show File Header opens on (a Source row's right-click), else the kit's biggest BAM or CRAM.
+    var fileHeaderFile: URL?
 
     /// Session ▸ Show Reads File Details: the first file in Reads (the Reads tile's … menu has each one).
     func showReadsDetails() {
         forensicsInput = workspace?.inputs.first { workspace?.forensics[$0.id] != nil }
     }
-    /// The sheet a Make tile opened: FASTQ, BAM, or Export (Make › Make FASTQ…, Build BAM…, Export…).
+    /// The sheet a Make tile opened: FASTQ, BAM, or Export (Make › Make FASTQ…, Build CRAM…, Export…).
     var makeSheet: MakeSheet?
-    /// The aligner Build BAM remembered for each build ("GRCh38": "bwaMem"); a build with none takes GenACGT's pick.
-    /// A test store starts with none and keeps its choices to itself.
-    var alignerPreference: [String: String] = Store.isOverridden ? [:] : UserDefaults.standard.dictionary(forKey: "build.aligner") as? [String: String] ?? [:] {
-        didSet { if !Store.isOverridden { UserDefaults.standard.set(alignerPreference, forKey: "build.aligner") } }
-    }
     /// Edit Session (Command-I) for the open session.
     var showsEditSheet = false
     /// rCRS, the mitochondrion's reference sequence (bundled), for YFull's MTree walk.
@@ -110,7 +120,7 @@ final class AppModel {
     @ObservationIgnored private var cachedRCRS: String?
 
     /// The background recheck of closed kits on a new YFull tree: which kit, of how many (TreeUpdates.swift).
-    var retrace: (done: Int, of: Int, kit: String)?
+    var retrace: (done: Int, of: Int, kit: String, id: UUID)?
     @ObservationIgnored var retraceTask: Task<Void, Never>?
     @ObservationIgnored var treeUpdates: Task<Void, Never>?
     /// The hourly offer to free the room of indexes no build used for a day (`IndexSpace`).
@@ -119,7 +129,7 @@ final class AppModel {
     /// What the first analysis did once this launch, not at every page read (the MTree asked for).
     @ObservationIgnored var firstAnalysisNoted: Set<String> = []
     /// The paired share of BAMs with no statistics (GenACGT's own BAM of a FASTQ kit), by path: read off the main thread when
-    /// the session loads (`readPairedShares`), so Build BAM's sheet, which asks it while drawing, starts no Process.
+    /// the session loads (`readPairedShares`), so Build CRAM's sheet, which asks it while drawing, starts no Process.
     var pairedShares: [String: Double] = [:]
     /// Paths whose paired share is being read now.
     @ObservationIgnored var pairedShareReads: Set<String> = []
@@ -141,6 +151,10 @@ final class AppModel {
     /// Statistics of the open session's BAM and CRAM files.
     let statsStore = StatsStore()
     let haploStore = HaploStore()
+    /// Whose kit is whose, by their DNA (`People.swift`).
+    let people = PeopleStore()
+    /// Kits found to be one person's while none has a name: the sheet that asks for it.
+    var namingPerson: [UUID]?
     let checksums = ChecksumStore()
     let yfull = YFullDownloader()
     /// Whether a newer GenACGT is out (AppUpdates.swift).
@@ -160,9 +174,10 @@ final class AppModel {
     let indexDownloads = IndexDownloader()
     /// The genomes a problem asks for when it opens Download Reference Genomes: listed there and ticked, beside the main ones.
     var wantedReferences: [ReferenceDownload] = []
-    /// The requests waiting for a genome, by its id (`offerDownload`): they carry on when it is in the folder.
-    var pendingReferenceActions: [String: PendingReference] = [:]
-    /// Goes up when a genome is taken back from the Trash, so Settings › References reads its folder again.
+    /// The requests waiting for a genome, by its id (`offerDownload`), one a kit: each carries on in its own kit when the
+    /// genome is in the folder.
+    var pendingReferenceActions: [String: [PendingReference]] = [:]
+    /// Goes up when a genome is taken back from the Trash, so Settings › Genomes reads its folder again.
     var referencesTakenBack = 0
     /// Genomes `fetchNeededReferences` started this launch, so a failed one is not started again at every look.
     var autoFetchedReferences: Set<String> = []
@@ -171,7 +186,7 @@ final class AppModel {
     var referenceSearchDone = false
     /// Run › Export › one file: the Export sheet opens with that item alone ticked (`ExportSheet.Item` raw value).
     var exportOnly: String?
-    /// Builds ticked in Build BAM whose genome and index are being fetched (`prepareBuild`), by `preparingKey`.
+    /// Builds ticked in Build CRAM whose genome and index are being fetched (`prepareBuild`), by `preparingKey`.
     var preparing: [String: PreparingBuild] = [:]
     /// Make › One Click's goal going (`Goals.swift`), and what the last one left to say.
     var goal: GoalState?
@@ -192,26 +207,12 @@ final class AppModel {
 
     /// Set by the model and its extensions (kit card, files, runs) only; views read it.
     var sessions: [WGSSession] = []
-    /// One line per session for the filmstrip: the newest file made, or the running step.
-    private(set) var sessionSummaries: [UUID: String] = [:]
-
-    func reloadSummaries() {
-        var result: [UUID: String] = [:]
-        for session in sessions {
-            let artifacts = ((try? vault.artifacts(for: session.id)) ?? []).filter { !$0.isDeleted }
-            if let newest = artifacts.first {
-                let stages = Set(artifacts.map(\.stage))
-                let chain = ArtifactStage.allCases.filter { stages.contains($0) && $0 != .export }.map(\.shortTitle).joined(separator: " → ")
-                result[session.id] = chain.isEmpty ? newest.stage.title : chain
-            }
-        }
-        sessionSummaries = result
-    }
     var selection: SidebarSelection? {
         didSet {
-            MenuState.shared.update(hasSession: selectedSessionID != nil)
+            MenuState.shared.update(hasSession: openSessionID != nil)
+            updateKitMenu()
             // The session that closes keeps its newest facts (haplogroups, Y coverage) for its row in Previous Kits.
-            if selection != oldValue, case .session(let closing)? = oldValue, workspace?.sessionID == closing,
+            if selection != oldValue, case .session(let closing)? = oldValue, openWorkspace?.sessionID == closing,
                let session = sessions.first(where: { $0.id == closing }) {
                 storeKitCard(for: session)
                 // Its New badges were seen while it was open.
@@ -239,9 +240,21 @@ final class AppModel {
         openSettingsAction?()
     }
 
+    /// The Developer window (⌥⌘,) at one of its pages: Hardware or Bundled Tools (C3, 21 December 2026).
+    var developerPage: DeveloperWindow.Page = .hardware
+    func showDeveloper(_ page: DeveloperWindow.Page) {
+        developerPage = page
+        openWindowAction?(id: DeveloperWindow.id)
+    }
+
     /// Settings reopens on the last tab. Test and snapshot runs leave it alone.
     var settingsTab: SettingsTab = SettingsTab(rawValue: UserDefaults.standard.string(forKey: "settings.tab") ?? "") ?? .general {
         didSet { if !Store.isOverridden { UserDefaults.standard.set(settingsTab.rawValue, forKey: "settings.tab") } }
+    }
+
+    /// Says in the log which tools of an ended GenACGT were stopped.
+    static func noteLeftovers(_ found: [OrphanTools.Found]) {
+        log.notice("Stopped tools an earlier GenACGT left running: \(found.map(\.text).joined(separator: ", "), privacy: .public)")
     }
 
     init(vault: SessionVault) {
@@ -252,12 +265,12 @@ final class AppModel {
         FileResults.mayRemoveSidecar = { !testStore || $0.path.hasPrefix("/tmp/") || $0.path.hasPrefix("/private/tmp/") }
         _ = try? vault.markInterruptedRuns()
         // The tools of a run cut off by a crash or Force Quit are still going (launchd is their parent now): stopped, not
-        // left holding the Mac's cores and writing into Temp for hours. Never with a test store (a real GenACGT may be open).
+        // left holding the Mac's cores and writing into Temp for hours. Those run from an ended launch's own copy were stopped
+        // with it (`LaunchTools.snapshot`); here genacgt-bins, which runs from the app, and all of them when no copy could be
+        // made. Never with a test store (a real GenACGT may be open).
         if !testStore {
-            let orphans = OrphanTools.stop(OrphanTools.find(programs: tools.programs.map(\.url) + [SortBins.locate()].compactMap { $0 }))
-            if !orphans.isEmpty {
-                AppModel.log.notice("Stopped tools an earlier GenACGT left running: \(orphans.map(\.text).joined(separator: ", "), privacy: .public)")
-            }
+            let orphans = OrphanTools.end(OrphanTools.find(programs: (tools.programs.map(\.url) + [SortBins.locate()].compactMap { $0 } + (tools.port?.programs ?? []))))
+            if !orphans.isEmpty { AppModel.noteLeftovers(orphans) }
         }
         reload()
         // The database's own notice (a move to another folder that failed, say).
@@ -278,25 +291,40 @@ final class AppModel {
     @ObservationIgnored private var refreshing: (id: UUID, session: UUID, task: Task<Void, Never>)?
     @ObservationIgnored private var refreshAgain = false
 
-    /// Mark duplicates in every build (Settings).
     /// `Pipelines.quickWholeGenomeT2T`; the self-test lowers it to take its tiny kit through the candidates.
     var quickWholeGenomeT2T = Pipelines.quickWholeGenomeT2T
+    /// Mark duplicates in every build (Settings).
     var markDuplicates: Bool = UserDefaults.standard.object(forKey: "align.markdup") as? Bool ?? true {
         didSet { if !Store.isOverridden { UserDefaults.standard.set(markDuplicates, forKey: "align.markdup") } }
     }
 
-
     // MARK: Workspace
+
+    /// The open kit's facts the menus need (`MenuState.Kit`): asked after each read of its files and each analysis step.
+    func updateKitMenu() {
+        // A run is being started for a kit that isn't open: the menus are the open one's (`onKit` asks again after).
+        guard workKit == nil else { return }
+        guard let workspace, let session = selectedSession, workspace.sessionID == session.id else {
+            MenuState.shared.update(kit: .init())
+            return
+        }
+        MenuState.shared.update(kit: .init(aligned: !workspace.alignedInputs.isEmpty,
+                                           unalignable: !alignedSources(workspace, session: session).isEmpty,
+                                           mixed: mixedLabFile != nil, bam37: cramBAM != nil,
+                                           ySource: StatsSource.forHaplogroups(workspace) != nil || haploStore.canFindKept(.y, session.id),
+                                           mtSource: StatsSource.forMT(workspace) != nil || haploStore.canFindKept(.mt, session.id),
+                                           measured: !StatsSource.all(workspace).isEmpty))
+    }
 
     /// Rebuilds the selected session's workspace and reads its files again. One pass at a time: a request while a pass
     /// for the same session goes (a run's end and the folder watcher come together) makes one more pass after it, on what
     /// the session is then; another session's request stops the pass that goes. Two passes at once interleaved at their
     /// awaits: an older read overwrote a newer one, and files told by name could be recorded twice.
     func refreshWorkspace() {
-        guard let session = selectedSession else {
+        guard let id = openSessionID, let session = sessions.first(where: { $0.id == id }) else {
             refreshing?.task.cancel()
             refreshing = nil
-            workspace = nil
+            openWorkspace = nil
             return
         }
         if let refreshing, refreshing.session == session.id {
@@ -305,12 +333,13 @@ final class AppModel {
         }
         refreshing?.task.cancel()
         refreshAgain = false
-        let workspace = self.workspace?.sessionID == session.id ? self.workspace! : SessionWorkspace(sessionID: session.id)
-        self.workspace = workspace
+        let workspace = openWorkspace.flatMap { $0.sessionID == session.id ? $0 : nil } ?? SessionWorkspace(sessionID: session.id)
+        openWorkspace = workspace
         let pass = UUID()
         // The task starts after this function returns (the main actor), so `refreshing` is set before it reads it.
         let task = Task {
             await refreshPass(session, workspace)
+            updateKitMenu()
             guard refreshing?.id == pass else { return }
             refreshing = nil
             if refreshAgain, !Task.isCancelled {
@@ -341,6 +370,7 @@ final class AppModel {
         carryResultsToCRAMs(session.id)
         tidyResults(session.id)
         indexLabFiles(session.id)
+        keepIndexes(workspace)
         rememberExistingHealthFile(session.id)
         startFirstAnalysis(session.id)
         // Beside the pass, not in it: the self-test and snapshots wait for the pass alone.
@@ -351,8 +381,62 @@ final class AppModel {
     /// Waits for the workspace to finish reading, and for the pass that read it (self-test and snapshots).
     func workspaceLoaded() async {
         try? await Task.sleep(for: .milliseconds(100))
-        while workspace?.isLoading == true || refreshing != nil { try? await Task.sleep(for: .milliseconds(100)) }
+        while openWorkspace?.isLoading == true || refreshing != nil { try? await Task.sleep(for: .milliseconds(100)) }
     }
+
+    /// Runs `start` for that kit, whichever kit is open: a queued run, or one that waited for a genome or an index, starts long
+    /// after it was asked for, and with another kit opened meanwhile it took that kit's reads (found in the code, 23 December
+    /// 2026). The kit's files are read again first; when it isn't the open one they are read apart, and the page stays where
+    /// the person is. Only what `start` does before it returns sees that kit. False when the kit is gone: nothing started.
+    @discardableResult
+    func onKit(_ id: UUID, _ start: () -> Void) async -> Bool {
+        while let session = sessions.first(where: { $0.id == id }) {
+            if openSessionID == id {
+                await workspaceLoaded()
+                guard openSessionID == id, openWorkspace?.sessionID == id else { continue }
+                start()
+                return true
+            }
+            let workspace = SessionWorkspace(sessionID: id)
+            await workspace.load(session: session, tools: tools, vault: vault)
+            // Opened or deleted while its files were read: looked at again.
+            guard openSessionID != id, sessions.contains(where: { $0.id == id }) else { continue }
+            workKit = (id, workspace)
+            start()
+            workKit = nil
+            updateKitMenu()
+            return true
+        }
+        return false
+    }
+
+    /// Work that waited for a download goes on in its own kit (`onKit`), once no run goes: a run is not started beside
+    /// another, so a build whose genome came while the kit's first analysis went was dropped without a word.
+    func goOn(in kit: UUID?, _ work: @MainActor () -> Void) async {
+        var went = false
+        while !went {
+            while runs.isRunning || runs.isAdvancing { try? await Task.sleep(for: .seconds(1)) }
+            guard let kit else { return work() }
+            let here = await onKit(kit) {
+                guard !runs.isRunning, !runs.isAdvancing else { return }
+                went = true
+                work()
+            }
+            guard here else { return }
+        }
+    }
+
+    /// The person's answer to a question a run asks before it starts. A run starting for a kit that isn't open asks nothing (the
+    /// question would stand over another kit's page): it is not started, and why is said.
+    func answersFirstButton(_ alert: NSAlert) -> Bool {
+        guard let workKit else { return alert.runModal() == .alertFirstButtonReturn }
+        let name = sessions.first { $0.id == workKit.session }?.name ?? "A kit"
+        errorMessage = "\(name), not started: \(alert.messageText) \(alert.informativeText) Open that kit and start it there."
+        return false
+    }
+
+    /// A run is being started for a kit that isn't the open one (`onKit`): no window or sheet of that kit opens over the page.
+    var worksOnClosedKit: Bool { workKit != nil }
 
     // MARK: SNP panels and liftover
 
@@ -404,9 +488,7 @@ final class AppModel {
         return PanelLibrary.Entry(url: saved, title: name.replacingOccurrences(of: "_", with: " "), isBuiltIn: false)
     }
 
-    /// Full statistics of the file the Statistics section shows.
-    /// Session ▸ Find Y / mtDNA Haplogroup: the file the statistics show.
-    /// Settings › References: builds one index of a reference now. engine nil: the .fai. Runs as a run of the open
+    /// Settings › Genomes: builds one index of a reference now. engine nil: the .fai. Runs as a run of the open
     /// (or most recent) session, so it shows in its Run area and history, with Pause and Cancel.
     func indexReference(_ reference: ReferenceStatus, engine: AlignerEngine?) {
         guard !runs.isBusy else {
@@ -425,10 +507,23 @@ final class AppModel {
         runs.start(Pipelines.indexReference(reference, engine: engine, folders: folders, tools: tools), session: session.id)
     }
 
+    /// Session ▸ Find Y / mtDNA Haplogroup: the kit's best file for it.
     func findHaplogroup(_ kind: HaploStore.Kind) {
         // The Y from the kit's best file (T2T first), the mtDNA from the same file unless it holds none (`StatsSource.forMT`).
         guard let workspace, let source = kind == .mt ? StatsSource.forMT(workspace) : StatsSource.forHaplogroups(workspace) else {
-            errorMessage = "No BAM or CRAM in this session yet."
+            // No file here: from what the database kept of the one that is gone.
+            guard let session = selectedSession, haploStore.canFindKept(kind, session.id) else {
+                errorMessage = "No BAM or CRAM in this session yet, and no reads of one kept in the database."
+                return
+            }
+            let card = kitCard(for: session)
+            if kind == .y, card.isFemale || card.yIsFromSplit { return }
+            let place: @MainActor @Sendable () -> Void = { [weak self] in
+                // The session as it is by then (its card).
+                guard let self, let session = sessions.first(where: { $0.id == session.id }) else { return }
+                haploStore.findKept(kind, session: session, model: self)
+            }
+            if kind == .y { yfull.refreshIfNewer(then: place) } else { yfull.refreshMTreeIfNewer(then: place) }
             return
         }
         // A woman has no Y to search (her few Y reads are mismapped); quietly, as searches also start on their own.
@@ -458,6 +553,7 @@ final class AppModel {
         }
     }
 
+    /// Full statistics of the file the Statistics section shows.
     func measureFullStatistics() {
         guard let workspace else { return }
         let sources = StatsSource.all(workspace)
@@ -474,9 +570,13 @@ final class AppModel {
         return workspace.alignedInputs.contains { statsStore.stats[$0.files[0].path]?.mixture?.isMixed == true }
     }
 
-    var selectedSessionID: UUID? {
+    /// The kit the person has open.
+    var openSessionID: UUID? {
         if case .session(let id) = selection { id } else { nil }
     }
+
+    /// The kit in work: the open one, or the one a queued or waiting run starts for (`onKit`).
+    var selectedSessionID: UUID? { workKit?.session ?? openSessionID }
 
     var selectedSession: WGSSession? {
         guard let id = selectedSessionID else { return nil }
@@ -486,8 +586,7 @@ final class AppModel {
     func reload() {
         perform { sessions = try vault.allSessions() }
         rememberSharedFolders()
-        reloadSummaries()
-        if let id = selectedSessionID, !sessions.contains(where: { $0.id == id }) {
+        if let id = openSessionID, !sessions.contains(where: { $0.id == id }) {
             selection = sessions.first.map { .session($0.id) }
         }
     }
@@ -624,7 +723,7 @@ final class AppModel {
     /// A blank session waiting for its Source is opened again rather than made twice (a second click on +, say).
     func newSession() {
         if let blank = sessions.first(where: { isBlank($0.id) }) {
-            if selectedSessionID != blank.id { selection = .session(blank.id) }
+            if openSessionID != blank.id { selection = .session(blank.id) }
             return
         }
         perform {
@@ -637,7 +736,7 @@ final class AppModel {
     /// Blank sessions (no Source, nothing made, nothing run) other than the open one go: at launch, and when one is left
     /// for another session. They hold nothing to keep.
     func dropBlankSessions() {
-        let blanks = sessions.filter { $0.id != selectedSessionID && isBlank($0.id) }
+        let blanks = sessions.filter { $0.id != openSessionID && isBlank($0.id) }
         guard !blanks.isEmpty else { return }
         perform {
             for session in blanks { try vault.delete(session.id) }
@@ -719,9 +818,9 @@ final class AppModel {
         }
     }
 
-    func delete(_ id: UUID) {
+    func delete(_ id: UUID, results: Bool = false) {
         pendingDelete = nil
-        perform { try vault.delete(id) }
+        perform { try vault.delete(id, results: results) }
         reload()
     }
 
@@ -923,7 +1022,7 @@ final class AppModel {
     /// needs no alert: there is nothing left to change. Every error goes into the system log (Console: com.genacgt.app).
     func perform(_ body: () throws -> Void, file: String = #fileID, line: Int = #line) {
         do { try body() } catch {
-            Self.log.error("\(file, privacy: .public):\(line, privacy: .public) \(String(describing: error), privacy: .public)")
+            Self.log.error("\(file, privacy: .public):\(line, privacy: .public) \(String(describing: error), privacy: .private)")
             if case VaultError.notFound = error { reload(); return }
             errorMessage = error.localizedDescription
         }
@@ -939,7 +1038,7 @@ enum ForensicsReaderShim {
     }
 }
 
-/// A build ticked in Build BAM while what it needs comes.
+/// A build ticked in Build CRAM while what it needs comes.
 struct PreparingBuild {
     var target: AppModel.BuildTarget
     var input: BuildInput

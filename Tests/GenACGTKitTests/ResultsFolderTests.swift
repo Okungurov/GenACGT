@@ -135,9 +135,9 @@ struct RunFailureTests {
 
     @Test func aReportCarriesNoNames() {
         let raw = "samtools stopped with code 1: [E::hts_open] Failed to open /Volumes/Kits/@PersonL/MyHeritage_GRC999000002.cram for kit 6543210123"
-        let report = RunFailure.report(title: "Cut Y and MT for YFull", raw: raw, appVersion: "1.0", system: "27.2")
+        let report = RunFailure.report(title: "Cut Haplogroup Data (Y and MT)", raw: raw, appVersion: "1.0", system: "27.2")
         #expect(!report.contains("Kaysen") && !report.contains("4TB") && !report.contains("GRC999000002") && !report.contains("6543210123"))
-        #expect(report.contains("<file>.cram") && report.contains("Cut Y and MT for YFull") && report.contains("Failed to open"))
+        #expect(report.contains("<file>.cram") && report.contains("Cut Haplogroup Data (Y and MT)") && report.contains("Failed to open"))
     }
 }
 
@@ -161,10 +161,45 @@ extension LabFileChecksTests {
         try FileManager.default.removeItem(at: index)
         #expect(HaplogroupFinder.restoreIndex(for: file, to: index))
         #expect(try Data(contentsOf: index) == body)
-        // A changed file: the kept copy is not of it.
+        // The same bytes with another date (a copy back from cold storage): its index still.
         try FileManager.default.removeItem(at: index)
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -86_400)], ofItemAtPath: file.path)
+        #expect(HaplogroupFinder.restoreIndex(for: file, to: index))
+        // A changed file (another build of the same size): the kept copy is not of it.
+        try FileManager.default.removeItem(at: index)
+        try Data("CRAM".utf8).write(to: file)
         #expect(!HaplogroupFinder.restoreIndex(for: file, to: HaplogroupFinder.cachedIndexURL(for: file)))
+    }
+
+    @Test func aKitDeletedWithItsResultsLeavesNothingAndOrphanIndexesGo() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "genacgt-del-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+        let source = folder.appending(path: "Kit", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let vault = try SessionVault(url: folder.appending(path: "vault.sqlite"))
+        let kept = try vault.createSession(name: "Kept"), gone = try vault.createSession(name: "Gone")
+        let keptSource = folder.appending(path: "Other", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: keptSource, withIntermediateDirectories: true)
+        try vault.setFolder(source, role: .input, for: gone.id)
+        try vault.setFolder(keptSource, role: .input, for: kept.id)
+        let lab = source.appending(path: "kit.cram"), other = keptSource.appending(path: "other.cram")
+        try Data("a".utf8).write(to: lab)
+        try Data("b".utf8).write(to: other)
+        try vault.setFileResult("stats", Data("s".utf8), for: lab)
+        try vault.setFileResult("index", Data("i".utf8), for: lab)
+        try vault.setFileResult("index", Data("j".utf8), for: other)
+        // Deleted and its results kept: they come back if it is added again.
+        try vault.delete(gone.id)
+        #expect(try vault.fileResult("stats", for: lab) != nil)
+        // No kit holds the file and it is gone: its index goes at launch; the other kit's stays.
+        try FileManager.default.removeItem(at: lab)
+        #expect(try vault.removeOrphanIndexes() == 1)
+        #expect(try vault.fileResult("index", for: other) != nil)
+        // Deleted with its results: nothing of its files is left.
+        try vault.setFileResult("stats", Data("t".utf8), for: other)
+        try vault.delete(kept.id, results: true)
+        #expect(try vault.fileResult("stats", for: other) == nil)
+        #expect(try vault.fileResult("index", for: other) == nil)
     }
 }
 
@@ -320,6 +355,26 @@ struct MadeFileTests {
 
 @Suite("Phone updates")
 struct PhoneUpdatesTests {
+    /// Every message says first what the run makes (20 December 2026, the person's wish).
+    @Test func theMessageSaysWhatIsMade() {
+        #expect(PhoneUpdates.label(kind: .align, kit: "DN000001", title: "Build GRCh38 with minibwa", build: "38")
+                == "GenACGT: Make 38 BAM · DN000001 · Build GRCh38 with minibwa")
+        #expect(PhoneUpdates.label(kind: .alignT2T, kit: nil, title: "Build T2T with minibwa", build: "T2T") == "GenACGT: Make T2T BAM · Build T2T with minibwa")
+        #expect(PhoneUpdates.label(kind: .cram, kit: nil, title: "Archive as CRAM") == "GenACGT: Make CRAM · Archive as CRAM")
+        #expect(PhoneUpdates.product(.unalign) == "FASTQ")
+    }
+
+    /// A run under five minutes in all is told once, at its end, with how long it took; a longer one at its start and quarters.
+    @Test func aShortRunIsToldOnlyAtItsEnd() {
+        let t0 = Date(timeIntervalSince1970: 0)
+        var short = PhoneUpdates(now: t0, timeZone: TimeZone(identifier: "UTC")!)
+        #expect(short.tick(title: "CRAM · x", fraction: 0.1, remaining: 120, now: t0 + 10) == nil)
+        #expect(short.tick(title: "CRAM · x", fraction: 0.6, remaining: 50, now: t0 + 70) == nil)
+        #expect(PhoneUpdates.finished("CRAM · x", status: .succeeded, elapsed: 130, failure: nil) == "Done: CRAM · x, 2 min")
+        var long = PhoneUpdates(now: t0, timeZone: TimeZone(identifier: "UTC")!)
+        #expect(long.tick(title: "BAM · x", fraction: 0.01, remaining: 2400, now: t0 + 10)?.hasPrefix("Started: BAM · x") == true)
+    }
+
     @Test func aMessageForEachQuarter() {
         var updates = PhoneUpdates(now: Date(timeIntervalSince1970: 0), timeZone: TimeZone(identifier: "UTC")!)
         // The first time the run knows its time, the start is said with when it will be ready.

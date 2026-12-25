@@ -1,8 +1,12 @@
 # Why GenACGT aligns with minibwa, not bwa mem
 
-GenACGT builds every whole genome (GRCh37, GRCh38, T2T) with **minibwa** (Heng Li, 2026), the successor of bwa mem by the
-same author. bwa mem can still be chosen in Build BAM, for any build. The file for YFull (Y and the mitochondrion on T2T) is
-aligned with bwa mem from the reads minibwa picks.
+*From 26.5 (25 December 2026) bwa mem's alignment comes from **bwa-mem4** (Benjamin Demaille, Rust, MIT), several times as fast as
+bwa itself; bwa is no longer in the app. The figures below were measured with bwa; for the reads' places they hold for bwa-mem4 too
+(docs/TOOLS.md, bwa-mem4), its times do not.*
+
+GenACGT builds GRCh38 with **minibwa** (Heng Li, 2026), the successor of bwa mem by the same author, and, from 26.5, T2T
+with bwa-mem4. The other one can be chosen in Build CRAM with ⌥ held, for that build. The haplogroup data (the file for YFull) (Y and the mitochondrion on T2T) is
+aligned with bwa-mem4 from the reads minibwa picks.
 
 The short answer: **minibwa reads a genome as well as bwa mem, in a third of the time.** Every figure below was measured
 with GenACGT's own commands on a MacBook Pro with an M5 Pro (24 GB), Temp on the internal SSD. The scripts are in
@@ -51,5 +55,5 @@ Illumina's HG002, 5 instead of 71).
 - A few weak false calls in T2T's Y satellite arm (27–62 Mb), where YFull has few markers: fewer than bwa mem at QUAL 30 and up.
 - MAPQ is each aligner's own scale, so a MAPQ threshold does not mean exactly the same with both.
 
-For genealogy, microarray files, YFull and health reports the two serve alike. Choose bwa mem in Build BAM when matching a
-pipeline that used it matters more than three times the time.
+For genealogy, microarray files, YFull and health reports the two serve alike. Choose bwa-mem4 for GRCh38 in Build CRAM (hold ⌥, click the aligner’s name) when matching a
+pipeline that used bwa mem matters.

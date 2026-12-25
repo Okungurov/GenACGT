@@ -6,21 +6,23 @@ import SwiftUI
 /// version, size, what GenACGT uses it for, and the release it was built from.
 struct ToolsSettings: View {
     @Environment(AppModel.self) private var model
+    @AppStorage(SamtoolsRS.key) private var samtoolsRS = true
+    @AppStorage(SamtoolsRS.minibwaKey) private var minibwaRS = true
 
     var body: some View {
         let catalog = model.tools
         if catalog.programs.isEmpty {
             Section {
                 ContentUnavailableView {
-                    Label("No Bundled Tools", systemImage: "shippingbox")
+                    NothingHereTitle("No Bundled Tools", systemImage: "shippingbox")
                 } description: {
-                    Text("Put the command-line tools in the BundledResources folder of the project, then build the app again.")
+                    Text("Put the command-line tools in the BundledResources folder of the project, then build the app again.").ownLabel()
                 } actions: {
                     Button("Check Again") { catalog.rescan() }
                 }
             }
         } else {
-            Section("Programs") {
+            Section(own: "Programs") {
                 ForEach(catalog.programs) { tool in
                     ToolRow(tool: tool,
                             version: catalog.versions[tool.id].map { versionText(tool, $0) },
@@ -32,9 +34,31 @@ struct ToolsSettings: View {
                     BuiltInRow(library: library)
                 }
             } header: {
-                Text("Built In")
-            } footer: {
+                Heading("Built In")
+            } note: {
                 Text("Libraries inside the programs and GenACGT itself, not files of their own.")
+            }
+            // Shown while this copy carries the port, or a switch is still on in a copy without it.
+            if catalog.port != nil || samtoolsRS {
+                Section {
+                    Toggle("Run samtools and bcftools as samtools-rs", isOn: $samtoolsRS)
+                        .disabled(catalog.port == nil && !samtoolsRS)
+                    if catalog.port?.minibwa != nil || minibwaRS {
+                        Toggle("Align with samtools-rs’ minibwa", isOn: $minibwaRS)
+                            .disabled(catalog.port?.minibwa == nil && !minibwaRS)
+                            .help("minibwa map from samtools-rs, a port of minibwa r429 that writes the same SAM. Turned on or off, it builds the index of your own FASTA.")
+                    }
+                    if let tool = catalog.portLine {
+                        ToolRow(tool: tool, version: catalog.versions[tool.id], upstream: catalog.upstreams[SamtoolsRS.folderName],
+                                title: SamtoolsRS.folderName)
+                    }
+                } header: {
+                    Heading("samtools-rs")
+                } note: {
+                    MoreText("The same output as samtools, bcftools, and minibwa, and a whole build about a quarter faster.",
+                     more: "samtools-rs is a port of samtools and bcftools 1.25 and of minibwa r429: every command GenACGT runs gives the same output (39 of 39 checked, minibwa's SAM byte for byte on eight labs' reads), and a whole build takes about a quarter less time (an M5 Pro: 37.8 against 49.7 minutes; an M1 Pro: 103 against 136). Each piece of the whole-genome gVCF is made in one process. Turned off, the stock samtools, bcftools and minibwa run everything."
+                         + (catalog.port == nil ? " This copy of GenACGT does not carry it: the stock tools run everything." : ""))
+                }
             }
             Section {
                 HStack(spacing: Space.sm) {
@@ -47,14 +71,14 @@ struct ToolsSettings: View {
                     Text(subtitle(catalog))
                     Spacer(minLength: 0)
                 }
-            } footer: {
+            } note: {
                 Text("Each program is built from the release page named beside it. GenACGT runs them itself; nothing installs them.")
             }
             .task { await catalog.probeVersions() }
         }
     }
 
-    /// "bwa 0.7.19-r1273": bwa reports "Version: 0.7.19-r1273", and every row names its program.
+    /// "bcftools 1.23": a tool that reports "Version: 1.23" alone still has its program named in its row.
     private func versionText(_ tool: BundledTool, _ reported: String) -> String {
         let prefix = "Version: "
         let number = reported.hasPrefix(prefix) ? String(reported.dropFirst(prefix.count)) : reported
@@ -74,6 +98,8 @@ private struct ToolRow: View {
     let tool: BundledTool
     let version: String?
     let upstream: URL?
+    /// Shown in place of the file's name: one row stands for samtools-rs' three programs.
+    var title: String?
 
     var body: some View {
         LabeledContent {
@@ -93,14 +119,14 @@ private struct ToolRow: View {
         } label: {
             VStack(alignment: .leading, spacing: Space.xs) {
                 HStack(spacing: Space.xs) {
-                    Text(tool.name)
+                    Text(title ?? tool.name)
                     Image(systemName: tool.isExecutable ? "checkmark.circle.fill" : "xmark.octagon.fill")
                         .foregroundStyle(tool.isExecutable ? .green : .red)
                         .help(tool.isExecutable ? "Can run" : "Not marked as executable")
                 }
-                if let purpose = ToolPurpose.text(for: tool.name) {
+                if let purpose = ToolPurpose.text(for: title ?? tool.name) {
                     Text(purpose)
-                        .font(.caption)
+                        .font(.own(.caption))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -125,8 +151,8 @@ private struct BuiltInRow: View {
         } label: {
             VStack(alignment: .leading, spacing: Space.xs) {
                 Text(library.name)
-                Text("\(library.purpose) Inside \(library.inside).")
-                    .font(.caption)
+                Text("\(said(library.purpose)) Inside \(library.inside).")
+                    .font(.own(.caption))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

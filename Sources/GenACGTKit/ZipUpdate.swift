@@ -3,8 +3,9 @@ import Foundation
 
 /// A copy of GenACGT not installed by Homebrew (the release's zip, put in Applications by hand) updates itself
 /// (16 December 2026, the person's wish: a person presses Update and it updates itself): the release's
-/// GenACGT-<version>.zip is downloaded from GitHub beside the app, checked by the SHA-256 GitHub gives for it, unpacked,
-/// and the new app checked (its bundle ID, its version, its signature); once GenACGT has quit, a small shell puts it in
+/// GenACGT-<version>.zip is downloaded from GitHub beside the app, checked by GenACGT's own signature of it
+/// (`UpdateSignature`) and the SHA-256 GitHub gives for it, unpacked, and the new app checked (its bundle ID, its version,
+/// its code signature); once GenACGT has quit, a small shell puts it in
 /// place of the old one (moved aside first, and back if the new one can't go in) and opens it. The rules here; the
 /// download and the processes in the app (`AppUpdater`).
 public struct ZipUpdate: Equatable, Sendable {

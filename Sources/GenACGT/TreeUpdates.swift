@@ -4,7 +4,7 @@ import SwiftUI
 /// YFull's trees kept current, and every kit's haplogroups found again on a new one.
 ///
 /// At launch and every 6 hours GenACGT asks GitHub for the YTree's and the MTree's versions (a few bytes each) and
-/// downloads a newer tree, once YFull's data was chosen in Settings › References. A new tree (downloaded here or by
+/// downloads a newer tree, once YFull's data was chosen in Settings › Genomes. A new tree (downloaded here or by
 /// Update) starts a recheck of the kits whose cards were read on an older one: the open session through its page
 /// (StatsLoader), the others one at a time in the background. mtDNA is placed again from its kept variants (no file
 /// read); the Y is read again from the file (minutes), when the file is here. A haplogroup that changed gets a New
@@ -26,8 +26,6 @@ extension AppModel {
                 await yfull.checkForUpdates()
                 // Closed kits that don't say yet whether their haplogroups came from the lab's file or yours.
                 await fillHaploFrom()
-                // Closed kits whose mtDNA call kept a chip's name the card doesn't show yet.
-                await fillMTChip()
                 // Closed kits whose files moved (to another disk): where they are, in their histories.
                 findMovedKits()
                 // Kits read on an older tree than the one here (a recheck cut off by quitting, say).
@@ -51,30 +49,36 @@ extension AppModel {
     /// already on these trees, with its files here, is left out. A disk connected (`afterMount`) may bring its better
     /// file: then it is asked again.
     func sessionsOnOlderTrees(afterMount: Bool = false) -> [WGSSession] {
-        let y = yfull.data.version, mt = yfull.mtreeVersion
         let signature = recheckSignature
         return sessions.filter { session in
             guard session.id != workspace?.sessionID, let card = session.kitCard else { return false }
             if !afterMount, session.overrides[Self.recheckedKey] == signature { return false }
-            let yFact = card.fact(.yHaplogroup), mtFact = card.fact(.mtHaplogroup)
-            // A mixed sample's Y is its man 1, split by hand: not read again here. A chip's calls are its own.
-            let yOld = y != nil && yFact?.origin == .haplogroup && yFact?.tree != nil && yFact?.tree != y
-            // An mtDNA call of a genome on no MTree yet (haplogrep's alone), or on an older one.
-            let mtOld = mt != nil && mtFact?.origin == .haplogroup && mtFact?.tree != mt
-            return yOld || mtOld
+            return !onOlderTree(card).isEmpty
         }
+    }
+
+    /// Which of a card's calls were made on an older tree than the one downloaded.
+    func onOlderTree(_ card: KitCard) -> Set<HaploStore.Kind> {
+        let y = yfull.data.version, mt = yfull.mtreeVersion
+        let yFact = card.fact(.yHaplogroup), mtFact = card.fact(.mtHaplogroup)
+        var old: Set<HaploStore.Kind> = []
+        // A mixed sample's Y is its man 1, split by hand: not read again here. A chip's calls are its own.
+        if y != nil, yFact?.origin == .haplogroup, yFact?.tree != nil, yFact?.tree != y { old.insert(.y) }
+        // An mtDNA call of a genome on no MTree yet (haplogrep's alone), or on an older one.
+        if mt != nil, mtFact?.origin == .haplogroup, mtFact?.tree != mt { old.insert(.mt) }
+        return old
     }
 
     /// Checks the kits read on an older tree again, one at a time, in the background (Active shows it).
     func retraceHaplogroups(afterMount: Bool = false) {
         guard retraceTask == nil else { Self.log.info("recheck: one is running"); return }
         let targets = sessionsOnOlderTrees(afterMount: afterMount)
-        Self.log.info("recheck: \(targets.map(\.name).joined(separator: ", "), privacy: .public)")
+        Self.log.info("recheck: \(targets.count) kits")
         guard !targets.isEmpty else { return }
         retraceTask = Task { [weak self] in
             guard let self else { return }
             for (index, session) in targets.enumerated() {
-                retrace = (index, targets.count, session.name)
+                retrace = (index, targets.count, session.name, session.id)
                 // A build gets the Mac to itself; the recheck waits.
                 while runs.isBusy { try? await Task.sleep(for: .seconds(30)) }
                 await retrace(session)
@@ -92,7 +96,7 @@ extension AppModel {
         guard let source = StatsSource.forHaplogroups(workspace) else {
             // No file: the Y is placed on the new tree from what the database kept, no file read; the kit waits for its
             // disk (checked again when one is connected).
-            replayKept(session)
+            await replayKept(session)
             retraceWaiting.insert(session.id)
             return
         }
@@ -102,7 +106,7 @@ extension AppModel {
         // replaces them: they are placed on the new trees from the database instead.
         if let stored = storedHaploRank(session), HaploRank(of: source) < stored,
            stored.file != source.url.lastPathComponent {
-            replayKept(session)
+            await replayKept(session)
             markRechecked(session.id)
             return
         }
@@ -119,15 +123,15 @@ extension AppModel {
         // A T2T Y filled in from the kit's GRCh38 file (T2T the main): that file's Y is read once when it is here, then the
         // T2T call is made again from both kept readings.
         var fill: YFill?
-        if !female, !mixedY, source.build == .t2t, results.y != nil || results.yfull != nil {
+        if !female, !mixedY, source.build == .t2t, results.yfull != nil {
             if let grch38 = grch38ToReadForY(workspace), FileManager.default.isReadableFile(atPath: grch38.url.path) {
                 var g38 = HaplogroupResults.cached(for: grch38.url) ?? HaplogroupResults()
                 do {
-                    try await readY(grch38, into: &g38, how: .file, chip: await haploStore.chipPanel(tools.chipManifest),
+                    try await readY(grch38, of: session.id, into: &g38, how: .file, chip: await haploStore.chipPanel(tools.chipManifest),
                                     purpose: "Y haplogroup of \(grch38.url.lastPathComponent) to fill the T2T call (recheck)")
                     g38.save(for: grch38.url)
                 } catch {
-                    Self.log.error("recheck \(session.name, privacy: .public): Y of \(grch38.url.lastPathComponent, privacy: .public) not read: \(error.localizedDescription, privacy: .public)")
+                    Self.log.error("recheck \(session.reportID, privacy: .private): Y of \(grch38.url.lastPathComponent, privacy: .private) not read: \(error.localizedDescription, privacy: .private)")
                 }
             }
             fill = yFill(for: source, results: results, in: workspace)
@@ -141,7 +145,7 @@ extension AppModel {
         if results.mtIsStale {
             do { try await readMT(source, into: &results, chip: chip, purpose: "mtDNA haplogroup of \(name) (recheck)") } catch {
                 failed = true
-                Self.log.error("recheck \(session.name, privacy: .public): mtDNA of \(name, privacy: .public) not read again: \(error.localizedDescription, privacy: .public)")
+                Self.log.error("recheck \(session.reportID, privacy: .private): mtDNA of \(name, privacy: .private) not read again: \(error.localizedDescription, privacy: .private)")
             }
         }
         if let placed = HaploStore.onMTree(results.mt, model: self) { results.mtYFull = placed }
@@ -155,7 +159,7 @@ extension AppModel {
                 let mtChip = await haploStore.chipPanel(tools.chipManifest)
                 do { try await readMT(mtSource, into: &mtResults, chip: mtChip, purpose: "mtDNA haplogroup of \(mtName) (recheck)") } catch {
                     failed = true
-                    Self.log.error("recheck \(session.name, privacy: .public): mtDNA of \(mtName, privacy: .public) not read again: \(error.localizedDescription, privacy: .public)")
+                    Self.log.error("recheck \(session.reportID, privacy: .private): mtDNA of \(mtName, privacy: .private) not read again: \(error.localizedDescription, privacy: .private)")
                 }
             }
             if let placed = HaploStore.onMTree(mtResults.mt, model: self) { mtResults.mtYFull = placed }
@@ -164,14 +168,16 @@ extension AppModel {
         }
         if let how = yHow {
             do {
-                try await readY(source, into: &results, how: how, chip: chip,
+                try await readY(source, of: session.id, into: &results, how: how, chip: chip,
                                 purpose: "Y haplogroup of \(name) on YTree v\(yfull.data.version ?? "") (recheck)", fill: fill)
+            } catch is HaplogroupFinder.FemaleVCF {
+                // No Y to find: nothing failed, and nothing to try again at the next launch.
             } catch {
                 failed = true
-                Self.log.error("recheck \(session.name, privacy: .public): Y of \(name, privacy: .public) not read on the new YTree: \(error.localizedDescription, privacy: .public)")
+                Self.log.error("recheck \(session.reportID, privacy: .private): Y of \(name, privacy: .private) not read on the new YTree: \(error.localizedDescription, privacy: .private)")
             }
         }
-        Self.log.info("recheck \(session.name, privacy: .public): mt \(before.mtYFull?.branch ?? "-", privacy: .public) → \(results.mtYFull?.branch ?? "-", privacy: .public)")
+        Self.log.info("recheck \(session.reportID, privacy: .private): mt \(before.mtYFull?.branch ?? "-", privacy: .private) → \(results.mtYFull?.branch ?? "-", privacy: .private)")
         if results != before { results.save(for: source.url) }
         // A read that failed (a disk asleep, a tool) is tried again at the next launch.
         if !failed { markRechecked(session.id) }
@@ -186,43 +192,98 @@ extension AppModel {
         cacheOverride(id, key: Self.recheckedKey, value: signature)
     }
 
+    /// The file a kit's calls came from, by name: the best one they were read from, else the one its card names.
+    func haploFile(of session: WGSSession) -> String? {
+        storedHaploRank(session)?.file ?? session.kitCard?.fact(.yHaplogroup)?.file ?? session.kitCard?.fact(.mtHaplogroup)?.file
+    }
+
+    /// Where a file of the kit that is gone was: another kit's gone file may have had the same name.
+    func pathOnce(of file: String, in session: WGSSession) -> String? {
+        if let made = (try? vault.artifacts(for: session.id))?.first(where: { $0.url.lastPathComponent == file }) { return made.path }
+        guard let folder = session.folders[.input]?.url else { return nil }
+        let listed = session.sourceList?.keys.first { ($0 as NSString).lastPathComponent == file }
+        return folder.appending(path: listed ?? file).path
+    }
+
     /// A kit whose best file is gone or moved: its calls are placed on the new trees from what the database kept (the Y's
     /// marker counts per YFull branch, the mitochondrion's variants), with no file read; the card takes the result.
-    func replayKept(_ session: WGSSession) {
-        guard let card = session.kitCard else { return }
-        guard let file = storedHaploRank(session)?.file ?? card.fact(.yHaplogroup)?.file ?? card.fact(.mtHaplogroup)?.file,
-              let data = try? vault.fileResult("haplogroups", named: file), var results = HaplogroupResults.usable(data) else { return }
-        let female = card.isFemale
-        let mixedY = card.yIsFromSplit
-        let version = yfull.data.version
+    /// kinds: one of them for Find in the open kit; force: the Y also when it is on this tree already (Find Again).
+    /// Returns what stopped it, in words.
+    @discardableResult
+    func replayKept(_ session: WGSSession, kinds: Set<HaploStore.Kind> = [.y, .mt], force: Bool = false) async -> String? {
+        let card = session.kitCard ?? KitCard()
+        guard let file = haploFile(of: session) ?? haploStore.kept[session.id]?.file else { return nil }
+        let path = pathOnce(of: file, in: session)
+        guard var results = HaplogroupResults.kept(named: file, path: path, in: vault) else { return nil }
+        var problem: String?
         // The mtDNA's own file, when the card's call came from another than the Y's (GRCh38 first): placed from its kept variants.
         var mtFrom: (results: HaplogroupResults, file: String)?
-        if let mtFile = card.fact(.mtHaplogroup)?.file, mtFile != file, !card.mtIsFromSplit,
-           let mtData = try? vault.fileResult("haplogroups", named: mtFile), var mtResults = HaplogroupResults.usable(mtData) {
-            if let placed = HaploStore.onMTree(mtResults.mt, model: self) { mtResults.mtYFull = placed }
-            mtFrom = (mtResults, mtFile)
+        if let mtFile = card.fact(.mtHaplogroup)?.file, mtFile != file, !card.mtIsFromSplit {
+            let mtPath = pathOnce(of: mtFile, in: session)
+            if var own = HaplogroupResults.kept(named: mtFile, path: mtPath, in: vault) {
+                if kinds.contains(.mt), let placed = HaploStore.onMTree(own.mt, model: self), placed != own.mtYFull {
+                    own.mtYFull = placed
+                    own.save(named: mtFile, path: mtPath, in: vault)
+                }
+                mtFrom = (own, mtFile)
+            }
         }
-        if results.hasPileup, !female, !mixedY, yReading(results, fileReadable: false) == .kept {
-            // Every marker's reads are kept: the Y is called again as from the file, on the new tree and rules.
-            Task {
+        if kinds.contains(.y), !card.isFemale, !card.yIsFromSplit {
+            if yReading(results, fileReadable: false, force: force) == .kept {
+                // Every marker's reads are kept: the Y is called again as from the file, on the new tree and rules.
                 let chip = await haploStore.chipPanel(tools.chipManifest)
                 let fill = yFill(for: nil, results: results, in: nil)
-                do { try await readY(nil, into: &results, how: .kept, chip: chip, purpose: "Y haplogroup of \(file)", fill: fill) } catch {
-                    Self.log.error("recheck \(session.name, privacy: .public): Y of \(file, privacy: .public) not placed again: \(error.localizedDescription, privacy: .public)")
+                do {
+                    problem = try await readY(nil, of: session.id, into: &results, how: .kept, chip: chip, purpose: "Y haplogroup of \(file)", fill: fill)
+                        .map { "YFull tree: " + $0 }
+                } catch {
+                    problem = error.localizedDescription
+                    Self.log.error("recheck \(session.reportID, privacy: .private): Y of \(file, privacy: .private) not placed again: \(error.localizedDescription, privacy: .private)")
                 }
-                if let placed = HaploStore.onMTree(results.mt, model: self) { results.mtYFull = placed }
-                results.save(named: file)
-                keepHaplogroups(results, file: file, in: session.id, mt: mtFrom)
+            } else if !results.hasPileup, let version = yfull.data.version, results.yfull?.treeVersion != version, let states = results.yStates,
+                      let tree = try? YFullTree.load(yfull.data.treeURL),
+                      let placed = YFullPredictor.replay(tree: tree, states: states, version: version) {
+                results.yfull = placed
             }
-            return
         }
-        if let version, results.yfull?.treeVersion != version, let states = results.yStates,
-           let tree = try? YFullTree.load(yfull.data.treeURL),
-           let placed = YFullPredictor.replay(tree: tree, states: states, anchor: results.yAnchor, version: version) {
-            results.yfull = placed
+        if kinds.contains(.mt) {
+            if let placed = HaploStore.onMTree(results.mt, model: self) { results.mtYFull = placed }
+            // Said for the file the card's call comes from.
+            let shown = mtFrom?.results ?? results
+            if shown.keepsMTVariants, HaploStore.onMTree(shown.mt, model: self) == nil {
+                problem = [problem, HaplogroupFinder.Failure.notOnMTree.localizedDescription].compactMap(\.self).joined(separator: "\n")
+            }
         }
-        if let placed = HaploStore.onMTree(results.mt, model: self) { results.mtYFull = placed }
-        keepHaplogroups(results, file: file, in: session.id, mt: mtFrom)
+        // The other kind may have been placed while the Y was: the record is read again, and takes only what was placed here.
+        var record = HaplogroupResults.kept(named: file, path: path, in: vault) ?? results
+        if kinds.contains(.y) { record.takeY(from: results) }
+        if kinds.contains(.mt) { record.takeMT(from: results) }
+        record.save(named: file, path: path, in: vault)
+        if kinds == [.mt], let mtFrom {
+            keepHaplogroups(mtFrom.results, file: mtFrom.file, in: session.id, kinds: kinds)
+        } else {
+            keepHaplogroups(record, file: file, in: session.id, kinds: kinds, mt: kinds.contains(.mt) ? mtFrom : nil)
+        }
+        // The kit is open: its page shows the new record.
+        if workspace?.sessionID == session.id { await loadKeptHaplogroups(session.id) }
+        return problem
+    }
+
+    /// What the database kept of the open kit's files that are gone, for its page and the menus.
+    func loadKeptHaplogroups(_ id: UUID) async {
+        guard let session = sessions.first(where: { $0.id == id }) else { return }
+        let names = [haploFile(of: session), session.kitCard?.fact(.mtHaplogroup)?.file]
+        let own = names.map { name in name.map { HaploStore.Gone(file: $0, path: pathOnce(of: $0, in: session)) } }
+        await haploStore.loadKept(id, vault: vault, y: own[0], mt: own[1])
+        updateKitMenu()
+    }
+
+    /// The open kit with no file here, its calls on an older tree than the one downloaded: placed on it from what the
+    /// database kept, as a kit with its files is found again (`StatsLoader`).
+    func placeKeptIfOlder(_ id: UUID) {
+        guard let workspace, workspace.sessionID == id, StatsSource.forHaplogroups(workspace) == nil,
+              let card = sessions.first(where: { $0.id == id })?.kitCard else { return }
+        for kind in onOlderTree(card) where haploStore.canFindKept(kind, id) { findHaplogroup(kind) }
     }
 
     /// A closed session's card takes the new calls; what changed gets its New badge and a line in the kit's history.
@@ -304,28 +365,6 @@ extension AppModel {
         }
     }
 
-    /// A closed kit's card takes the chip's mtDNA name its call kept (`HaplogroupResults.mtChipOnPath`), so Previous Kits
-    /// shows "K1c1>K1c1e2*" as the open session's title bar does; from the database alone, no file read.
-    /// A call without one is named first, from its kept variants (`HaploStore.chipName`), and kept.
-    func fillMTChip() async {
-        for session in sessions where session.id != workspace?.sessionID {
-            guard let card = session.kitCard, card[.mtChip] == nil, let fact = card.fact(.mtHaplogroup), fact.origin == .haplogroup,
-                  let file = fact.file, let data = try? vault.fileResult("haplogroups", named: file),
-                  var results = try? JSONDecoder().decode(HaplogroupResults.self, from: data),
-                  card[.mtHaplogroup]?.trimmingCharacters(in: CharacterSet(charactersIn: "?")) == results.mtYFull?.branch else { continue }
-            if results.mtChip == nil, let name = await haploStore.chipName(results.mt, model: self) {
-                results.mtChip = name
-                results.chip = results.chip ?? "23andMe v5"
-                results.save(named: file)
-            }
-            guard results.mtChipOnPath != nil, let index = sessions.firstIndex(where: { $0.id == session.id }),
-                  var now = sessions[index].kitCard else { continue }
-            now.takeMTChip(results, file: file)
-            try? vault.setKitCard(session.id, now)
-            sessions[index].kitCard = now
-        }
-    }
-
     // MARK: New badges
 
     static func newKey(_ key: KitCard.Key) -> String { "new." + key.rawValue }
@@ -370,7 +409,7 @@ struct NewBadge: View {
     var body: some View {
         Button { dismiss?() } label: {
             Text("New")
-                .font(.caption2.weight(.bold))
+                .font(.own(.caption2))
                 .foregroundStyle(Palette.accentText)
                 .padding(.horizontal, Space.xs)
                 .background(Capsule().fill(.tint.opacity(0.15)))
@@ -381,7 +420,7 @@ struct NewBadge: View {
     }
 }
 
-/// The bottom bar's right end: the YFull trees GenACGT reads haplogroups with, and their update. Click: Settings › References.
+/// The bottom bar's right end: the YFull trees GenACGT reads haplogroups with, and their update. Click: Settings › Genomes.
 struct TreeVersions: View {
     @Environment(AppModel.self) private var model
 
@@ -390,7 +429,7 @@ struct TreeVersions: View {
         let _ = downloader.revision
         let data = downloader.data
         let mtree = data.mtreeVersion.map { String($0.split(separator: "_").first ?? Substring($0)) }
-        Button { model.showSettings(.references) } label: {
+        Button { model.showSettings(.genomes) } label: {
             HStack(spacing: Space.md) {
                 // Each tree: Y or M and a tree for its name, its version centred under it; New beside the YTree while kits are checked.
                 BarItem(title: "Y", systemImage: "tree", imageFollows: true, centered: true) {
@@ -436,7 +475,7 @@ struct TreeVersions: View {
             lines.append("\(waiting.count == 1 ? "1 kit waits" : "\(waiting.count) kits wait") for its disk to be checked on the new trees, placed meanwhile from what was kept: "
                          + waiting.formatted(.list(type: .and)) + ". Each is checked when its disk is connected.")
         }
-        lines.append("Click for Settings › References.")
+        lines.append("Click for Settings › Genomes.")
         return lines.joined(separator: "\n")
     }
 }

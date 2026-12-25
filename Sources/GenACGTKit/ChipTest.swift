@@ -2,7 +2,7 @@ import Foundation
 
 /// A microarray (chip) test's raw data: not a genome but some 600,000 chosen SNPs, as 23andMe, AncestryDNA,
 /// MyHeritage, FTDNA, and Genotek deliver them. What GenACGT reads from it: the lab, the build, how many SNPs were
-/// called, the sex (Y calls, X heterozygosity), the mtDNA haplogroup (on YFull's MTree), and a man's Y haplogroup (yleaf on
+/// called, the sex (Y calls, X heterozygosity), the mtDNA haplogroup (on YFull's MTree), and a man's Y haplogroup (YFull's tree on
 /// the chip's Y SNPs).
 public enum ChipTest {
     public struct File: Sendable, Equatable, Codable {
@@ -32,12 +32,17 @@ public enum ChipTest {
         /// The mitochondrion against rCRS (haplogrep's notation), and its haplogroup.
         public var mtVariants: [String]
         public var mt: MTHaplogroup?
-        public var y: YHaplogroup?
+        /// A man's branch on YFull's tree.
+        public var y: YFullHaplogroup? { yfull ?? earlierY?.onYFull }
+        public var yfull: YFullHaplogroup?
+        /// The name yleaf gave in a summary of version 4 or earlier: shown while the chip's file is not here to be read again.
+        var earlierY: YFullHaplogroup.Earlier?
 
         // Source Health of a chip (ChipQuality), from version 2 on; older summaries are read again.
         public var version: Int? = nil
+        // 5 (24 December 2026): the Y on YFull's tree.
         // 4 (14 December 2026): AncestryDNA's 23–26 read as X, Y, X, MT (they were counted as autosomes).
-        public static let currentVersion = 4
+        public static let currentVersion = 5
         /// SNPs and called ones per chromosome ("1"…"22", "X", "Y", "MT").
         public var chromosomes: [Chromosome]? = nil
         public var autosomalCalled: Int? = nil
@@ -56,6 +61,11 @@ public enum ChipTest {
         /// Share of 23andMe v5's SNPs (by rsID) the file holds: which chip, and what an upload keeps.
         public var panelShare: Double? = nil
 
+        private enum CodingKeys: String, CodingKey {
+            case snps, called, yCalled, ySites, xCalled, xHeterozygous, mtVariants, mt, yfull, earlierY = "y", version, chromosomes, autosomalCalled,
+                 autosomalHeterozygous, conflicting, unreadable, mtSites, mtCalled, mtPositions, buildMatching, buildCompared, panelShare
+        }
+
         public struct Chromosome: Sendable, Equatable, Codable {
             public var name: String
             public var snps: Int
@@ -63,7 +73,10 @@ public enum ChipTest {
             public var callRate: Double { snps == 0 ? 0 : Double(called) / Double(snps) }
         }
 
-        public var isCurrent: Bool { version == Self.currentVersion }
+        /// Read by these rules, and a man's Y on this YFull tree (nil: no tree is downloaded, any will do).
+        public func isCurrent(yTree: String?) -> Bool {
+            version == Self.currentVersion && (yfull == nil || yTree == nil || yfull?.treeVersion == yTree)
+        }
         public var heterozygosity: Double? {
             guard let called = autosomalCalled, let het = autosomalHeterozygous, called > 0 else { return nil }
             return Double(het) / Double(called)
@@ -93,8 +106,9 @@ public enum ChipTest {
         p <= 309 ? p : p <= 3108 ? p - 2 : p <= 16193 ? p - 1 : p - 2
     }
 
-    /// Reads every genotype. rCRS is the mitochondrion's sequence (to name its variants); yMarkers yleaf's GRCh37 list.
-    public static func summarize(_ file: File, rCRS: String, yMarkers: [YMarker] = [], yTables: YTables? = nil, panel: SNPPanel? = nil) -> Summary? {
+    /// Reads every genotype. rCRS is the mitochondrion's sequence (to name its variants); placeY names a man's Y from the
+    /// base called at each GRCh37 position.
+    public static func summarize(_ file: File, rCRS: String, panel: SNPPanel? = nil, placeY: ([Int: Character]) -> YFullHaplogroup? = { _ in nil }) -> Summary? {
         guard let text = try? String(contentsOf: file.url, encoding: .utf8) else { return nil }
         let rcrs = Array(rCRS.uppercased())
         var snps = 0, called = 0, yCalled = 0, ySites = 0, xCalled = 0, xHet = 0
@@ -155,7 +169,7 @@ public enum ChipTest {
             }
         }
         var summary = Summary(snps: snps, called: called, yCalled: yCalled, ySites: ySites, xCalled: xCalled, xHeterozygous: xHet,
-                              mtVariants: mt, mt: nil, y: nil)
+                              mtVariants: mt)
         summary.version = Summary.currentVersion
         let order = (1...22).map(String.init) + ["X", "Y", "MT"]
         summary.chromosomes = perChromosome.map { Summary.Chromosome(name: $0.key, snps: $0.value.snps, called: $0.value.called) }
@@ -173,29 +187,19 @@ public enum ChipTest {
             let held = panel.snps.lazy.filter { rsPositions[$0.rsid] != nil }.count
             summary.panelShare = panel.snps.isEmpty ? nil : Double(held) / Double(panel.snps.count)
         }
-        // A man's Y on the chip's SNPs, as yleaf reads a pileup: one "read" of the called base.
-        if summary.sex == .male, !yMarkers.isEmpty, let yTables {
-            var pileup: [Int: PileupCall] = [:]
-            for (position, base) in yBases {
-                var counts = [0, 0, 0, 0]
-                if let i = Array("ACGT").firstIndex(of: base) { counts[i] = 10 }
-                pileup[position] = PileupCall(depth: 10, counts: counts)
-            }
-            summary.y = YPredictor.predict(YPredictor.calls(markers: yMarkers, pileup: pileup), tables: yTables)
-        }
+        if summary.sex == .male { summary.yfull = placeY(yBases) }
         return summary
     }
 }
 
 extension ChipTest {
-    /// The chip's mtDNA haplogroup (YFull's MTree, `MTNamer`), and a man's Y on yleaf's GRCh37 list: data is BundledResources/haplogroups.
+    /// The chip's mtDNA haplogroup (YFull's MTree, `MTNamer`), and a man's Y by `placeY` (`HaplogroupFinder.chipY`; one for
+    /// several files loads the tree once): data is BundledResources/haplogroups.
     /// panel: 23andMe v5's GRCh37 SNPs, to check the build by position and say which chip it is.
-    public static func read(_ file: File, data: URL, panel: SNPPanel? = nil) -> Summary? {
+    public static func read(_ file: File, data: URL, panel: SNPPanel? = nil, placeY: (([Int: Character]) -> YFullHaplogroup?)? = nil) -> Summary? {
         guard let rcrs = try? String(contentsOf: data.appending(path: "rCRS.fa"), encoding: .utf8) else { return nil }
         let sequence = rcrs.split(whereSeparator: \.isNewline).filter { !$0.hasPrefix(">") }.joined()
-        let yleaf = data.appending(path: "yleaf")
-        let markers = (Gzip.text(of: yleaf.appending(path: "WGS_hg19.txt.gz"))).map(YMarkerFile.parse) ?? []
-        guard var summary = summarize(file, rCRS: sequence, yMarkers: markers, yTables: YTables.load(yleaf.appending(path: "tables")), panel: panel) else { return nil }
+        guard var summary = summarize(file, rCRS: sequence, panel: panel, placeY: placeY ?? HaplogroupFinder.chipY(data: data)) else { return nil }
         // Named on YFull's MTree from the positions the chip read (no Java: haplogrep did this until November 2026).
         if !summary.mtVariants.isEmpty, let namer = MTNamer.bundled(in: data) {
             summary.mt = namer.name(summary.mtVariants, covered: Set(summary.mtPositions ?? []))

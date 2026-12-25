@@ -127,28 +127,40 @@ final class ToolCatalogModel {
     private(set) var isProbing = false
     /// What samtools says of its htslib (htscodecs, libdeflate), once probed.
     private(set) var htslib: BuiltInLibrary.HTSlibReport?
-    /// The libraries built into the programs and into GenACGT (Settings › Tools › Built In).
+    /// The libraries built into the programs and into GenACGT (Developer › Bundled Tools › Built In).
     var builtIn: [BuiltInLibrary] { BuiltInLibrary.list(report: htslib) }
 
     var programs: [BundledTool] { tools.filter { $0.kind != .library } }
     var libraries: [BundledTool] { tools.filter { $0.kind == .library } }
 
     /// PATH and library paths for running the bundled tools.
-    var environment: [String: String] { BinaryCatalog.environment(for: tools) }
+    var environment: [String: String] { SamtoolsRS.environment(BinaryCatalog.environment(for: tools), port: running) }
+
+    /// samtools-rs, when this copy carries it, and its line in Developer › Bundled Tools.
+    private(set) var port: SamtoolsRS.Port?
+    private(set) var portLine: BundledTool?
+    /// The port while it is turned on.
+    private var running: SamtoolsRS.Port? { SamtoolsRS.isOn() ? port : nil }
 
     /// The bundled programs and data, each named in one place.
-    var samtools: URL? { BinaryCatalog.tool(named: "samtools", in: tools)?.url }
-    var bcftools: URL? { BinaryCatalog.tool(named: "bcftools", in: tools)?.url }
-    /// yleaf's tables, YFull's MTree, rCRS, and the GRCh38 → T2T chain.
+    /// samtools-rs' while it is on (Developer › Bundled Tools, on by default since 19 December 2026), else the stock tools.
+    var samtools: URL? { running?.samtools ?? stock("samtools") }
+    var bcftools: URL? { running?.bcftools ?? stock("bcftools") }
+    private func stock(_ name: String) -> URL? { BinaryCatalog.tool(named: name, in: tools)?.url }
+    /// YFull's trees and markers, rCRS, and the GRCh38 → T2T chain.
     var haplogroupData: URL? { folder?.appending(path: "haplogroups", directoryHint: .isDirectory) }
     /// 23andMe v5's GRCh37 panel: the chip's positions (its Y and MT SNPs give the chip view of a haplogroup).
     var chipManifest: URL? { folder?.appending(path: "manifests/23andMe_v5_GRCh37.tsv.gz") }
+    /// The SNPs two kits' DNA is compared at (`KitDNA.Site`).
+    var peopleSites: URL? { folder?.appending(path: "people/sites.tsv.gz") }
 
     init() { rescan() }
 
     func rescan() {
         folder = BinaryCatalog.locate(resourceURL: Bundle.main.resourceURL)
         tools = folder.map { BinaryCatalog.scan($0) } ?? []
+        port = folder.flatMap { SamtoolsRS.Port(in: $0) }
+        portLine = port?.line
         upstreams = folder.map { BinaryCatalog.upstreams(in: $0) } ?? [:]
         versions = [:]
         htslib = nil
@@ -159,7 +171,7 @@ final class ToolCatalogModel {
         isProbing = true
         defer { isProbing = false }
         let env = environment
-        let probes = programs.map { tool in
+        let probes = (programs + [portLine].compactMap { $0 }).map { tool in
             (tool.id, Task { await BinaryCatalog.probeVersion(tool, environment: env) })
         }
         let samtools = BinaryCatalog.tool(named: "samtools", in: tools)

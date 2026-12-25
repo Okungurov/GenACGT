@@ -27,7 +27,7 @@ public enum ArtifactStage: String, Sendable, Codable, CaseIterable {
         case .bamT2T: "T2T"
         case .cram: "CRAM"
         case .export: "Export"
-        case .yfull: "YFull"
+        case .yfull: "Haplogroup Data"
         }
     }
 
@@ -41,13 +41,18 @@ public enum ArtifactStage: String, Sendable, Codable, CaseIterable {
         case .bamT2T: "BAM-T2T"
         case .cram: "CRAM (storage)"
         case .export: "Microarray file"
-        case .yfull: "Y + MT for YFull"
+        case .yfull: "Haplogroup Data (Y + MT)"
         }
     }
 }
 
 /// A file GenACGT made. Files can be deleted from disk; the record stays.
 public struct ArtifactRecord: Sendable, Equatable, Identifiable, Codable {
+    /// For tight places, by what the file is: a build written as a CRAM says CRAM ("CRAM-37"), not its stage's BAM.
+    public var shortTitle: String { url.isCRAM ? stage.shortTitle.replacingOccurrences(of: "BAM", with: "CRAM") : stage.shortTitle }
+    /// The same, in full: "CRAM-T2T".
+    public var title: String { url.isCRAM ? stage.title.replacingOccurrences(of: "BAM", with: "CRAM") : stage.title }
+
     public var id: UUID
     public var sessionID: UUID
     public var runID: UUID?
@@ -107,8 +112,11 @@ public struct ProducedArtifact: Sendable, Equatable, Codable {
     public var path: String
     public var companions: [String]
     public var coverage: Double?
+    /// The share of the reads' bases at Q30 or better, counted as they went from the aligner into the bins.
+    public var q30: Double?
 
-    public init(stage: ArtifactStage, assembly: String, path: String, companions: [String] = [], coverage: Double? = nil) {
+    public init(stage: ArtifactStage, assembly: String, path: String, companions: [String] = [], coverage: Double? = nil, q30: Double? = nil) {
+        self.q30 = q30
         self.stage = stage
         self.assembly = assembly
         self.path = path
@@ -224,6 +232,12 @@ public enum CoverageEstimator {
         }
         guard length > 0, readLength > 0 else { return nil }
         return reads * readLength / length
+    }
+
+    /// The mean length of the first reads (150 when there are none). A lab that trims adapters leaves reads of 30-150 bases,
+    /// nearly all of them whole: the middle of the shortest and the longest, 90, named a 36x genome 22.1x (17 December 2026).
+    public static func readLength(samLines: String) -> Double {
+        AlignmentStats.sample(samLines: samLines)?.meanReadLength ?? 150
     }
 }
 

@@ -1,7 +1,7 @@
 import Foundation
 
 /// The haplogroups themselves, as data a person can sort and compare: every call kept for every kit (the Y on YFull's tree,
-/// ISOGG's name by yleaf, the mitochondrion on YFull's MTree and on PhyloTree, from the genome and from a chip), the branches
+/// the mitochondrion on YFull's MTree and on PhyloTree, from the genome and from a chip), the branches
 /// kits share, and for each pair of kits the deepest branch they have in common. Made from what the database already holds
 /// (`HaplogroupResults` kept per file), so a new tree or new rules show here as soon as the calls are placed again.
 public enum HaplogroupTable {
@@ -20,7 +20,7 @@ public enum HaplogroupTable {
         public var formed: Int?
         public var tmrca: Int?
         public var tree: String?
-        /// The other tree's name: ISOGG's by yleaf for the Y, PhyloTree's by haplogrep for the mitochondrion.
+        /// The other name: the branch a chip test stops at for the Y, PhyloTree's by haplogrep for the mitochondrion.
         public var otherName: String?
         public var file: String
         public var build: String?
@@ -40,7 +40,8 @@ public enum HaplogroupTable {
             var seen = Set<String>(), mine: [Call] = []
             for folder in folders.sorted() {
                 for (path, savedAt, data) in try vault.fileResults(kind: "haplogroups", under: folder) where seen.insert(path).inserted {
-                    guard let kept = try? JSONDecoder().decode(HaplogroupResults.self, from: data) else { continue }
+                    // A call of an older way (version 2: E-V13 read as E-L618) is shown nowhere else, and never stands for the kit here.
+                    guard let kept = HaplogroupResults.usable(data) else { continue }
                     mine += calls(from: kept, kit: label, file: URL(fileURLWithPath: path).lastPathComponent, found: savedAt)
                 }
             }
@@ -62,19 +63,15 @@ public enum HaplogroupTable {
 
     static func calls(from kept: HaplogroupResults, kit: String, file: String, found: Date) -> [Call] {
         var calls: [Call] = []
-        func y(_ yfull: YFullHaplogroup?, _ isogg: YHaplogroup?, method: String) {
+        func y(_ yfull: YFullHaplogroup?, method: String) {
             if let yfull {
                 calls.append(Call(kit: kit, line: "Y", method: method, branch: yfull.branch, path: yfull.path, derived: yfull.derived, ancestral: yfull.ancestral,
-                                  agreement: yfull.pathAgreement, formed: yfull.formed, tmrca: yfull.tmrca, tree: "YTree " + yfull.treeVersion, otherName: isogg?.short,
+                                  agreement: yfull.pathAgreement, formed: yfull.formed, tmrca: yfull.tmrca, tree: "YTree " + yfull.treeVersion, otherName: method == "chip" ? kept.yChip?.branch : nil,
                                   file: file, build: kept.build, found: found))
-            } else if let isogg {
-                // No YFull tree downloaded then: yleaf's ISOGG name alone.
-                calls.append(Call(kit: kit, line: "Y", method: method, branch: isogg.short, path: [], derived: isogg.derivedMarkers, ancestral: nil, agreement: isogg.quality,
-                                  formed: nil, tmrca: nil, tree: "ISOGG (yleaf)", otherName: nil, file: file, build: kept.build, found: found))
             }
         }
-        y(kept.yfull, kept.y, method: "genome")
-        y(kept.yfullChip, kept.yChip, method: "chip")
+        y(kept.yfull, method: "genome")
+        y(kept.yfullChip, method: "chip")
         if let mtYFull = kept.mtYFull {
             calls.append(Call(kit: kit, line: "mtDNA", method: "genome", branch: mtYFull.branch, path: mtYFull.path, derived: mtYFull.derived, ancestral: mtYFull.ancestral,
                               agreement: mtYFull.agreement, formed: mtYFull.formed, tmrca: mtYFull.tmrca, tree: "MTree " + mtYFull.treeVersion,

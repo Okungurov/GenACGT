@@ -78,4 +78,165 @@ struct YMarkerAudit {
         }
         try out.write(to: URL(fileURLWithPath: target), atomically: true, encoding: .utf8)
     }
+
+    /// Every record's Y called again from what the database keeps, no file read: the same branch as the record's, or not. A
+    /// picture that holds the reference's own bases (read before 23 December 2026 with no genome) is slimmed as the app does it.
+    ///   Y_AUDIT_DB=… Y_AUDIT_YFULL=… Y_AUDIT_REFS=<folder of the references> Y_AUDIT_KEPT=<file.tsv> tools/test.sh --filter YMarkerAudit/kept
+    @Test func kept() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let target = env["Y_AUDIT_KEPT"], let refs = env["Y_AUDIT_REFS"] else { return }
+        let vault = try SessionVault(url: URL(fileURLWithPath: env["Y_AUDIT_DB"]!))
+        let yfull = YFullData(folder: URL(fileURLWithPath: env["Y_AUDIT_YFULL"]!, isDirectory: true))
+        let resources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "BundledResources", directoryHint: .isDirectory)
+        let data = resources.appending(path: "haplogroups", directoryHint: .isDirectory)
+        let genomes = ReferenceGuardian.fastaFiles(in: URL(fileURLWithPath: refs, isDirectory: true)).map { ReferenceGuardian.inspect(fasta: $0) }
+        var chrY: [String: YReferenceBases] = [:]
+        var out = "file\tbuild\trecord\tkept\tmove\tfilled\tpicture\tslimmed\tpicture_kb\tslimmed_kb\n"
+        var seen = Set<String>()
+        for row in try vault.fileResults(kind: "haplogroups", under: "/") {
+            guard let record = try? JSONDecoder().decode(HaplogroupResults.self, from: row.data),
+                  let ref = record.pileupRef, seen.insert(ref + (record.yFillRef ?? "")).inserted else { continue }
+            guard let pileup = record.keptPileup(in: vault) else { out += "\(row.path)\t\t\(record.yfull?.branch ?? "")\t\treads gone\n"; continue }
+            if chrY[pileup.build] == nil, let build = GenomeBuild(rawValue: pileup.build), let genome = ReferenceGuardian.reference(for: build, among: genomes) {
+                chrY[pileup.build] = YReferenceBases.load(fasta: genome.fasta, samtools: resources.appending(path: "bin/samtools"), environment: env)
+            }
+            let bases = chrY[pileup.build]
+            let picture = record.keptPicture(in: vault)
+            let slim = picture.flatMap { big in big.holdsReference ? bases.flatMap { big.slimmed(by: $0) } : nil }
+            let calls: HaplogroupFinder.YCalls
+            var filled = "no"
+            if let fillRef = record.yFillRef {
+                var other = record
+                other.pileupRef = fillRef
+                if let grch38 = other.keptPileup(in: vault) {
+                    filled = "yes"
+                    calls = try await HaplogroupFinder.mergedY(t2t: pileup, grch38: grch38, data: data, yfull: yfull)
+                } else {
+                    filled = "gone"
+                    calls = try await HaplogroupFinder.replayY(pileup, data: data, yfull: yfull)
+                }
+            } else {
+                let lookup: (@Sendable (Int) -> Character?)? = bases.map { b in { @Sendable position in b.base(at: position) } }
+                calls = try await HaplogroupFinder.replayY(pileup, picture: slim ?? picture, reference: lookup, data: data, yfull: yfull)
+            }
+            let b = record.yfull?.branch ?? "", a = calls.yfull?.branch ?? ""
+            let move = b == a ? "same"
+                : (calls.yfull?.path.contains(b) ?? false) ? "deeper"
+                : (record.yfull?.path.contains(a) ?? false) ? "higher" : "other line"
+            func kb(_ x: YPicture?) -> String { x.map { String($0.packed.count / 1024) } ?? "" }
+            out += "\(row.path)\t\(pileup.build)\t\(b)\t\(a)\t\(move)\t\(filled)\t\(picture == nil ? "none" : "kept")\t"
+                + "\(picture?.holdsReference == true ? slim == nil ? "not slimmed" : "slimmed" : "")\t\(kb(picture))\t\(kb(slim))\n"
+        }
+        try out.write(to: URL(fileURLWithPath: target), atomically: true, encoding: .utf8)
+    }
+
+    /// Every kept Y placed again by today's reader, beside the call its record holds; and chips' raw data.
+    ///   Y_AUDIT_DB=… Y_AUDIT_YFULL=… Y_AUDIT_OWN=<file.tsv> [Y_AUDIT_CHIPS=<list of chip files>] [Y_AUDIT_ONLY=<rows>] tools/test.sh --filter YMarkerAudit/own
+    /// Y_AUDIT_ONLY: these rows of an earlier table alone, each with the markers where the two walks part.
+    @Test func own() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let target = env["Y_AUDIT_OWN"] else { return }
+        let vault = try SessionVault(url: URL(fileURLWithPath: env["Y_AUDIT_DB"]!))
+        let yfull = YFullData(folder: URL(fileURLWithPath: env["Y_AUDIT_YFULL"]!, isDirectory: true))
+        let resources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "BundledResources", directoryHint: .isDirectory)
+        let data = resources.appending(path: "haplogroups", directoryHint: .isDirectory)
+        let chip = ChipPanel(file: resources.appending(path: "manifests/23andMe_v5_GRCh37.tsv.gz"), name: "23andMe v5")
+        func move(_ before: YFullHaplogroup?, _ after: YFullHaplogroup?) -> String {
+            let b = before?.branch ?? "", a = after?.branch ?? ""
+            return b == a ? "same" : (after?.path.contains(b) ?? false) ? "deeper" : (before?.path.contains(a) ?? false) ? "higher" : "other line"
+        }
+        func f(_ call: YFullHaplogroup?) -> String {
+            guard let call else { return "\t\t\t" }
+            return "\(call.branch)\t\(call.derived)/\(call.ancestral)\t" + String(format: "%.3f", call.pathAgreement) + "\t\(call.pathDerived ?? 0)"
+        }
+        let only = env["Y_AUDIT_ONLY"].map { Set($0.split(separator: ",").compactMap { Int($0) }) }
+        var number = 0
+        func why(_ was: YFullHaplogroup?, _ now: YFullHaplogroup?, _ pileup: YPileup) throws -> String {
+            let ground = try HaplogroupFinder.yGround(build: GenomeBuild(rawValue: pileup.build)!, data: data, yfull: yfull)
+            let index = Dictionary(ground.tree.nodes.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { x, _ in x })
+            let byNode = Dictionary(grouping: ground.markers, by: \.node), calls = pileup.calls
+            let shared = Array(zip(was?.path ?? [], now?.path ?? []).prefix { $0 == $1 }.map(\.0))
+            func branch(_ id: String) -> String {
+                guard let n = index[id] else { return "  \(id): not on the tree\n" }
+                let read = (byNode[n] ?? []).compactMap { m -> String? in
+                    guard let c = calls[m.position], let (base, share) = c.called else { return nil }
+                    let state = share < 0.9 ? "?" : base == m.derived ? "D" : base == m.ancestral ? "A" : "x"
+                    return "\(m.name)@\(m.position) \(m.ancestral)>\(m.derived) \(state)\(c.counts)/\(c.depth)"
+                }
+                return "  \(id): \(byNode[n]?.count ?? 0) markers, \(read.count) read: \(read.prefix(14).joined(separator: "; "))\n"
+            }
+            return "shared to \(shared.last ?? "root")\n was:\n" + (was?.path.dropFirst(shared.count) ?? []).prefix(8).map(branch).joined()
+                + " now:\n" + (now?.path.dropFirst(shared.count) ?? []).prefix(8).map(branch).joined()
+        }
+        var out = "kind\tfile\tbuild\trecord\trecord_chip\tnow\tnow_da\tnow_agreement\tpath_derived\tmove\tnow_chip\tnow_chip_walk\n"
+        var seen = Set<String>()
+        for row in try vault.fileResults(kind: "haplogroups", under: "/") {
+            guard let record = try? JSONDecoder().decode(HaplogroupResults.self, from: row.data),
+                  let ref = record.pileupRef, seen.insert(ref).inserted, let pileup = record.keptPileup(in: vault) else { continue }
+            number += 1
+            if let only, !only.contains(number) { continue }
+            let now = try await HaplogroupFinder.replayY(pileup, data: data, yfull: yfull, chip: chip)
+            if only != nil { print("ROW", number, pileup.build, try why(record.yfull, now.yfull, pileup)) }
+            out += "genome\t\(row.path)\t\(pileup.build)\t\(record.yfull?.branch ?? "")\t\(record.yChip?.branch ?? "")\t\(f(now.yfull))\t\(move(record.yfull, now.yfull))"
+                + "\t\(now.chip?.branch ?? "")\t\(now.yfullChip?.branch ?? "")\n"
+        }
+        let placeY = HaplogroupFinder.chipY(data: data, yfull: yfull)
+        for path in (env["Y_AUDIT_CHIPS"].flatMap { try? String(contentsOfFile: $0, encoding: .utf8) } ?? "").split(whereSeparator: \.isNewline) {
+            guard let file = ChipTest.detect(URL(fileURLWithPath: String(path))), let now = ChipTest.read(file, data: data, placeY: placeY), now.sex == .male else { continue }
+            number += 1
+            if let only, !only.contains(number) { continue }
+            out += "chip\t\(path)\tGRCh37\t\t\t\(f(now.y))\t\t\t\(now.y?.path.suffix(4).joined(separator: ">") ?? "")\n"
+        }
+        try out.write(to: URL(fileURLWithPath: target), atomically: true, encoding: .utf8)
+    }
+}
+
+// One man's Y from several alignments of the same reads (T2T): the branch each gives, and the markers on its path that one of
+// them reads and another does not. The first file is the measure. At the app's cut (MAPQ 1) and at 20.
+//   Y_ALIGNMENTS=<name>=<bam>,<name>=<bam>… Y_ALIGNMENTS_REF=<fasta> SAMTOOLS=<samtools> tools/test.sh --filter YAlignments
+@Suite("Y by alignment", .enabled(if: ProcessInfo.processInfo.environment["Y_ALIGNMENTS"] != nil))
+struct YAlignments {
+    @Test func samePlace() throws {
+        let env = ProcessInfo.processInfo.environment
+        let data = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "BundledResources/haplogroups", directoryHint: .isDirectory)
+        let files = env["Y_ALIGNMENTS"]!.split(separator: ",").map { $0.split(separator: "=", maxSplits: 1).map(String.init) }
+        let samtools = URL(fileURLWithPath: try #require(env["SAMTOOLS"])), reference = try #require(env["Y_ALIGNMENTS_REF"])
+        let ground = try HaplogroupFinder.yGround(build: .t2t, data: data, yfull: nil)
+        let list = FileManager.default.temporaryDirectory.appending(path: "genacgt-ypos-\(UUID().uuidString).txt")
+        defer { try? FileManager.default.removeItem(at: list) }
+        try Set(ground.markers.map(\.position)).sorted().map { "chrY\t\($0)" }.joined(separator: "\n").write(to: list, atomically: true, encoding: .utf8)
+        for cut in [1, 20] {
+            var measure: (branch: String?, states: [String: String])?
+            for file in files {
+                var pileup: [Int: PileupCall] = [:]
+                let status = ForensicsReader.forEachLine(samtools, ["mpileup", "-A", "-q", String(cut), "-Q", "20", "-r", "chrY", "-l", list.path, "-f", reference, file[1]],
+                                                         environment: [:], bytes: 1 << 30) {
+                    if let entry = YPicture.parse($0) { pileup[entry.position] = entry.call }
+                }
+                #expect(status == 0)
+                let call = try #require(try HaplogroupFinder.callY(build: .t2t, data: data, yfull: nil, chip: nil) { _ in pileup }.yfull)
+                let path = Set(call.path)
+                // What each marker on the path reads: derived, ancestral, both ways, or under 4 reads.
+                var states: [String: String] = [:], tally: [String: Int] = [:]
+                for marker in ground.markers where path.contains(ground.tree.nodes[marker.node].id) {
+                    let read = pileup[marker.position]
+                    let state = if (read?.informative ?? 0) < 4 { "thin" } else if let (base, share) = read?.called, share >= 0.9 {
+                        base == marker.derived ? "derived" : base == marker.ancestral ? "ancestral" : "other"
+                    } else { "unclear" }
+                    states["\(marker.name)@\(marker.position)"] = state
+                    tally[state, default: 0] += 1
+                }
+                print("Y", "MAPQ", cut, file[0], call.branch, "\(call.derived)/\(call.ancestral)", String(format: "%.4f", call.pathAgreement),
+                      "path:", tally.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))
+                if let measure {
+                    let moved = measure.states.filter { states[$0.key] != $0.value }.map { "\($0.key) \($0.value)→\(states[$0.key] ?? "off the path")" }.sorted()
+                    print("   against", files[0][0], call.branch == measure.branch ? "same branch" : "ANOTHER BRANCH", moved.count, "markers of the path read otherwise:", moved.prefix(30).joined(separator: "; "))
+                    #expect(call.branch == measure.branch)
+                } else { measure = (call.branch, states) }
+            }
+        }
+    }
 }

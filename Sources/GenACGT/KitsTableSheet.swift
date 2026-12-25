@@ -18,9 +18,9 @@ struct KitsTableSheet: View {
             HStack(alignment: .top, spacing: Space.md) {
                 Image(systemName: "tablecells").font(.title2).foregroundStyle(.tint).frame(width: 28)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Export the Kits Table").font(.headline)
+                    Text(Palette.bases(in: "Export the Kits Table")).font(.strong(.body))
                     Text("Every kit, what is known of it and where that came from, the lab’s lanes, and what GenACGT made and ran, as one spreadsheet.")
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .font(.own(.callout)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
             }
@@ -33,10 +33,10 @@ struct KitsTableSheet: View {
                         Text("Include names")
                         Text("Each kit’s name, the person it belongs to, its folders, and its history. Left out, a kit is labelled by its kit ID and no one is named.")
                     }
-                } footer: {
+                } note: {
                     Text("Google Sheets: upload the file to Drive and open it there. GenACGT sends nothing itself: these are other people’s genomes, and they stay on this Mac unless you send them.")
                 }
-                if let failure { Section { Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.warning) } }
+                if let failure { Section { Label(failure, systemImage: "exclamationmark.triangle").warning(.body) } }
             }
             .formStyle(.grouped)
             .fitsContent(max: 520)
@@ -53,7 +53,7 @@ struct KitsTableSheet: View {
         panel.allowedContentTypes = [.init(filenameExtension: "xlsx") ?? .data]
         panel.nameFieldStringValue = "GenACGT-kits-\(Date.now.formatted(.iso8601.year().month().day())).xlsx"
         panel.canCreateDirectories = true
-        panel.message = includeNames ? "This file names people and files." : "This file names no one: kits are labelled by their kit IDs."
+        panel.message = said(includeNames ? "This file names people and files." : "This file names no one: kits are labelled by their kit IDs.")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             // Every kit's table, not one kit's: no line in a kit's history.

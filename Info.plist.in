@@ -5,10 +5,11 @@
 <key>CFBundleName</key><string>GenACGT</string>
 <key>CFBundleDisplayName</key><string>GenACGT</string>
 <key>CFBundleExecutable</key><string>GenACGT</string>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleIconName</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>26.4.2</string>
+<key>CFBundleShortVersionString</key><string>26.5</string>
 <key>GenACGTStage</key><string>beta</string>
 <key>GenACGTRepository</key><string>Okungurov/GenACGT</string>
 <key>CFBundleVersion</key><string>__BUILD__</string>
@@ -18,12 +19,27 @@
 <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSAppleEventsUsageDescription</key><string>GenACGT writes to you in Messages about a run when you turn that on in Settings.</string>
-<key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>Sequencing reads</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>CFBundleTypeExtensions</key><array><string>bam</string><string>cram</string><string>fastq</string><string>fq</string></array></dict><dict><key>CFBundleTypeName</key><string>Folder</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>public.folder</string></array></dict></array>
+<key>UTExportedTypeDeclarations</key><array>
+<dict><key>UTTypeIdentifier</key><string>com.genacgt.fastq</string><key>UTTypeDescription</key><string>FASTQ Reads</string><key>UTTypeConformsTo</key><array><string>public.data</string></array><key>UTTypeIconFile</key><string>File-fastq</string><key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>fastq</string><string>fq</string></array></dict></dict>
+<dict><key>UTTypeIdentifier</key><string>com.genacgt.sam</string><key>UTTypeDescription</key><string>SAM Alignment</string><key>UTTypeConformsTo</key><array><string>public.data</string></array><key>UTTypeIconFile</key><string>File-sam</string><key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>sam</string></array></dict></dict>
+<dict><key>UTTypeIdentifier</key><string>com.genacgt.bam</string><key>UTTypeDescription</key><string>BAM Alignment</string><key>UTTypeConformsTo</key><array><string>public.data</string></array><key>UTTypeIconFile</key><string>File-bam</string><key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>bam</string></array></dict></dict>
+<dict><key>UTTypeIdentifier</key><string>com.genacgt.cram</string><key>UTTypeDescription</key><string>CRAM Alignment</string><key>UTTypeConformsTo</key><array><string>public.data</string></array><key>UTTypeIconFile</key><string>File-cram</string><key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>cram</string></array></dict></dict>
+<dict><key>UTTypeIdentifier</key><string>com.genacgt.index</string><key>UTTypeDescription</key><string>Index of a Genome File</string><key>UTTypeConformsTo</key><array><string>public.data</string></array><key>UTTypeIconFile</key><string>File-index</string><key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>bai</string><string>crai</string><string>csi</string><string>tbi</string><string>fai</string><string>gzi</string></array></dict></dict>
+<dict><key>UTTypeIdentifier</key><string>com.genacgt.gvcf</string><key>UTTypeDescription</key><string>gVCF Variants</string><key>UTTypeConformsTo</key><array><string>public.data</string></array><key>UTTypeIconFile</key><string>File-gvcf</string><key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>gvcf</string></array></dict></dict>
+<dict><key>UTTypeIdentifier</key><string>com.genacgt.bed</string><key>UTTypeDescription</key><string>BED Regions</string><key>UTTypeConformsTo</key><array><string>public.plain-text</string></array><key>UTTypeIconFile</key><string>File-bed</string><key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>bed</string></array></dict></dict>
+<dict><key>UTTypeIdentifier</key><string>com.genacgt.fasta</string><key>UTTypeDescription</key><string>FASTA Sequence</string><key>UTTypeConformsTo</key><array><string>public.data</string></array><key>UTTypeIconFile</key><string>File-fasta</string><key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>fasta</string><string>fa</string><string>fna</string></array></dict></dict>
+</array>
+<key>CFBundleDocumentTypes</key><array>
+<dict><key>CFBundleTypeName</key><string>Sequencing Reads</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Owner</string><key>LSItemContentTypes</key><array><string>com.genacgt.bam</string><string>com.genacgt.cram</string><string>com.genacgt.fastq</string></array></dict>
+<dict><key>CFBundleTypeName</key><string>Compressed FASTQ Reads</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>org.gnu.gnu-zip-archive</string></array></dict>
+<dict><key>CFBundleTypeName</key><string>Folder</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>public.folder</string></array></dict>
+</array>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>com.genacgt.app</string><key>CFBundleURLSchemes</key><array><string>genacgt</string></array></dict></array>
 <key>NSDesktopFolderUsageDescription</key><string>GenACGT reads the kit files in the folders you open, and writes the files it makes beside them.</string>
 <key>NSDocumentsFolderUsageDescription</key><string>GenACGT reads the kit files in the folders you open, and writes the files it makes beside them.</string>
 <key>NSDownloadsFolderUsageDescription</key><string>GenACGT reads the kit files in the folders you open, and writes the files it makes beside them.</string>
 <key>NSRemovableVolumesUsageDescription</key><string>GenACGT reads the kit files on the disks you open them from, and writes the files it makes beside them.</string>
 <key>NSNetworkVolumesUsageDescription</key><string>GenACGT reads the kit files on the volumes you open them from, and writes the files it makes beside them.</string>
+<key>NSSupportsLiveActivities</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>

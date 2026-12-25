@@ -585,7 +585,7 @@ test store, the footprint every second with the tools that run): the six samples
 |---|---|---|
 | One Y search on a T2T file, its data alone (`callY` with no pileup), the app's peak over a bare process | +166 MB | +128 MB |
 | the GRCh38 → T2T chain inside it (2.2 MB gz), loaded twice a search | 69 MB each | chrY's chains, about 0 (the text, 12 MB, while read) |
-| YFull's tree / markers_hg38.tsv / yleaf's markers | 40 / 26 / 21 MB | the same |
+| YFull's tree / markers_hg38.tsv / yleaf's markers (left on 24 December 2026) | 40 / 26 / 21 MB | the same |
 | six kits opened 15 s apart, peak (37 MB at the start) | 203–240 MB | 190–193 MB |
 | six kits opened 3 s apart, peak; Y searches running at once | — | 225 MB; never more than one |
 | `yStates` kept in memory with every searched kit's results | about 3 MB a kit | none when the reads are kept |
@@ -681,7 +681,7 @@ markdup after sort stood still on a full pipe and the bins were marked one at a 
 | one markdup over the bins in order (`par.sh`), s | 85 | 85 | 98 | 101 |
 
 The cores are then all busy (sorts, markdups, and the packing share them). So the app keeps one markdup, sorts 4 bins at
-a time (`SortBins.Layout.mostAtOnce`, was 8: as fast, half the memory), and starts each bin by the memory free at that
+a time (until 20 December 2026, section 35; was 8: as fast, half the memory), and starts each bin by the memory free at that
 moment (`SortBins.sortsNow`). The whole kit's three M5 BAMs (old way, bins, and bins of 15 December before this) and the
 two M1 BAMs have the same records (md5 of `samtools view` 0a53adec…) and flagstat (md5 8b4793a6…); the per-bin build's
 were cb0426b6…, one duplicate fewer.
@@ -721,7 +721,7 @@ A whole build of PersonU on the M1 with f4eb00c (each step's costs in the log, `
   macOS can compress as free, and stayed at 75–84% while 60 MB were free.
 - The sort step alone on chr1–3 (`par.sh`, `TOTAL=7248`, the M1's memory for 4 sorts): 4 at a time 129 and 128 s, 2 at a
   time 127 and 128 s, the same records (fb2dcfa6…), no swap. So a Mac whose plan has under 16 GB for the run sorts 2 at a
-  time (`SortBins.Layout.mostAtOnceSmall`), each with twice the memory.
+  time, each with twice the memory (until 24 December 2026, section 37).
 
 ### 26. What the app itself and the Dock cost while a build runs (M5 Pro, 15 December 2026)
 
@@ -787,7 +787,7 @@ A CRAM, which PR 28 still sends to bcftools (16 December 2026): GenACGT's own CR
 | gVCF pieces, chr1 (13 at a time) | 58.3 s (683 s user, 38 s system) | 33.2 s (368 s user, 9.7 s system) | 13 of 13 |
 | Make FASTQ over chr20, 4 parts (`view -e` \| `collate` \| `fastq -c 6`) | 22.2 s (216 s user, 13 s system) | 15.7 s (209 s user, 8.7 s system) | 12 of 12 files |
 
-`tools/validate/samtools_rs_gvcf_chr20.sh` with BAM= and CHROM=; the FASTQ by the app's 4-part commands over one
+The regions as `tools/validate/gvcf_piece_rs.zsh` compares them now; the FASTQ by the app's 4-part commands over one
 chromosome (its pairs with a mate elsewhere come out as singles). In FASTQ most of the CPU is packing the gzip output,
 which both do with libdeflate, so the gain there is the CRAM's decoding.
 
@@ -851,7 +851,7 @@ at 30 frames a second, reading every 6 s even while locked) with the screen dark
 ### 30. The export's tools reading a BAM or a CRAM: memory (M5 Pro, 24 GB, 16 December 2026)
 
 The person's question: does an export from the CRAM take more memory? chr1, chr20, and chr21 of one 25.8x GRCh38 kit
-(pomeranetz) cut into a BAM (5.3 GB) and a CRAM (2.6 GB) of the same reads, then read as the export reads them: 20
+(PersonP) cut into a BAM (5.3 GB) and a CRAM (2.6 GB) of the same reads, then read as the export reads them: 20
 pieces of 20 Mb side by side, bundled bcftools 1.23, GRCh38 no-ALT. gVCF: `mpileup -f -r | call -m --gvcf 1,4,10`;
 the panel: `mpileup -f -R <positions> -I | call -m`, the panel VCF's 72,372 positions on those chromosomes (its GRCh37
 positions taken as GRCh38's: the same density of jumps). Each process's peak from `time -l`, the sum of all bcftools at
@@ -869,3 +869,229 @@ one moment sampled every 0.5 s. Script: the session's scratchpad `mem/run.sh`.
   20 side by side, 2.5–4.1 GB. On a 16 GB M1 Pro with 10 pieces that is about 1.5–2 GB.
 - What a CRAM costs is time where the reading jumps: the panel 8 times slower (41 s against 5 s; on the M1's whole
   export 11:11 against 2:42, section 23), the gVCF read in order the same. So the export keeps the BAM first.
+
+### 31. A lab's CRAM read once when realigning it in parts (M5 Pro, 24 GB, 19 December 2026)
+
+A paired BAM or CRAM is unpacked in 6 parts side by side. Each part used to decode the whole file and keep a sixth
+(`samtools view -e '<pair key>' | collate | fastq`); now one decode feeds `genacgt-bins parts`, which sends each record to
+its part by the same key (`((pos < mpos) * pos + (pos >= mpos) * mpos) % 100`), each part a whole BAM into a FIFO read by its
+`collate | fastq` (`Pipelines`, when the tool is there; the filters otherwise).
+
+| | wall | CPU | cores | output |
+|---|---:|---:|---:|---|
+| chr20 of a 28.9x CRAM, 6 filtered parts | 17.1 s | 221.8 s | 13.0 | reference |
+| chr20, one decode into `parts` | 14.5 s | 102.8 s | 7.1 | FASTQ byte for byte the same |
+| whole tellmeGen 38.6x CRAM, 6 filtered parts | 11.8 min | 11,113 s | 15.7 | |
+| whole tellmeGen 38.6x CRAM, `parts` | 10.5 min | 5,385 s (−52%) | 8.5 | part 2 checked: the same reads |
+
+- The CPU halves; the wall only −11%: each part's `collate` (its temporary files) is the limit now (open: task 12).
+- In a whole build the unpack is 20–22% of a CRAM's time (Nebula 35.4x 9 min 57 s of 48.7; tellmeGen 38.6x 12 min 35 s of
+  57.5); aligning from the parts is no slower per 1x than from the lab's FASTQ.
+- `tee` of one decode into the 6 filters is worse (210 s CPU, twice the wall). Details: genacgt-measurements,
+  experiments/2026-12-19-cram-unpack-once.md.
+
+### 32. Sorts let in one at a time, bins drained as they go (M5 Pro and M1 Pro, 17–19 December 2026)
+
+Every planned sort of the bins started in the same instant, before any held its memory, so the free memory each saw was
+wrong: the tools' memory went from 0 to 20 GB in 15 s on the M5 and swap grew 1.2–1.85 GB at the start of every whole
+build. A ramp then let one more sort in every 10 s at most (a finished one was replaced at once), and `drain
+--remove` hands each sorted bin on in its turn and removes what it was sorted from. Since 24 December `SortBins.SortLevel`
+stands in the ramp's place: section 37.
+
+| Mac | tools' memory peak | swap growth | records |
+|---|---|---|---|
+| M5 Pro, before | 20 GB | +1.2–1.3 GB | |
+| M5 Pro, with the ramp | 12.8 GB | about 0 | MD5 54979d4c, the same |
+| M1 Pro 16 GB, before | | +1.85 GB | |
+| M1 Pro 16 GB, with the ramp | +10.8 GB in the first 20 s (two sorts, as planned) | −0.01 GB | the same |
+
+A slower ramp was not taken: the memory that still comes is the sorts' planned memory, not swap, and holding them back
+only makes the build longer.
+
+### 33. The first build's time said by tool generation (M5 Pro, 19 December 2026)
+
+A first build said 73 minutes for 40: the speed book averaged November's C-tools builds (0.6–0.8 min per Gbp) with today's
+samtools-rs and bins builds (0.26). Each run now records its generation (`SpeedBook.generation`: `minibwa|minibwa-rs` +
+`samtools|samtools-rs` + `sort|bins`), the app build, the Mac and whether it was a test copy, and `SpeedBook.estimate` uses
+runs of the same generation first (a book with none of it is used whole, as before).
+
+| run (Sequencing.com 27.5x FASTQ → GRCh38, test copy) | said in the first minute | real |
+|---|---:|---:|
+| before, mixed book | 73 min | ~40 min |
+| 202612191634, same generation first | ~40 min | 40.7 min (align 32.5, sort+markdup 8.2; records MD5 54979d4c) |
+
+Every measured run is a row of the measurement matrix (genacgt-measurements, data/matrix.csv, `tools/validate/build_matrix.py`;
+`full_runs_testapp.zsh` writes its own row, a stopped run as interrupted with no total).
+
+### 34. samtools-rs 0.1.7, and the port for every command (M5 Pro, 19 December 2026)
+
+0.1.7 (release archive, SHA-256 checked) against 0.1.6, alternating: every command GenACGT runs 39 of 39 the same as the C
+tools, times as 0.1.6 (the gVCF piece 33.5 s wall for both, bcftools 54.4 s); `minibwa map -t 16 -Y -K 50m` on 1M pairs
+6.5% (Sequencing.com), 6.6% (tellmeGen) and 7.3% (Nebula) less CPU with the same SAM as 0.1.6 and minibwa r429.
+
+| Sequencing.com 27.5x FASTQ → GRCh38, whole build, test copy | stock tools | 0.1.6 | 0.1.7 |
+|---|---:|---:|---:|
+| aligning | 40.6 min | 32.5 min | **29.5 min** |
+| sort + mark duplicates | 9.0 min | 8.2 min | 8.3 min |
+| whole | 49.7 min | 40.7 min | **37.8 min** |
+| tools' memory peak | 17.6 GB | 12.7 GB | 12.8 GB |
+| records MD5 | the same | 54979d4c | 54979d4c |
+
+minibwa's SAM from samtools-rs and from minibwa r429, 1M pairs of each of eight labs (Biocampus, Dante, ДНК-Наследие,
+MyHeritage single-end, Nebula, Sequencing.com, tellmeGen, WeGene): the same bytes in all eight. On that the person made
+samtools-rs run every samtools and bcftools command and `minibwa map` by default (docs/TOOLS.md); the stock tools stay
+for when the switch is turned off.
+
+Build BAM's "Also write the CRAM archive": markdup writes the BAM and its CRAM in one pass (`--rs-also-output`). On chr20
+of a 28.9x kit 6.1 s and 85 s CPU against 8.1 s and 92 s for markdup and then `view -O cram`, the CRAM index included,
+the same records. The tick is gone since 23 December 2026: a build is a CRAM alone, or a BAM with ⌥ held.
+
+### 35. The sort step on 20 December 2026: markdup in the bins, more at once (M5 Pro)
+
+Sequencing.com 27.5x FASTQ → GRCh38, test copy, samtools-rs on every command, the same records in every build (MD5
+54979d4c). Per-process CPU sampled every 2 s showed one markdup over every bin was the step's limit (its one thread full,
+no sort working 62% of the time). Each bin is now marked in its own chain (`split --halo 1000` gives it its neighbours'
+records within 1 kb, `keep` drops them after markdup), packed by `keep --level 1 --out` into its own piece, and the pieces
+are joined in order as they come (`cat --raw --wait --remove`), the index made after (`samtools index -@`). Bins start
+biggest first, as many at once as the cores take two threads each (the M5's 18: 9; a 16 GB Mac 2).
+
+| sort step | whole | what |
+|---:|---:|---|
+| 8.5 | 38.5 | one markdup over the bins |
+| 9.5 | 40.0 | per bin, one `view` packing all (worse: the packer's thread) |
+| 7.25 | 37.4 | each bin packs, blocks joined raw |
+| 6.6 | 36.9 | pieces in files, joined as they come |
+| 6.7 | 36.4 | + samtools-rs 0.1.8, minibwa `--rs-fixmate` |
+| 5.4 / 4.9 | 35.2 / 34.6 | 6 / 8 at once |
+| 9.7 | 39.5 | memory by each bin's size (worse: each sort held 1.9 GB, fewer at once, swap +0.17 GB) |
+| **4.8** | **34.4** | **cores / 2 at once, even share, biggest first (kept; tools' peak 7.7 GB)** |
+
+Details and the failed tries: genacgt-measurements, experiments/2026-12-20-*.md.
+
+### 36. A CRAM straight from the bins, with the GPU (M5 Pro and M1 Pro, 23 December 2026)
+
+A build no longer makes a BAM on the way. From FASTQ, and from a CRAM streamed in parts (the M5 Pro's way), each sorted,
+marked bin is packed into its own piece of the CRAM, and the pieces are joined; the M1 Pro sorts each part and writes the
+CRAM as it merges them. minibwa (samtools-rs 0.2.3) takes the GPU by itself where that Mac was measured to gain: the seed extension on
+an M5 Pro (`gpu-extd2`), the mate rescue on an M1 Pro (`gpu-rescue`). GRCh38, test copy, minutes, one run each.
+
+| Mac, kit | aligner | whole | aligning | sort, duplicates, CRAM | disk at the peak, GB |
+|---|---|---:|---:|---:|---:|
+| M5 Pro, Sequencing.com 27.5x FASTQ, a BAM and its CRAM (0.2.2) | CPU | 36.95 | | | 96 |
+| M5 Pro, Sequencing.com 27.5x FASTQ | `gpu-extd2` | **31.24** | 25.5 | 5.5 | 94 |
+| M5 Pro, tellmeGen 38.6x CRAM, streamed | CPU | 42.3 | 35.7 | 6.5 | 141 |
+| M5 Pro, tellmeGen 38.6x CRAM, streamed | `gpu-rescue`, `gpu-extd2` for the last parts | **41.44** | 34.8 | 6.3 | 141 |
+| M1 Pro, WeGene 25.8x CRAM, by parts | `gpu-rescue` | **68.51** | | | 85 |
+| M1 Pro, WeGene 25.8x CRAM, streamed | `gpu-rescue` | 78.45 | | | 95 |
+
+`gpu-extd2` starts a part only with 16 GB of memory not in use, else `gpu-rescue` takes it: tellmeGen's build had less free
+at first, so its gain is small. The first row is the build as it was before, so its gain is the GPU's and the missing BAM's together.
+Streaming stays off on the M1 Pro: it was 10 minutes slower there and took 9.8 GB of memory and 1.9 GB of swap.
+The records are the same with and without the GPU (both M5 Pro kits), and streamed or by parts (WeGene). The tools' memory at the peak: 12.5 GB (Sequencing.com) and
+13.1 GB (tellmeGen) on the M5, 7.3 GB on the M1. Details: genacgt-measurements, experiments/2026-12-23-cram-alone.md.
+
+### 37. Every core at work: the sorts let in by memory, parts in bins on every Mac (M5 Pro and M1 Pro, 24 December 2026)
+
+Four waits taken out of a build from a lab's CRAM. The records are the same everywhere (MD5 of `samtools view`).
+
+- **Unpacking the lab's CRAM.** `genacgt-bins parts` reads its pipe ahead and gives every part a thread of its own, so one slow
+  `collate` holds neither the others nor the decoder; a record goes on without the tags a FASTQ does not need. Chromosome 20 of a
+  Sequencing.com CRAM: 18.1 to 13.2 s on the M1 Pro, 11.1 to 6.2 s on the M5 Pro, the same FASTQ.
+- **The sort step's start.** The ramp of section 32 let one sort more in every 10 s, and the first bin, the biggest, sorted
+  alone for 40–69 s: about a minute of every build. `SortBins.SortLevel` starts as many as the free memory holds, less what the sorts
+  just started have yet to take.
+- **Parts on disk go into bins** (`SortBins.binsForParts`, on by default). A 16 GB Mac unpacks a CRAM into parts; each was sorted, and
+  the sorted parts merged by one process that also marked the duplicates. Now they are split into bins like a FASTQ's.
+- **As many sorts as the cores take two threads each**, each with 1 GB at least (`SortBins.Layout.plan`): 9 on the M5 Pro, 5 on the M1 Pro,
+  in place of 2 on every 16 GB Mac.
+
+The sort step alone on the bins of a whole build (`SortStepBench`), s:
+
+| Mac, kit | 2 at once | 4 | 6 | 9 | 14 |
+|---|---:|---:|---:|---:|---:|
+| M1 Pro, WeGene 25.8x | 685.5 | 531.5 | 518.3 | | |
+| M5 Pro, Nebula 35x | | | | 259.6 | 253.6 |
+
+14 at once is 2% faster with a third less memory for each; 9 stays, so that a deeper kit's bins still fit.
+
+Whole builds, minutes, one run each:
+
+| Mac, kit | before | with these |
+|---|---:|---:|
+| M1 Pro, WeGene 25.8x CRAM | 68.51 | **58.46** (4 at once) |
+
+### 38. The aligner without what its cores waited for or computed for nothing (M5 Pro and M1 Pro, 24 December 2026)
+
+Aligning is most of a build. samtools-rs' minibwa 0.2.3 was read with the cores' and the GPU's times beside each other, and changed in
+`scripts/patches/samtools-rs-0.2.3-minibwa.patch` (docs/TOOLS.md). Not one byte of its output differs.
+
+1. The GPU's batch is gathered by all threads, straight into the GPU's buffers; one thread did it while the others waited.
+2. The index search moves 192 reads side by side, without branches: 6.5 to 3.3 µs a read with 18 threads.
+3. Mate rescue: a window's diagonals come from the 2-bit reference, nothing is unpacked, and a kernel for its short 8-bit
+   windows is 2.2 to 2.4 times faster on Apple's cores.
+4. Seed extension runs first in a band of 16 diagonals; a proof shows when nothing outside it can win, else the wide band runs as before.
+5. The GPU gets only as much work as it can finish before the threads come for it.
+
+8M pairs through the app's own pipe (`minibwa map | genacgt-bins split`, all cores), s:
+
+| Mac, mode | HG002 NovaSeq: 0.2.3 | patched | Sequencing.com: 0.2.3 | patched |
+|---|---:|---:|---:|---:|
+| M5 Pro, `gpu-extd2` | 29.03 | **20.94** | 21.96 | **15.09** |
+| M5 Pro, CPU alone | | 23.44 | | 17.39 |
+| M1 Pro, `gpu-rescue` | 79.02 | **53.2** | 56.4 | **40.8** |
+| M1 Pro, CPU alone | | 61.33 | | 45.37 |
+
+The GPU keeps one job. Both together (extension and rescue) made it the slower hand on the M5 Pro: 33.26 s against 20.94.
+
+Whole builds from a lab's CRAM with this aligner and section 37, minutes, one run each, the same records:
+
+| Mac, kit | section 37's start | patched aligner |
+|---|---:|---:|
+| M5 Pro, Nebula 35x CRAM | 32.93 | **23.38** |
+| M1 Pro, WeGene 25.8x CRAM | 58.46 | **51.1** (without the band of point 4) |
+
+### 39. Pairs without collate and FASTQ (M5 Pro, 24 December 2026)
+
+A lab's CRAM is sorted by position; the aligner wants pairs. `samtools collate | samtools fastq` made them for each part, passed them on
+one core each, and wrote or streamed text that the aligner had to read again. `genacgt-bins` does it in two steps now:
+
+- `parts --files N` reads the source once and writes each part's reads (name, bases in 2 bits, qualities) into N files by the hash of the
+  name, as `collate` does, so both mates of a pair lie in one file.
+- `pairs --files N` reads those files back on a few threads, joins the mates in memory, and gives the aligner interleaved FASTQ. Each file
+  goes once read.
+
+The same N and the same hash give the same order of pairs, so minibwa's batches and its records are the same.
+
+Chromosome 1 of the Nebula 35x CRAM, all six parts, no aligner; the same FASTQ (MD5):
+
+| Way | threads: decode + pack | source read, s | all, s | pairs, MB/s |
+|---|---|---:|---:|---:|
+| `collate`, `fastq` | 6 + 6 | 27.6 | 74.3 | 440–450 |
+| `parts`, `pairs` | 6 + 6 | | 12.7 | |
+| | 10 + 8 | 6.6 | **11.2** | 4,700 |
+| | 14 + 8 | | 11.4 | |
+| | 18 + 12 | 8.8 | 13.4 | |
+
+Whole builds from a lab's CRAM to a sorted, marked CRAM, the same records (MD5), minutes, one run each:
+
+| Mac, kit | `collate`, `fastq` | whole files | a sheaf at a time (below) |
+|---|---:|---:|---:|
+| M5 Pro, Nebula 35x CRAM | 23.38 | 21.02 | **20.8** |
+| M5 Pro, tellmeGen 38.6x CRAM (before: minibwa 0.2.3 as well) | 41.4–42.3 | **25.08** | |
+| M1 Pro, WeGene 25.8x CRAM | 51.1 (without the band of section 38, point 4) | 53.9 | **43.8** |
+
+The source read of the Nebula CRAM took 1:42 instead of 4:05. Its work files took 117 GB at most instead of 131.
+
+Memory decided it on the M1 Pro (16 GB). The first `pairs` loaded whole files, two at a time, with a slot of buffers for each of its threads
+and two more: up to 1.4 GB beside the aligner. macOS compressed the aligner's memory and WeGene's build took 53.9 min, longer than with
+`collate` (51.1). Now a file ends with a list of its blocks, a worker reads the blocks of its own sheaf (a sixteenth of the file) and keeps
+one set of buffers. The same pairs, chr1 of the Nebula CRAM in files as big as a whole genome's (155 MB):
+
+| `pairs` | threads | memory at most, MB | FASTQ, MB/s |
+|---|---:|---:|---:|
+| whole files | 6 | 1,014 | 4,100 |
+| a sheaf at a time | 2 | 148 | 980 |
+| | 1 | 89 | 500 |
+
+The aligner takes some 300 MB/s on the M5 Pro, so `pairs` has 2 threads there and 1 on the M1 Pro. WeGene's build on the M1 Pro: 43.8 min,
+the same records, macOS's compressor at 6.2 GB at most instead of 6.9. So this is the way on every Mac.

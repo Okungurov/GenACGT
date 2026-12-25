@@ -2,15 +2,15 @@
 # GenACGT against GIAB's HG002 truth set, chromosome 20, at 30x: the variants GenACGT's genome VCF calls (bcftools
 # mpileup | call, as the app runs it) compared with NIST's benchmark inside its confident regions.
 #
-# Usage: tools/validate/hg002_chr20.sh [folder]   (default ~/GenACGT-data/WGS/validation/HG002)
+# Usage: tools/validate/hg002_chr20.sh [folder]   (default the data home's hg002-chr20 (tools/data.sh path hg002-chr20))
 # Needs in the folder: HG002_chr20_30x.bam (+ .bai), HG002_GRCh37_1_22_v4.2.1_benchmark.vcf.gz (+ .tbi),
 # HG002_GRCh37_1_22_v4.2.1_benchmark_noinconsistent.bed; and hs37d5.fa as REF (or the REF variable).
 # Writes calls_chr20.vcf.gz and result_chr20.json there.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-folder="${1:-$HOME/GenACGT-data/WGS/validation/HG002}"
+folder="${1:-$("$(cd "$(dirname "$0")" && pwd)/../data.sh" path hg002-chr20)}"
 bin="${GENACGT_BIN_DIR:-/Applications/GenACGT.app/Contents/Resources/BundledResources/bin}"
-ref="${REF:-$HOME/GenACGT-data/WGS/ref/genomes/hs37d5.fa}"
+ref="${REF:-$HOME/1DNA/WGS/ref/hs37d5.fa}"
 cd "$folder"
 
 echo "calling chr20 with bcftools (mpileup -q 20 -Q 20 | call -m)…"

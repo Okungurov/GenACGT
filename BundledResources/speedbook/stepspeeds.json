@@ -680,5 +680,509 @@
   "mode": "standard",
   "rate": 1.3248,
   "title": "Cut chrY and chrM"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-17T18:00:32Z",
+  "mode": "standard",
+  "rate": 0.1839441857977777,
+  "title": "Align \u2026 with minibwa\u2026 \u00b7 from fastq"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-17T18:00:32Z",
+  "mode": "standard",
+  "rate": 0.10307657798653994,
+  "title": "Sort and mark duplicates \u00b7 from fastq"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-17T18:58:35Z",
+  "mode": "standard",
+  "rate": 1.3211955303212595,
+  "title": "Unpack the reads of \u2026 in 6 parts side by side \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-17T18:58:35Z",
+  "mode": "standard",
+  "rate": 0.182473991351071,
+  "title": "Align part 1 of 6 of the unpacked reads with minibwa \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-17T18:58:35Z",
+  "mode": "standard",
+  "rate": 0.26630064272942033,
+  "title": "Align part 2 of 6 of the unpacked reads with minibwa, sorting part 1 beside it \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-17T18:58:35Z",
+  "mode": "standard",
+  "rate": 0.2875496166977379,
+  "title": "Align part 3 of 6 of the unpacked reads with minibwa, sorting part 2 beside it \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-17T18:58:35Z",
+  "mode": "standard",
+  "rate": 0.27102957477964845,
+  "title": "Align part 4 of 6 of the unpacked reads with minibwa, sorting part 3 beside it \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-17T18:58:35Z",
+  "mode": "standard",
+  "rate": 0.28108506795590843,
+  "title": "Align part 5 of 6 of the unpacked reads with minibwa, sorting part 4 beside it \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-17T18:58:35Z",
+  "mode": "standard",
+  "rate": 0.281093579790197,
+  "title": "Align part 6 of 6 of the unpacked reads with minibwa, sorting part 5 beside it \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-17T18:58:35Z",
+  "mode": "standard",
+  "rate": 0.1407395849182344,
+  "title": "Sort by position \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-17T18:58:35Z",
+  "mode": "standard",
+  "rate": 0.24239954655792528,
+  "title": "Merge lanes and mark duplicates \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-17T20:18:54Z",
+  "mode": "standard",
+  "rate": 0.23432085376660383,
+  "title": "Align \u2026 with minibwa\u2026 \u00b7 from fastq"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-17T20:18:54Z",
+  "mode": "standard",
+  "rate": 0.10749114544445454,
+  "title": "Sort and mark duplicates \u00b7 from fastq"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-18T09:01:57Z",
+  "mode": "standard",
+  "rate": 0.18493927806176874,
+  "title": "Align \u2026 with minibwa\u2026 \u00b7 from fastq"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-18T09:01:57Z",
+  "mode": "standard",
+  "rate": 0.1040575685871398,
+  "title": "Sort and mark duplicates \u00b7 from fastq"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-18T09:59:25Z",
+  "mode": "standard",
+  "rate": 1.3883106197961854,
+  "title": "Unpack the reads of \u2026 in 6 parts side by side \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-18T09:59:25Z",
+  "mode": "standard",
+  "rate": 0.1846723405660342,
+  "title": "Align part 1 of 6 of the unpacked reads with minibwa \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-18T09:59:25Z",
+  "mode": "standard",
+  "rate": 0.2721670851789191,
+  "title": "Align part 2 of 6 of the unpacked reads with minibwa, sorting part 1 beside it \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-18T09:59:25Z",
+  "mode": "standard",
+  "rate": 0.28367452717934244,
+  "title": "Align part 3 of 6 of the unpacked reads with minibwa, sorting part 2 beside it \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-18T09:59:25Z",
+  "mode": "standard",
+  "rate": 0.2723298879184607,
+  "title": "Align part 4 of 6 of the unpacked reads with minibwa, sorting part 3 beside it \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-18T09:59:25Z",
+  "mode": "standard",
+  "rate": 0.28504080184529934,
+  "title": "Align part 5 of 6 of the unpacked reads with minibwa, sorting part 4 beside it \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-18T09:59:25Z",
+  "mode": "standard",
+  "rate": 0.2820384611491906,
+  "title": "Align part 6 of 6 of the unpacked reads with minibwa, sorting part 5 beside it \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-18T09:59:25Z",
+  "mode": "standard",
+  "rate": 0.13125610930483525,
+  "title": "Sort by position \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-18T09:59:25Z",
+  "mode": "standard",
+  "rate": 0.24233621471231476,
+  "title": "Merge lanes and mark duplicates \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-19T02:54:09Z",
+  "mode": "standard",
+  "rate": 0.8306142430902979,
+  "title": "Unpack the reads of \u2026 in 6 parts side by side \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-19T02:54:09Z",
+  "mode": "standard",
+  "rate": 0.17487052023287206,
+  "title": "Align part 1 of 6 of the unpacked reads with minibwa \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-19T02:54:09Z",
+  "mode": "standard",
+  "rate": 0.18417094915380927,
+  "title": "Align part 2 of 6 of the unpacked reads with minibwa, sorting part 1 beside it \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-19T02:54:09Z",
+  "mode": "standard",
+  "rate": 0.19566703662150006,
+  "title": "Align part 3 of 6 of the unpacked reads with minibwa, sorting part 2 beside it \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-19T02:54:09Z",
+  "mode": "standard",
+  "rate": 0.1956782930026534,
+  "title": "Align part 4 of 6 of the unpacked reads with minibwa, sorting part 3 beside it \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-19T02:54:09Z",
+  "mode": "standard",
+  "rate": 0.19438834767791147,
+  "title": "Align part 5 of 6 of the unpacked reads with minibwa, sorting part 4 beside it \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-19T02:54:09Z",
+  "mode": "standard",
+  "rate": 0.1953144812539076,
+  "title": "Align part 6 of 6 of the unpacked reads with minibwa, sorting part 5 beside it \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-19T02:54:09Z",
+  "mode": "standard",
+  "rate": 0.09208850809765037,
+  "title": "Sort by position \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-19T02:54:09Z",
+  "mode": "standard",
+  "rate": 0.16965207404003388,
+  "title": "Merge lanes and mark duplicates \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-19T05:17:42Z",
+  "mode": "standard",
+  "rate": 0.4898661382242334,
+  "title": "Realign \u2026 with minibwa \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-19T05:17:42Z",
+  "mode": "standard",
+  "rate": 0.09875006942525212,
+  "title": "Sort and mark duplicates \u00b7 from cram"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-12-17T14:48:04Z",
+  "mode": "standard",
+  "rate": 0.2450763887339602,
+  "title": "Align \u2026 with minibwa\u2026 \u00b7 from fastq"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-12-17T14:48:04Z",
+  "mode": "standard",
+  "rate": 0.15449470426278405,
+  "title": "Sort and mark duplicates \u00b7 from fastq"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-12-17T15:13:41Z",
+  "mode": "standard",
+  "rate": 0.28419889987603675,
+  "title": "Align \u2026 with minibwa\u2026 \u00b7 from fastq"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-12-17T15:13:41Z",
+  "mode": "standard",
+  "rate": 0.1575155932818006,
+  "title": "Sort and mark duplicates \u00b7 from fastq"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-23T19:04:07Z",
+  "mode": "standard",
+  "rate": 0.1326345602392319,
+  "title": "Align … in 6 parts, one after another, with minibwa (unpacked as it goes) · from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-23T19:04:07Z",
+  "mode": "standard",
+  "rate": 0.04138187168072291,
+  "title": "Sort, mark duplicates, and write the CRAM · from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-23T20:32:58Z",
+  "mode": "standard",
+  "rate": 0.14720642890338995,
+  "title": "Align … with minibwa… · from fastq"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-23T20:32:58Z",
+  "mode": "standard",
+  "rate": 0.039020605874554026,
+  "title": "Sort, mark duplicates, and write the CRAM · from fastq"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-23T20:32:58Z",
+  "mode": "standard",
+  "rate": 5.145559906959534,
+  "title": "Measure coverage and name the files · from fastq"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-23T22:49:09Z",
+  "mode": "standard",
+  "rate": 0.12941976110872352,
+  "title": "Align … in 6 parts, one after another, with minibwa (unpacked as it goes) · from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-23T22:49:09Z",
+  "mode": "standard",
+  "rate": 0.041140939280784765,
+  "title": "Sort, mark duplicates, and write the CRAM · from cram"
+ },
+ {
+  "chip": "Apple M5 Pro",
+  "cores": 18,
+  "date": "2026-12-23T22:49:09Z",
+  "mode": "standard",
+  "rate": 9.515560030937195,
+  "title": "Measure coverage and name the files · from cram"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-12-23T21:22:03Z",
+  "mode": "standard",
+  "rate": 1.1474433596324736,
+  "title": "Unpack the reads of … in 4 parts side by side · from cram"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-12-23T21:22:03Z",
+  "mode": "standard",
+  "rate": 0.23002261552294867,
+  "title": "Align part 1 of 4 of the unpacked reads with minibwa · from cram"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-12-23T21:22:03Z",
+  "mode": "standard",
+  "rate": 0.3033154866496424,
+  "title": "Sort part 1 by position · from cram"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-12-23T21:22:03Z",
+  "mode": "standard",
+  "rate": 0.2754267746767235,
+  "title": "Align part 2 of 4 of the unpacked reads with minibwa · from cram"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-12-23T21:22:03Z",
+  "mode": "standard",
+  "rate": 0.234717025712356,
+  "title": "Sort part 2 by position · from cram"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-12-23T21:22:03Z",
+  "mode": "standard",
+  "rate": 0.28291002876783555,
+  "title": "Align part 3 of 4 of the unpacked reads with minibwa · from cram"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-12-23T21:22:03Z",
+  "mode": "standard",
+  "rate": 0.23454015529135794,
+  "title": "Sort part 3 by position · from cram"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-12-23T21:22:03Z",
+  "mode": "standard",
+  "rate": 0.29539646123654234,
+  "title": "Align part 4 of 4 of the unpacked reads with minibwa · from cram"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-12-23T21:22:03Z",
+  "mode": "standard",
+  "rate": 0.2446905674339115,
+  "title": "Sort by position · from cram"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-12-23T21:22:03Z",
+  "mode": "standard",
+  "rate": 0.3133719197565226,
+  "title": "Merge lanes and mark duplicates · from cram"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-12-23T21:22:03Z",
+  "mode": "standard",
+  "rate": 0.017567085674689478,
+  "title": "Index the CRAM · from cram"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-12-23T21:22:03Z",
+  "mode": "standard",
+  "rate": 0.3634177782452844,
+  "title": "Read the CRAM back against the reads that went into it · from cram"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-12-23T21:22:03Z",
+  "mode": "standard",
+  "rate": 9.42336893081665,
+  "title": "Measure coverage and name the files · from cram"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-12-23T23:02:41Z",
+  "mode": "standard",
+  "rate": 0.33431562310007695,
+  "title": "Align … in 4 parts, one after another, with minibwa (unpacked as it goes) · from cram"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-12-23T23:02:41Z",
+  "mode": "standard",
+  "rate": 0.16273695025834578,
+  "title": "Sort, mark duplicates, and write the CRAM · from cram"
+ },
+ {
+  "chip": "Apple M1 Pro",
+  "cores": 10,
+  "date": "2026-12-23T23:02:41Z",
+  "mode": "standard",
+  "rate": 8.690463066101074,
+  "title": "Measure coverage and name the files · from cram"
  }
 ]

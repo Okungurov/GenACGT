@@ -41,19 +41,19 @@ enum SeedData {
                 typealias F = KitCard.Fact
                 try kit("Test 1", [F(key: .lab, value: "Nebula", source: "typed"), F(key: .kitID, value: "NG00000001", source: "typed"),
                     F(key: .sourceBuild, value: "GRCh38", source: "@SQ"), F(key: .coverage, value: "31.2x", source: "statistics"),
-                    F(key: .yCoverage, value: "15.4x", source: "statistics"), F(key: .sex, value: "Male", source: "statistics"),
+                    F(key: .yCoverage, value: "15.4x", source: "statistics"), F(key: .sex, value: ChromosomalSex.male.title, source: "statistics"),
                     F(key: .yHaplogroup, value: "R-FGC5494", source: "YFull"), F(key: .mtHaplogroup, value: "H1a1", source: "YFull MTree"),
                     F(key: .haploBuild, value: "GRCh38", source: "the lab's file")])
                 try kit("Test 2", [F(key: .lab, value: "Nebula", source: "typed"), F(key: .kitID, value: "NG00000002", source: "typed"),
                     F(key: .sourceBuild, value: "GRCh38", source: "@SQ"), F(key: .coverage, value: "29.8x", source: "statistics"),
-                    F(key: .yCoverage, value: "14.7x", source: "statistics"), F(key: .sex, value: "Male", source: "statistics"),
+                    F(key: .yCoverage, value: "14.7x", source: "statistics"), F(key: .sex, value: ChromosomalSex.male.title, source: "statistics"),
                     F(key: .yHaplogroup, value: "R-FGC5494", source: "YFull"), F(key: .mtHaplogroup, value: "K1a4a1", source: "YFull MTree"),
                     F(key: .haploBuild, value: "GRCh38", source: "the lab's file")])
                 try kit("Test 3 low pass", [F(key: .lab, value: "MyHeritage", source: "@RG SM pattern"), F(key: .kitID, value: "GRC999000001", source: "@RG SM"),
                     F(key: .testType, value: KitCard.lowPassTest, source: "the lab's reads at 2.0x, under 5x"),
                     F(key: .instrument, value: "Ultima UG 100", source: "@RG PL ULTIMA"), F(key: .sourceBuild, value: "GRCh37", source: "@SQ"),
                     F(key: .coverage, value: "2.0x", source: "statistics"), F(key: .yCoverage, value: "0.9x", source: "statistics"),
-                    F(key: .sex, value: "Male", source: "statistics"),
+                    F(key: .sex, value: ChromosomalSex.male.title, source: "statistics"),
                     F(key: .yHaplogroup, value: "R-FGC5494", source: "YFull"), F(key: .mtHaplogroup, value: "H1a1", source: "YFull MTree")])
                 try kit("Test 4 Big Y", [F(key: .lab, value: "FamilyTreeDNA", source: "the BAM's @PG"), F(key: .kitID, value: "N123456", source: "typed"),
                     F(key: .testType, value: "Big Y-700", source: "a Y-only BAM from FTDNA, reads 150 bp"),
@@ -62,9 +62,39 @@ enum SeedData {
                 try kit("Test 5 skull", [F(key: .lab, value: "DNK-Nasledie", source: "the lab's report"), F(key: .kitID, value: "X000001-2", source: "the lab's file names"),
                     F(key: .testType, value: "Capture · 1240K", source: "the lab's report (brg3.txt)"),
                     F(key: .material, value: "Skull (petrous part)", source: "the lab's report (brg3.txt)"),
-                    F(key: .sourceBuild, value: "GRCh37", source: "@SQ"), F(key: .sex, value: "Male", source: "the lab's report"),
+                    F(key: .sourceBuild, value: "GRCh37", source: "@SQ"), F(key: .sex, value: ChromosomalSex.male.title, source: "the lab's report"),
                     F(key: .yHaplogroup, value: "R1b1a1b", source: "the lab's report"), F(key: .mtHaplogroup, value: "U5a1", source: "the lab's report")])
+                try kit("Test 6 woman", [F(key: .lab, value: "Nebula", source: "typed"), F(key: .kitID, value: "NG00000006", source: "typed"),
+                    F(key: .sourceBuild, value: "GRCh38", source: "@SQ"), F(key: .coverage, value: "30.4x", source: "statistics"),
+                    F(key: .sex, value: ChromosomalSex.female.title, source: "statistics"), F(key: .mtHaplogroup, value: "H2a1ah", source: "YFull MTree"),
+                    F(key: .haploBuild, value: "GRCh38", source: "the lab's file")])
+                // One person's four tests: a genome, a low pass, a Big Y and a chip, under one name.
+                if ProcessInfo.processInfo.environment["APP_SEED_PERSON"] == "1" {
+                    let person = F(key: .person, value: "AB", source: "typed")
+                    for (name, facts) in [
+                        ("AB genome", [F(key: .lab, value: "Sequencing.com", source: "typed"), F(key: .kitID, value: "SQ000007", source: "typed"),
+                            F(key: .sourceBuild, value: "GRCh38", source: "@SQ"), F(key: .coverage, value: "33.6x", source: "statistics"),
+                            F(key: .yCoverage, value: "16.5x", source: "statistics"), F(key: .sex, value: ChromosomalSex.male.title, source: "statistics"),
+                            F(key: .yHaplogroup, value: "R-FGC5494", source: "YFull"), F(key: .mtHaplogroup, value: "H1a1", source: "YFull MTree"),
+                            F(key: .health, value: "Good", source: "the reads")]),
+                        ("AB low pass", [F(key: .lab, value: "MyHeritage", source: "@RG SM pattern"), F(key: .kitID, value: "GRC999000008", source: "@RG SM"),
+                            F(key: .testType, value: KitCard.lowPassTest, source: "the lab's reads at 2.0x, under 5x"), F(key: .sourceBuild, value: "GRCh37", source: "@SQ"),
+                            F(key: .coverage, value: "2.0x", source: "statistics"), F(key: .sex, value: ChromosomalSex.male.title, source: "statistics"),
+                            F(key: .yHaplogroup, value: "R-L21", source: "YFull"), F(key: .mtHaplogroup, value: "H1a1", source: "YFull MTree")]),
+                        ("AB Big Y", [F(key: .lab, value: "FamilyTreeDNA", source: "the BAM's @PG"), F(key: .kitID, value: "N123459", source: "typed"),
+                            F(key: .testType, value: "Big Y-700", source: "a Y-only BAM from FTDNA, reads 150 bp"), F(key: .sourceBuild, value: "GRCh38", source: "@SQ"),
+                            F(key: .yCoverage, value: "41.0x", source: "statistics"), F(key: .yHaplogroup, value: "R-FGC5494", source: "YFull")]),
+                        ("AB chip", [F(key: .lab, value: "23andMe", source: "the file's header"), F(key: .kitID, value: "AB-v5", source: "typed"),
+                            F(key: .testType, value: "Microarray · 23andMe v5", source: "the file's header"), F(key: .sourceBuild, value: "GRCh37", source: "the file's header"),
+                            F(key: .sex, value: ChromosomalSex.male.title, source: "the chip"), F(key: .yChip, value: "R-L21", source: "YFull"), F(key: .mtChip, value: "H1a", source: "PhyloTree 17")]),
+                    ] { try kit(name, facts + [person]) }
+                }
             } catch { print("APP_SEED_FAMILY failed: \(error)") }
+            model.reload()
+            return
+        }
+        if ProcessInfo.processInfo.environment["APP_SEED_AT_WORK"] == "1" {
+            do { try insertAtWork(vault) } catch { print("APP_SEED_AT_WORK failed: \(error)") }
             model.reload()
             return
         }
@@ -90,7 +120,7 @@ enum SeedData {
             try vault.setKitCard(partial.id, KitCard(facts: [
                 .init(key: .person, value: "PersonI", source: "typed"), .init(key: .lab, value: "Nebula", source: "typed"), .init(key: .kitID, value: "NG00000001", source: "typed"),
                 .init(key: .sourceBuild, value: "T2T-CHM13", source: "@SQ"), .init(key: .coverage, value: "31.2x", source: "idxstats"),
-                .init(key: .yCoverage, value: "15.4x", source: "idxstats"), .init(key: .yHaplogroup, value: "E-Y328283", source: "YFull"), .init(key: .yChip, value: "E-V13", source: "yleaf"),
+                .init(key: .yCoverage, value: "15.4x", source: "idxstats"), .init(key: .yHaplogroup, value: "E-Y328283", source: "YFull"), .init(key: .yChip, value: "E-V13", source: "YFull"),
                 .init(key: .mtHaplogroup, value: "N1a1a1a1", source: "YFull MTree"), .init(key: .mtChip, value: "N1a1a1", source: "PhyloTree 17 on a chip's MT positions only"),
                 .init(key: .haploFrom, value: "Yours", source: "Nebula_NG00000001_T2T-hg_15.4x.bam"),
                 .init(key: .haploBuild, value: "T2T-CHM13", source: "the build of Nebula_NG00000001_T2T-hg_15.4x.bam"),
@@ -137,5 +167,70 @@ enum SeedData {
             await model.workspaceLoaded()
             model.buildWholeGenome(.grch37)
         }
+    }
+
+    // APP_SEED_AT_WORK=1: the README's picture: a genome being built, and one made-up kit of every kind of test besides.
+    static let atWorkKit = "Test 1", atWorkKitID = "SQ000007"
+
+    /// Read pairs of 100 bases for a genome read 30 times over.
+    static let atWorkPairs = 471_000_000
+
+    /// The kit being built, before and after its haplogroups are read.
+    static func atWorkFacts(_ id: UUID, found: Bool, in vault: SessionVault) throws {
+        for (key, value) in [(KitCard.Key.yHaplogroup, "R-FGC5494"), (.mtHaplogroup, "H1a1"), (.haploBuild, "T2T-CHM13")] {
+            try vault.setOverride(id, key: key.rawValue, value: found ? value : nil)
+        }
+    }
+
+    /// A lab's pair as big as a real one, which takes no room: the made-up reads at its head, a hole after them.
+    private static func atWorkPair(of reads: [URL], in folder: URL) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for (i, file) in reads.enumerated() {
+            let text = try Data(contentsOf: file)
+            guard let member = Deflate.gzip(text, level: 1) else { throw CocoaError(.fileWriteUnknown) }
+            let records = text.count { $0 == 0x0A } / 4
+            let pair = folder.appending(path: "\(atWorkKitID)_R\(i + 1).fastq.gz")
+            var head = Data()
+            while head.count < 5 << 20 { head += member }
+            try head.write(to: pair)
+            let handle = try FileHandle(forWritingTo: pair)
+            try handle.truncate(atOffset: UInt64(Double(atWorkPairs) * Double(member.count) / Double(records) * (i == 0 ? 1 : 1.03)))
+            try handle.close()
+        }
+    }
+
+    private static func insertAtWork(_ vault: SessionVault) throws {
+        try? FileManager.default.removeItem(at: root)
+        let genome = try SyntheticGenome.write(to: root.appending(path: "AtWork", directoryHint: .isDirectory))
+        let folder = genome.reads[0].deletingLastPathComponent()
+        func kit(_ name: String, _ card: KitCard) throws {
+            let session = try vault.createSession(name: name)
+            try vault.setFolder(folder, role: .input, for: session.id)
+            try vault.setFolder(genome.reference.deletingLastPathComponent(), role: .reference, for: session.id)
+            try vault.setKitCard(session.id, card)
+        }
+        typealias F = KitCard.Fact
+        let person = F(key: .person, value: "AB", source: "typed"), male = F(key: .sex, value: ChromosomalSex.male.title, source: "statistics")
+        func facts(lab: String, id: String, test: String?, build: String, _ more: [(KitCard.Key, String)]) -> [F] {
+            [F(key: .lab, value: lab, source: "typed"), F(key: .kitID, value: id, source: "typed"), F(key: .sourceBuild, value: build, source: "@SQ")]
+                + (test.map { [F(key: .testType, value: $0, source: "typed")] } ?? []) + more.map { F(key: $0, value: $1, source: "statistics") }
+        }
+        // The list shows the newest first.
+        try kit("Test 6 skull", KitCard(facts: facts(lab: "DNK-Nasledie", id: "X000001-2", test: "Capture · 1240K", build: "GRCh37",
+            [(.yHaplogroup, "R1b1a1b"), (.mtHaplogroup, "U5a1")]) + [male]))
+        try kit("Test 5 low pass", KitCard(facts: facts(lab: "MyHeritage", id: "GRC999000001", test: KitCard.lowPassTest, build: "GRCh37",
+            [(.coverage, "2.0x"), (.mtHaplogroup, "K1a4a1"), (.haploBuild, "GRCh37")]) + [F(key: .sex, value: ChromosomalSex.female.title, source: "statistics")]))
+        try kit("Test 4 chip", KitCard(facts: facts(lab: "23andMe", id: "AB-v5", test: "Microarray · 23andMe v5", build: "GRCh37",
+            [(.yHaplogroup, "R-L21"), (.mtHaplogroup, "H1a")]) + [person, male]))
+        try kit("Test 3 Big Y", KitCard(facts: facts(lab: "FamilyTreeDNA", id: "N123459", test: "Big Y-700", build: "GRCh38",
+            [(.yCoverage, "41.0x"), (.yHaplogroup, "R-FGC5494")]) + [person]))
+        try kit("Test 2", KitCard(facts: facts(lab: "Nebula", id: "NG00000006", test: nil, build: "GRCh38",
+            [(.coverage, "31.2x"), (.yCoverage, "15.4x"), (.yHaplogroup, "E-V13"), (.mtHaplogroup, "H2a1"), (.haploBuild, "GRCh38")]) + [male]))
+        let open = try vault.createSession(name: atWorkKit), reads = root.appending(path: "AtWork/\(atWorkKitID)", directoryHint: .isDirectory)
+        try atWorkPair(of: genome.reads, in: reads)
+        try vault.setFolder(reads, role: .input, for: open.id)
+        try vault.setFolder(genome.reference.deletingLastPathComponent(), role: .reference, for: open.id)
+        try vault.setKit(open.id, lab: "Sequencing.com", kitID: atWorkKitID)
+        for (key, value) in [(KitCard.Key.person, "AB"), (.sex, ChromosomalSex.male.title)] { try vault.setOverride(open.id, key: key.rawValue, value: value) }
     }
 }

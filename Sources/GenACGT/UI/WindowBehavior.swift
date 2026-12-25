@@ -28,6 +28,8 @@ extension View {
 
 private struct FitsContent: ViewModifier {
     var max: CGFloat
+    /// The screen's height less the menu bar, the Dock, the title bar and the tab bar.
+    @MainActor static var screenRoom: CGFloat { (NSScreen.main?.visibleFrame.height ?? 800) - 140 }
     @State private var height: CGFloat?
 
     func body(content: Content) -> some View {
@@ -39,7 +41,9 @@ private struct FitsContent: ViewModifier {
             } action: { _, new in
                 if abs(new - (height ?? 0)) >= 1 { height = new }
             }
-            .frame(height: height.map { min($0, max) })
+            // As tall as the content, up to the screen (21 December 2026, the person: Settings opened with a scroll bar
+            // while the screen had room): `max` is only the least cap now; a scroll bar only when the screen is too low.
+            .frame(height: height.map { min($0, Swift.max(max, Self.screenRoom)) })
             .scrollBounceBehavior(.basedOnSize)
     }
 }

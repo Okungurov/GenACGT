@@ -14,7 +14,7 @@ struct PartialWritesTests {
         let bam = data.appending(path: "kit.bam")
         FileManager.default.createFile(atPath: bam.path, contents: Data())
         let tools = ToolSet(samtools: URL(fileURLWithPath: "/usr/bin/true"), bcftools: URL(fileURLWithPath: "/usr/bin/true"),
-                            bwa: URL(fileURLWithPath: "/usr/bin/true"), environment: [:])
+                            mem4: URL(fileURLWithPath: "/usr/bin/true"), environment: [:])
         return try AlphaMissense.plan(file: bam, reference: data.appending(path: "ref.fa"), sample: nil, male: nil, data: data,
                                       folders: RunFolders(results: work, scratch: work), tools: tools, threads: 2)
     }

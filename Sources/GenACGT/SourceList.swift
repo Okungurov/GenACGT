@@ -107,7 +107,7 @@ struct SourceFileList: View {
             TableColumn("Contents", value: \.contents) { item in
                 Group {
                     if item.problem {
-                        Text(item.contents).foregroundStyle(Palette.warning)
+                        Label(item.contents, systemImage: "exclamationmark.triangle").warning(.body)
                     } else {
                         // The build named in its color (BAM-37 (GRCh37) indigo, T2T purple; see ReferenceBuild).
                         BuildText(text: item.contents).foregroundStyle(.secondary)
@@ -147,7 +147,7 @@ struct SourceFileList: View {
             if let item = items.first(where: { ids.contains($0.id) }) { openItem(item) }
         }
         .sheet(isPresented: Binding(get: { issueFile != nil }, set: { if !$0 { issueFile = nil } })) {
-            if let issueFile, let issueSession { IssueSheet(file: issueFile, session: issueSession).environment(model) }
+            if let issueFile, let issueSession { IssueSheet(file: issueFile, session: issueSession).environment(model).themed() }
         }
         .alert("Verify \(md5File?.lastPathComponent ?? "")", isPresented: Binding(get: { md5File != nil }, set: { if !$0 { md5File = nil } })) {
             TextField("MD5 from the lab", text: $md5Text)
@@ -165,7 +165,7 @@ struct SourceFileList: View {
         .tableStyle(.inset(alternatesRowBackgrounds: true))
         // As wide as the window gives: columns shrink toward their minimums instead of running off the edge.
         .frame(minWidth: 0, maxWidth: .infinity)
-        .font(.caption)
+        .font(.own(.caption))
         .scrollDisabled(true)
         .frame(height: CGFloat(max(items.count, 1)) * Self.rowHeight + Self.rowHeight + 8)
         // A new table when the rows themselves change (a file comes or goes, a kit renamed moves every path, a folder opens),
@@ -210,8 +210,10 @@ struct SourceFileList: View {
             } else {
                 Color.clear.frame(width: 12)
             }
-            // Original or Yours first, in a slot of one width, so the build circles and names line up below each other.
-            Group {
+            // Original or Yours first, then the reference the file is on, each in a slot of its own whether a file has them or
+            // not, so the signs and names line up below each other.
+            ZStack(alignment: .leading) {
+                if !item.entry.isFolder { Color.clear.frame(height: 1) }
         // Straight from the lab, untouched: "Original". Your own earlier builds (WGS Extract, say) get no mark.
                 // GenACGT's own files are Yours too: made here from the lab's (a CRAM checked against the lab's BAM is the lab's reads).
                 if let origin = origin(item.entry) ?? (item.entry.made && !item.entry.isFolder ? (false, ()) : nil) {
@@ -227,18 +229,24 @@ struct SourceFileList: View {
                                            : "Your own earlier build (its header names a tool on a Mac). Right-click if it is the lab’s original.")
                 }
             }
-            .frame(width: 84, alignment: .leading)
-            // The file's reference as its icon (37, 38, T2T, 19 in their colors); Finder's icon for the rest.
-            Group {
-                if let build = item.build {
-                    BuildTag(build: build, context: "\(item.name): \(item.contents)")
-                } else {
-                    Image(nsImage: NSWorkspace.shared.icon(forFile: item.entry.url.path))
-                        .resizable()
-                        .frame(width: 16, height: 16)
+            .frame(width: item.entry.isFolder ? nil : 62, alignment: .leading)
+            // The file's reference as its icon (37, 38, T2T, 19 in their colors).
+            if !item.entry.isFolder {
+                ZStack {
+                    Color.clear.frame(height: 1)
+                    if let build = item.build { BuildTag(build: build, context: "\(item.name): \(item.contents)") }
                 }
+                .frame(width: 24)
             }
-            .frame(width: 24)
+            // What kind of file, in GenACGT's own signs (`FileSign`, 23 December 2026), beside its name as Finder's icons are;
+            // Finder's own for a folder and a kind with no sign.
+            if !item.entry.isFolder, let sign = sign(item) {
+                FileSignView(sign: sign)
+            } else {
+                Image(nsImage: NSWorkspace.shared.icon(forFile: item.entry.url.path))
+                    .resizable()
+                    .frame(width: 16, height: 16)
+            }
             Text(item.name)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -249,17 +257,15 @@ struct SourceFileList: View {
                 let shown = model.shownIssues(item.entry.url, in: workspace)
                 let issues = shown.issues
                 if !issues.isEmpty {
-                    Label("Problem", systemImage: "exclamationmark.triangle.fill")
-                        .labelStyle(.titleAndIcon)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Palette.warning)
-                        .padding(.horizontal, Space.xs)
-                        .background(Capsule().fill(Palette.warning.opacity(0.15)))
+                    Label("Problem", systemImage: "exclamationmark.triangle")
+                        .warning(.caption, strong: true)
+                        .warningPlaque()
+                        .fixedSize()  // a narrow column shortens the file's name, not this word
                         .help((shown.keptUnder != item.entry.url ? "A problem of the pair (with \(shown.keptUnder.lastPathComponent)):\n" : "")
                               + issues.map { "• \($0.note) (\($0.at.formatted(date: .abbreviated, time: .omitted)))" }.joined(separator: "\n"))
                     if let workspace, let pair = workspace.pairToFix, pair.files.contains(item.entry.url) {
                         Button("Fix") { model.startRepairPair() }
-                            .controlSize(.mini)
+                            .smallControls(.mini)
                             .disabled(model.runs.isBusy)
                             .help("Fix Pair: write the pair in step into Results (Option-Command-J)")
                     }
@@ -274,6 +280,9 @@ struct SourceFileList: View {
         if let item = items.first {
             if let input = input(item.entry), workspace?.forensics[input.id] != nil {
                 Button("Details…") { model.forensicsInput = input }
+            }
+            if let input = input(item.entry), input.isAlignment {
+                Button("Show File Header") { model.fileHeaderFile = input.files[0]; model.showFileHeader() }
             }
             if input(item.entry) != nil || indexTarget(item.entry) != nil || LabArchive.read(item.entry.url) != nil, !item.entry.isFolder, !item.entry.made, let session {
                 Button("Verify MD5…") {
@@ -441,6 +450,14 @@ struct SourceFileList: View {
         return files.contains(entry.url) || indexTarget(entry).map(files.contains) == true
     }
 
+    /// The file's sign: by its name; a text by what it holds, a chip's genotypes (the lab's, or made here) or a record.
+    private func sign(_ item: SourceRowItem) -> FileSign? {
+        guard let sign = FileSign(name: item.name), sign == .record else { return FileSign(name: item.name) }
+        if made(item.entry)?.record.stage == .export { return .genotypes }
+        if case .chip = TextFileKind.of(item.entry.url) { return .genotypes }
+        return sign
+    }
+
     private func isMain(_ entry: SourceEntry) -> Bool { input(entry) != nil || made(entry)?.main == true }
 
     private func describe(_ entry: SourceEntry) -> (String, Bool) {
@@ -448,7 +465,7 @@ struct SourceFileList: View {
         let name = entry.name.lowercased()
         // A BAM or CRAM in the kit's GenACGT folders with no record that is no lab's file (those are inputs, below): a build
         // of yours from before the records. Said by its header, not its extension.
-        if let workspace, input(entry) == nil, let f = workspace.outputForensics[entry.url.path] {
+        if let workspace, input(entry) == nil, made(entry) == nil, let f = workspace.outputForensics[entry.url.path] {
             let words = [entry.url.isCRAM ? "CRAM · no record" : "BAM · no record",
                          f.identity.isHg19 ? "hg19" : nil, workspace.fileStatus(entry.url)?.text].compactMap { $0 }
             return (words.joined(separator: " · "), false)
@@ -456,7 +473,7 @@ struct SourceFileList: View {
         if let made = made(entry) {
             // A pair reads the same on both lines: "FASTQ R1 of the pair", "FASTQ R2 of the pair".
             let pair = [.fastq, .fastqHG].contains(made.record.stage) && made.record.companions.contains { $0.lowercased().contains("r2.") }
-            let kind = made.record.stage == .fastqHG ? "FASTQ-hg (candidates)" : made.record.stage.title
+            let kind = made.record.stage == .fastqHG ? "FASTQ-hg (candidates)" : made.record.title
             // One man's Y, split from a mixed sample: Dante_GFX0000002_man1_Y_N-FT269439.bam.
             let stem = made.record.url.deletingPathExtension().lastPathComponent
             if made.record.stage == .yfull, made.main, stem.contains("_man"), let range = stem.range(of: "_Y_") {
@@ -470,12 +487,12 @@ struct SourceFileList: View {
                 let coverage = made.record.coverage.map { ArtifactNaming.coverageText($0) }
                 let status = workspace?.fileStatus(made.record.url)
                 let unready = status.map { $0.sort == .queryname || $0.sort == .unsorted || { if case .stale = $0.index { true } else { false } }($0) } ?? false
-                // An aligned file says BAM: its circle names the build (a GRCh38 build is kept under the stage that once meant GRCh37).
-                let title = [.bam37, .bamT2T, .bamLab].contains(made.record.stage) ? "BAM"
+                // An aligned file says BAM or CRAM: its circle names the build (a GRCh38 build is kept under the stage that once meant GRCh37).
+                let title = [.bam37, .bamT2T, .bamLab].contains(made.record.stage) ? (made.record.url.isCRAM ? "CRAM" : "BAM")
                     // An export's file by what it is: the whole genome's VCF or gVCF is no microarray file.
                     : made.record.stage == .export && name.hasSuffix(".g.vcf.gz") ? "Whole-genome gVCF"
                     : made.record.stage == .export && name.hasSuffix("genome.vcf.gz") ? "Whole-genome VCF"
-                    : made.record.stage.title
+                    : made.record.title
                 return ([pair ? "\(kind) R1 of the pair" : title, coverage, status?.text, madeFrom(made.record)].compactMap { $0 }.joined(separator: " · "), unready)
             }
             if pair, name.contains("r2.") { return (["\(kind) R2 of the pair", madeFrom(made.record)].compactMap { $0 }.joined(separator: " · "), false) }
@@ -545,7 +562,9 @@ struct SourceFileList: View {
             return (indexContents(entry), false)
         }
         // Raw data of a chip test, a VCF, or a download that went wrong: told by the first lines, not the extension.
-        if let kind = TextFileKind.of(entry.url) { return (kind.description, kind.isBroken) }
+        if let kind = TextFileKind.of(entry.url) {
+            return (kind == .vcf && FileSign(name: name) == .gvcf ? "gVCF · every position" : kind.description, kind.isBroken)
+        }
         if let archive = LabArchive.read(entry.url) {
             var text = "ZIP · " + archive.summary
             if let session, let check = model.checksums.result(entry.url, in: session) {
@@ -560,7 +579,10 @@ struct SourceFileList: View {
         if name.hasSuffix(".haplogroups.json") { return ("GenACGT haplogroups", false) }
         if name.hasSuffix(".stats.json") { return ("GenACGT statistics", false) }
         if name.hasSuffix(".log") { return ("What the run did, step by step", false) }
+        if name.hasSuffix(".md5") { return ("MD5 checksum", false) }
         let type = UTType(filenameExtension: entry.url.pathExtension)
+        // GenACGT's own types (Info.plist.in) are written as they should be read: "SAM Alignment", not "Sam".
+        if let type, type.identifier.hasPrefix("com.genacgt."), let own = type.localizedDescription { return (own, false) }
         return (type?.localizedDescription?.capitalized(with: nil) ?? "Document", false)
     }
 
@@ -593,9 +615,9 @@ struct SourceFileList: View {
         switch entry.name.components(separatedBy: "-").last ?? entry.name {
         case "FASTQ": return "Reads: a fixed or joined pair, candidates · \(items)"
         case "BAM": return "Aligned genomes · \(items)"
-        case "CRAM": return "Archives (a BAM with its reference) · \(items)"
+        case "CRAM": return "Aligned genomes, in half a BAM’s space · \(items)"
         case "Microarray": return "Files for 23andMe, GEDmatch, and others · \(items)"
-        case "YFull": return "Y and MT for YFull · \(items)"
+        case "YFull": return "Haplogroup data: Y and MT, for YFull and sites like it · \(items)"
         case "logs": return "What each run did, step by step · \(items)"
         default: return "Folder · \(items)"
         }
@@ -745,6 +767,8 @@ nonisolated enum TextFileKind: Sendable, Equatable {
         let ext = url.pathExtension.lowercased()
         guard ["txt", "csv", "tsv", "vcf", "xml", "gz"].contains(ext), !url.lastPathComponent.lowercased().contains(".fastq"),
               !url.lastPathComponent.lowercased().hasSuffix(".fq.gz") else { return nil }
+        // Kept only in iCloud: reading its first lines would download it, and hold the window until it came. Told when it is here.
+        guard !LabArchive.isDataless(url) else { return nil }
         let key = url.path + "|" + String(InputScanner.size(url))
         if let known = cache[key] { return known }
         var kind: TextFileKind?

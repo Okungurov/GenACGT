@@ -42,6 +42,32 @@ struct StepStartTrustTests {
         #expect(abs(e.step! - 1_900) < 1)
     }
 
+    /// tellmeGen's CRAM on the M5, 23 December 2026: ten and a half minutes in, 16% aligned, the first six minutes only unpacking.
+    /// It had about 30 minutes left and said 1 h 12 min.
+    @Test func unpackingBeforeTheFirstReadIsNoPace() {
+        let estimator = ProgressEstimator(weights: [10_000, 8_000], learned: [0.2211, 0.0583])
+        let e = estimator.estimate(index: 0, stepElapsed: 632, stepFraction: 0.16, completedSeconds: 0, movedAt: 360)
+        #expect(e.step! > 20 * 60 && e.step! < 28 * 60)
+        #expect(e.total! > 28 * 60 && e.total! < 36 * 60)
+        // Not timed before: its own pace since the first read.
+        let bare = ProgressEstimator(weights: [10_000, 8_000]).estimate(index: 0, stepElapsed: 632, stepFraction: 0.16, completedSeconds: 0, movedAt: 360)
+        #expect(abs(bare.step! - 272 / 0.16 * 0.84) < 1)
+        // The first report already stood at some progress: only what was done since counts.
+        let later = ProgressEstimator(weights: [10, 10]).estimate(index: 0, stepElapsed: 160, stepFraction: 0.3, completedSeconds: 0, movedAt: 60, movedFrom: 0.1)
+        #expect(abs(later.step! - 100 / 0.2 * 0.7) < 1)
+    }
+
+    @Test func aStepThatReplacedTwoIsTimedByThem() {
+        let title = "Sort, mark duplicates, and write the CRAM"
+        let book = ["Sort and mark duplicates": 0.0675, "Write the CRAM archive": 0.0454]
+        let rate = StepSpeedBook.filled(titles: ["Align", title]) { $0.map { book[$0] } }
+        #expect(rate[0] == nil)
+        // 70 of its 120 weight units per GB were the sort's and the marking's, 50 the CRAM's.
+        #expect(abs(rate[1]! - (0.0675 * 70 + 0.0454 * 50) / 120) < 0.000_1)
+        #expect(StepSpeedBook.filled(titles: [title]) { $0.map { $0 == "Write the CRAM archive" ? 0.05 : nil } } == [nil])
+        #expect(StepSpeedBook.filled(titles: [title]) { $0.map { _ in 0.02 } } == [0.02])
+    }
+
     @Test func externalWorkIsKeptApart() {
         let plain = StepSpeedBook.key(StepSpeedBook.buildTitle("Sort and mark duplicates", source: "fastq"))
         let external = StepSpeedBook.key(StepSpeedBook.buildTitle("Sort and mark duplicates", source: "fastq", externalWork: true))

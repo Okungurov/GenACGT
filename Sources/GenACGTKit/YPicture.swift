@@ -32,8 +32,13 @@ public struct YPicture: Sendable, Equatable {
         var runStart = 0, runEnd = 0, runBand = -1
         var lastRunEnd = 0, lastVariant = 0
         public private(set) var covered = 0, differing = 0
+        /// chrY of the build's genome, for a file read with none: mpileup gives N for every reference base then, and with no
+        /// base to compare with every position was kept as differing (23 December 2026: 21.5 MB for one 22.1x GRCh38 BAM
+        /// against 0.5–3.6 for the others). The genome is not given to mpileup for this: with one it adjusts the base
+        /// qualities (BAQ), and the reads counted, so the calls, could change.
+        let bases: YReferenceBases?
 
-        public init() {}
+        public init(bases: YReferenceBases? = nil) { self.bases = bases }
 
         /// One position: reference base letter, depth, A, C, G, T counts.
         public mutating func add(position: Int, ref: UInt8, depth: Int, counts: [Int]) {
@@ -48,9 +53,8 @@ public struct YPicture: Sendable, Equatable {
             }
             let total = counts.reduce(0, +)
             guard total > 0 else { return }
-            let refIndex = YPicture.index(of: ref)
-            let other = refIndex.map { total - counts[$0] } ?? total
-            guard other > 0, total <= 3 || Double(other) / Double(total) >= 0.1 else { return }
+            let refIndex = YPicture.index(of: ref) ?? bases?.index(at: position)
+            guard YPicture.differs(counts, total: total, refIndex: refIndex) else { return }
             Varint.write(position - lastVariant, to: &variants); lastVariant = position
             for c in counts { Varint.write(c, to: &variants) }
             differing += 1
@@ -77,6 +81,41 @@ public struct YPicture: Sendable, Equatable {
         }
     }
 
+    /// Whether the reads of a position are kept as differing from the reference; with its base not known, always.
+    static func differs(_ counts: [Int], total: Int, refIndex: Int?) -> Bool {
+        let other = refIndex.map { total - counts[$0] } ?? total
+        return other > 0 && (total <= 3 || Double(other) / Double(total) >= 0.1)
+    }
+
+    /// Far more than a file read against its genome leaves (0.5–3.6 MB): it was read with none, and `slimmed` is due.
+    public var holdsReference: Bool { packed.count > 6 << 20 }
+
+    /// A picture read with no genome, with the positions that only hold the reference's own base taken out, as if the bases
+    /// had been known when it was read. Gone through a position at a time: opened whole, the 23.5 million of one BAM are
+    /// as many arrays. nil when it cannot be read.
+    public func slimmed(by bases: YReferenceBases) -> YPicture? {
+        guard let raw = Packing.inflate(packed) else { return nil }
+        var reader = Varint.Reader(raw)
+        guard let n = reader.next(), let name = reader.take(n), let runLength = reader.next(), let variantLength = reader.next(),
+              let runs = reader.take(runLength), reader.index + variantLength <= raw.count else { return nil }
+        let end = reader.index + variantLength
+        var kept: [UInt8] = [], position = 0, last = 0, counts = [0, 0, 0, 0]
+        while reader.index < end {
+            guard let delta = reader.next() else { return nil }
+            position += delta
+            for i in 0..<4 { guard let c = reader.next() else { return nil }; counts[i] = c }
+            guard Self.differs(counts, total: counts.reduce(0, +), refIndex: bases.index(at: position)) else { continue }
+            Varint.write(position - last, to: &kept); last = position
+            for c in counts { Varint.write(c, to: &kept) }
+        }
+        var body: [UInt8] = []
+        Varint.write(name.count, to: &body); body += name
+        Varint.write(runs.count, to: &body)
+        Varint.write(kept.count, to: &body)
+        body += runs; body += kept
+        return YPicture(build: build, packed: Packing.deflate(body))
+    }
+
     static func index(of base: UInt8) -> Int? {
         switch base {
         case 65, 97: 0
@@ -88,7 +127,7 @@ public struct YPicture: Sendable, Equatable {
     }
 
     /// One `samtools mpileup` line (chr, position, reference base, depth, bases, qualities) by its bytes: the whole of chrY
-    /// is a few tens of millions of lines. The counts are `Pileup.counts`'s: indels and read marks skipped, "." and "," the
+    /// is a few tens of millions of lines. Indels and read marks are skipped, "." and "," the
     /// reference base.
     public static func parse(_ line: Substring) -> (position: Int, ref: UInt8, call: PileupCall)? {
         var line = line
@@ -219,6 +258,12 @@ public struct YReferenceBases: Sendable {
             if !bytes.isEmpty { return YReferenceBases(first: 1, bases: bytes) }
         }
         return nil
+    }
+
+    /// The base at a 1-based position as its place in A, C, G, T; nil as `base(at:)`.
+    func index(at position: Int) -> Int? {
+        let i = position - first
+        return i >= 0 && i < bases.count ? YPicture.index(of: bases[i]) : nil
     }
 
     /// The base at a 1-based position, upper case; nil outside the contig or for a base other than A, C, G, T.

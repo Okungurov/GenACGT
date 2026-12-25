@@ -90,11 +90,14 @@ s.serve_forever()
         let file = try FileHandle(forWritingTo: again)
         try file.truncate(atOffset: 2_000_000)
         let got = ReachedBox()
-        do {
-            _ = try await RangeDownload.fetch(URL(string: "http://127.0.0.1:\(port)/cut.bin")!, 0, 1_999_999, into: file.fileDescriptor,
-                                              written: { got.set($0) })
-            Issue.record("a cut answer was taken as whole")
-        } catch {}
+        // On a busy Mac the drop may overtake the bytes: nothing came then, which is said rightly too; asked again.
+        for _ in 0..<10 where got.value == 0 {
+            do {
+                _ = try await RangeDownload.fetch(URL(string: "http://127.0.0.1:\(port)/cut.bin")!, 0, 1_999_999, into: file.fileDescriptor,
+                                                  written: { got.set($0) })
+                Issue.record("a cut answer was taken as whole")
+            } catch {}
+        }
         let reached = got.value
         #expect(reached > 0 && reached < 2_000_000)
         _ = try await RangeDownload.fetch(url, reached, 1_999_999, into: file.fileDescriptor)

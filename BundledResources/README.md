@@ -13,7 +13,7 @@ and signs every Mach-O file on its own before it signs the app.
 - The Bundled Tools page lists what the app found, and the version each tool reports.
 
 `manifests/` holds SNP panels for Microarray Export. Build the 23andMe v5 panel
-from WGS Extract with `scripts/build_manifest.sh --wgsextract` (GPL-3 data; not in git).
+from a 23andMe v5 raw data file of your own with `scripts/build_manifest.sh <file>` (its SNP list alone; not in git).
 `liftover/hg19ToHg38.over.chain.gz` is UCSC's chain file (in git).
 
 This README stays out of the app bundle.

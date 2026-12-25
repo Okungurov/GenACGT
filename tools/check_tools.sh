@@ -19,12 +19,12 @@ bad() { say FAIL "$1"; fail=1; }
 reported() {
   case $1 in
     samtools|bcftools) "$bin/$1" --version 2>&1 | head -1 ;;
-    bwa)               "$bin/bwa" 2>&1 | grep -m1 'Version:' ;;
+    bwa-mem4)          "$bin/bwa-mem4" --version 2>&1 | head -1 ;;
     minibwa)           "$bin/minibwa" version 2>&1 | head -1 ;;
   esac
 }
 
-for tool in samtools bcftools bwa minibwa; do
+for tool in samtools bcftools bwa-mem4 minibwa; do
   [[ -x "$bin/$tool" ]] || { bad "$tool: not in $bin"; continue; }
   approved=$(/usr/bin/python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["approved"][sys.argv[2]]["version"])' "$versions" "$tool")
   output=$(reported "$tool")
@@ -53,6 +53,26 @@ want=$(approved_of libdeflate)
 have=$(sed -n 's/^#define LIBDEFLATE_VERSION_STRING[[:space:]]*"\(.*\)"/\1/p' "$here/Sources/CLibdeflate/include/libdeflate.h")
 if [[ "$have" == "$want" ]]; then say OK "libdeflate $have in GenACGT (approved $want)"
 else bad "libdeflate in Sources/CLibdeflate is '$have', approved $want"; fi
+
+# samtools-rs beside bin: each of its programs names the approved release.
+port=$(dirname "$bin")/samtools-rs/bin
+if [[ -d $port ]]; then
+  want=$(approved_of samtools-rs)
+  for call in "samtools --version" "bcftools --version" "minibwa version"; do
+    have=$("$port/"$call 2>&1 | head -1)
+    if [[ "$have" == *"(samtools-rs $want)" ]]; then say OK "samtools-rs' ${call%% *} reports $have (approved $want)"
+    else bad "samtools-rs' ${call%% *} reports '$have', approved $want"; fi
+  done
+  # Its minibwa carries GenACGT's patch when there is one for this release (scripts/patches), and says so.
+  patch="$(dirname "$0")/../scripts/patches/samtools-rs-$want-minibwa.patch"
+  if [[ -x "$port/minibwa" && -f "$patch" ]]; then
+    have=$("$port/minibwa" version 2>&1)
+    if [[ "$have" == *"(samtools-rs $want)"*genacgt* ]]; then say OK "samtools-rs' minibwa has GenACGT's patch"
+    else bad "samtools-rs' minibwa is without GenACGT's patch: $have"; fi
+  fi
+else
+  say NOTE "samtools-rs is not in this copy: the C programs run everything"
+fi
 
 # Each index archive: the tool that built it must be known, and the bundled tool must be one it was checked against.
 index_lines=$(/usr/bin/python3 -I -c '

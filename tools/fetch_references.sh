@@ -3,7 +3,7 @@
 # and writes what a mirror (the Zenodo record) needs: the files, their sums, and where each came from under which terms.
 #
 #   tools/fetch_references.sh <out folder> [--index] [name …]
-#   tools/fetch_references.sh /Volumes/External/genacgt-references --index
+#   tools/fetch_references.sh $GENACGT_DATA_HOME/references/mirror --index
 #
 # Names: hs37d5 grch38 t2t (the three GenACGT builds on, with indexes), and the ones only read with, so a lab's CRAM
 # made on them opens (a CRAM decodes only with its own reference's sequence): hs38dh hg19 hg38 t2t-maskedy
@@ -13,7 +13,7 @@
 # gives (`ReferenceCatalog`: /usr/bin/gzip -dc), with its .fai. Checks: the server's size, NCBI's own MD5 where it gives
 # one, the unpacked FASTA's MD5 where GenACGT knows it (the index list checks it before an index is fetched), and the
 # contigs against BundledResources/references/known.json. --index also builds the aligner indexes beside each FASTA
-# with the bundled aligners (minibwa index -l; bwa index for T2T, the one YFull's file is cut from), about 35 minutes
+# with the bundled aligners (samtools-rs' minibwa index -l; bwa-mem4 index for T2T, the one YFull's file is cut from), about 35 minutes
 # each; then tools/make_index_archives.sh packs them. Downloads resume when cut off; a finished step is not done again.
 #
 # Writes into <out>: manifest.tsv (one line per file: name, bytes, MD5, SHA-256, source URL) and SOURCES.md (each
@@ -51,7 +51,7 @@ spec() {
   esac
 }
 
-# Free room: each needs about 1 GB packed, 3.2 GB unpacked, and with --index about 7 GB (minibwa) more, T2T 5.5 GB (bwa).
+# Free room: each needs about 1 GB packed, 3.2 GB unpacked, and with --index about 7 GB (minibwa) more, T2T 17 GB (bwa-mem4).
 need=$(( count * (index ? 12 : 6) ))
 free=$(df -g "$out" | awk 'NR==2 {print $4}')
 (( free >= need )) || { echo "$out has $free GB free; this needs about $need GB" >&2; exit 1; }
@@ -101,8 +101,8 @@ for n in $names; do
     2) log "$id is not in known.json yet: its contigs' signature is $sig" ;;
   esac
   if (( index )) && [[ " hs37d5 grch38 t2t " == *" $n "* ]]; then
-    if [[ ! -s "$fa.mbw" || ! -s "$fa.l2b" ]]; then log "minibwa index of $(basename "$fa") (about 35 min)"; "$bin/minibwa" index -l "$fa" "$fa"; fi
-    if [[ "$n" == t2t && ! -s "$fa.sa" ]]; then log "bwa index of $(basename "$fa") (about 35 min)"; "$bin/bwa" index "$fa"; fi
+    if [[ ! -s "$fa.mbw" || ! -s "$fa.l2b" ]]; then log "minibwa index of $(basename "$fa") (about 35 min)"; "$here/BundledResources/samtools-rs/bin/minibwa" index -l "$fa" "$fa"; fi
+    if [[ "$n" == t2t && ! -s "$fa.bwt.2bit.64" ]]; then log "bwa-mem4 index of $(basename "$fa") (about 10 min)"; "$bin/bwa-mem4" index "$fa"; rm -f "$fa.0123"; fi
   fi
   for f in "$gz" "$fa"; do
     printf '%s\t%s\t%s\t%s\t%s\n' "$(basename "$f")" "$(stat -f %z "$f")" "$(md5 -q "$f")" "$(shasum -a 256 "$f" | cut -d' ' -f1)" "$url" >> "$out/manifest.tsv.part"

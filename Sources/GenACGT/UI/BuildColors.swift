@@ -1,10 +1,11 @@
 import AppKit
+import GenACGTKit
 import SwiftUI
 
 /// The references in one color each, everywhere a build is named: each takes the colour of a letter of GenACGT
 /// (`Nucleotide`, the genome browsers' colours): T2T is T's red, GRCh38 G's orange, GRCh37 C's blue, and hg19, GRCh37's
 /// coordinates under other names, C's blue paler. System colors, so each follows light and dark mode and Increase Contrast.
-/// Warnings are yellow (`Palette.warning`), as macOS's own; errors stay red, always with their octagon and words.
+/// Warnings are yellow, errors red with their octagon, and only in the sign, never in the words (`WarningLabelStyle`).
 enum ReferenceBuild: String, CaseIterable, Sendable {
     case ncbi36, hg19, grch37, grch38, t2t
 
@@ -89,6 +90,19 @@ extension Palette {
         }
     }
 
+    /// A haplogroup (or GenACGT's name) with its own A, C, G, T (either case) in their colours, the rest in the text's:
+    /// "H2a1ah" shows two green a, "R-CTS3402" its blue C and red T. As the Live Activity writes it (the person's wish,
+    /// 22 December 2026).
+    static func bases(in name: String) -> AttributedString {
+        var result = AttributedString()
+        for character in said(name) {
+            var letter = AttributedString(String(character))
+            if let base = Nucleotide(rawValue: character.uppercased()) { letter.foregroundColor = nucleotide(base) }
+            result += letter
+        }
+        return result
+    }
+
     /// One color per reference build (see ReferenceBuild), by its letter.
     static func build(_ build: ReferenceBuild) -> Color {
         switch build {
@@ -108,26 +122,6 @@ extension Palette {
             : NSColor.systemYellow.blended(withFraction: 0.4, of: .black) ?? .systemYellow
     })
 
-    /// One color per kind of test, in the hues ACGT's letters leave free (red, orange, blue, green are the builds', yellow
-    /// warnings'): a genome purple, a low-pass genome purple paler (the same test, thinner, as hg19 is GRCh37 paler), a chip
-    /// brown (pink was taken for T's red), a Y-only test (Big Y, a Y cut) teal, a mixed sample the warning's yellow (with its
-    /// triangle), a cut-out genome grey.
-    static func test(_ kind: TestKind) -> Color {
-        switch kind {
-        case .genome: .purple
-        case .lowPass: Color.purple.mix(with: .gray, by: 0.45)
-        case .chip: .brown
-        case .yOnly: .teal
-        // Reads enriched by hybridisation capture (an ancient-DNA lab's 1240K): indigo, since pink was left to T's red.
-        case .capture: .indigo
-        case .mixed: warning
-        // A genome the lab cut Y and MT out of: grey, a WGS that tells no haplogroup.
-        case .cutOut: .gray
-        case .none: .secondary
-        case .onBuild(let build): Palette.build(build)
-        }
-    }
-
     /// hg19: C's blue paler, the same genome as GRCh37 under other names (chr1…).
     private static let paleBlue = Color(nsColor: NSColor(name: "hg19") { appearance in
         NSColor.systemBlue.blended(withFraction: 0.35, of: appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .gray : .white) ?? .systemBlue
@@ -135,7 +129,7 @@ extension Palette {
 }
 
 /// A build as its number or name in its colour (37, 38, T2T) whose help says what it is and what it is for; with a label,
-/// the full name (Settings › References).
+/// the full name (Settings › Genomes).
 struct BuildTag: View {
     let build: ReferenceBuild
     var label: String?
@@ -153,7 +147,7 @@ struct BuildTag: View {
                     .frame(minWidth: 16, minHeight: 16)
             }
         }
-        .font(.caption2.weight(.bold))
+        .font(.strong(.caption2))
         .foregroundStyle(build.color)
         .lineLimit(1)
         .fixedSize()
@@ -178,7 +172,7 @@ struct BuildBadges: View {
     }
 }
 
-/// Text that names a build: the name in its build's color, the rest as it was ("BAM · **GRCh37** · Illumina").
+/// Text that names a build: the name in its build's color, no heavier (`Font.strong` says why), the rest as it was.
 /// A list of several builds ("BAM-37, BAM-38, T2T") colors each.
 struct BuildText: View {
     let text: String
@@ -188,6 +182,7 @@ struct BuildText: View {
     }
 
     private var attributed: AttributedString {
+        let text = said(text)
         var result = AttributedString(text)
         result.foregroundColor = nil
         for build in ReferenceBuild.all(in: text) {
@@ -195,17 +190,41 @@ struct BuildText: View {
                   let start = AttributedString.Index(range.lowerBound, within: result),
                   let end = AttributedString.Index(range.upperBound, within: result) else { continue }
             result[start..<end].foregroundColor = build.color
-            result[start..<end].inlinePresentationIntent = .stronglyEmphasized
         }
         return result
     }
 }
 
 
-/// The kind of test a kit is, for its badge's color.
+/// The kind of test a kit is, for its badge's sign.
 enum TestKind: Hashable {
-    case genome, lowPass, chip, yOnly, capture, mixed, cutOut, none
-    /// A Y test (Big Y, a Y capture, a Y cut) in the colour of the build its reads are on: Big Y on GRCh38 orange, Strelka on
-    /// T2T red (9 December 2026, the person's rule); `yOnly`'s teal when the build is not known.
-    case onBuild(ReferenceBuild)
+    case genome, lowPass, chip, capture, mixed, cutOut, none
+    /// A Y test (Big Y, a Y capture, a Y cut) and the build its reads are on, whose colour its sign wears: Big Y on GRCh38 orange,
+    /// Strelka on T2T red (9 December 2026, the person's rule); nil when the build is not known.
+    case yOnly(ReferenceBuild?)
+
+    /// The ring that says it; nil for a mixed sample (a warning's sign) and for no kit.
+    var sign: TestSign? {
+        switch self {
+        case .genome: .genome
+        case .lowPass: .lowPass
+        case .chip: .chip
+        case .capture: .capture
+        case .cutOut: .cutOut
+        case .yOnly(let build): .y(build?.base)
+        case .mixed, .none: nil
+        }
+    }
+}
+
+extension ReferenceBuild {
+    /// The base whose colour the build has in our signs; nil for the grey NCBI36.
+    var base: FileSign.Base? {
+        switch self {
+        case .ncbi36: nil
+        case .hg19, .grch37: .c
+        case .grch38: .g
+        case .t2t: .t
+        }
+    }
 }

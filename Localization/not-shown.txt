@@ -1,0 +1,283 @@
+WGS Extract
+samtools, bcftools, htslib
+Eric Biggers; MIT
+Heng Li; GPL-3.0
+YFull; CC BY 4.0
+Thomas Krahn, YSEQ; CC BY 4.0
+Brent Pedersen; MIT
+PhyloTree 17
+https://hgdownload.soe.ucsc.edu/downloads.html#liftover
+UCSC Genome Browser
+Andrews et al. 1999, NCBI
+Jost
+Owen Earl, indestructible type*; SIL Open Font License 1.1
+Genome Reference Consortium, 1000 Genomes, UCSC, NCBI, NCI GDC, T2T Consortium
+Eclipse Temurin
+Cyrius
+Xiao Chen et al., Illumina; PolyForm Strict 1.0.0
+Google DeepMind; CC BY 4.0
+Orphanet
+Y mt
+while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.3; done; /usr/bin/open \"$2\"
+Build %@ %@s
+Range
+Kit
+Chip
+GenACGT problem report.md
+GenACGT error report.md
++ .tbi
+# Orphanet 2026-06-23 (www.orpha.net), CC BY 4.0: a sample\nCFTR\tAR\nGJB2\tAR,AD,MT\nHBB\tAR,AD\nKMT2C\tAD
+# UniProt (www.uniprot.org), CC BY 4.0: a sample\nQ8NEZ4\tKMT2C\nQ96BD0\tSLCO4A1
+do shell script \"/usr/bin/pmset -a disablesleep %@\" with administrator privileges with prompt \"GenACGT keeps this Mac awake with its lid closed while you choose.\"
+person compare
+person best
+kMDItemFSName == \"%@\"
+# The run's log file was not there at its end: its steps' times follow.
+Speed test: minibwa %@ s, bwa %@ s for %@ Mbp; factor %@
+snap: %@ rows, top %@, insets %@
+snap: row %@–%@ cut %@ → top %@ (%@)
+set -o pipefail; s=\"$0\"; p=\"$1\"; r=\"$2\"; shift 2\nif [ -n \"$r\" ]; then \"$s\" view -u --reference \"$r\" \"$p\" \"$@\" | \"$s\" coverage --reference \"$r\" -\nelse \"$s\" view -u \"$p\" \"$@\" | \"$s\" coverage -; fi
+NR>4 { if ($1==c && $2<=e+101) { if ($2>e) e=$2 } else { if (c!=\"\") print c\"\\t\"s\"\\t\"e; c=$1; s=$2; e=$2 } } END { if (c!=\"\") print c\"\\t\"s\"\\t\"e }
+brew upgrade --formula %@
+brew upgrade --cask %@
+# CPU of the run's tools: %@ user, %@ system (system %@%% of the processor time)
+@RG\\tID:test\\tSM:test
+# Genotypes were converted from %@, a chip test's VCF,
+# onto 23andMe v5's %@ SNP positions. No-calls and positions the VCF does not hold are '--'.
+##fileDate=
+# ClinVar %@\n%@
+# ClinVar
+%@##idx##%@
+##contig=<
+%@/Library/Mobile Documents
+VACUUM INTO failed
+SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+SELECT count(*) FROM \"%@\"
+PRAGMA integrity_check
+GenACGT error report
+no space left
+permission denied
+not permitted
+can't
+eof marker
+# GenACGT error report
+This report holds no genotype data and no names of people, labs, or kits. Read “What happened” first.
+Made %@ by GenACGT %@ on %@.
+## What happened
+, %@ after %@
+“%@” (%@) started %@.
+Suggested fix: %@
+GenACGT does not know this message yet. The tool’s words below say what it reported.
+No run failed: this report was made from Help › Make Problem Report…. The person’s own words about the
+problem are in the message this file came with. The kit’s last runs, its problems, the tools that failed, and its
+history below show what was done.
+## The kit’s last runs
+## The tool’s words
+(none recorded)
+## The log
+The whole log
+An excerpt
+the first error is at line %@
+no line reads as an error; the last lines are shown
+%@: %@ of %@ lines; %@.
+## The kit’s problems now
+## Tools that failed (this launch)
+- %@ %@exit %@
+## The kit
+- Kit: %@ (GenACGT’s number for it; its owner sees which kit that is in its History)
+- Test: %@
+- Build: %@
+- Coverage: %@x
+- Read length: %@ bp
+- Read pairs: %@
+- Sequencer: %@
+## This Mac
+(%@ performance)
+- Model: %@, %@ cores%@, %@ GB memory
+- macOS: %@
+- GenACGT: %@
+- Free space on Temp’s disk: %@ GB
+- Free space on Results’ disk: %@ GB
+## The kit’s history (last %@ lines)
+##contig=<ID=%@,length=%@>
+https://rest.uniprot.org/uniprotkb/stream?query=organism_id:9606&fields=accession,gene_primary&format=tsv
+Disease-causing germline mutation(s) (loss of function) in
+Disease-causing germline mutation(s) (gain of function) in
+Disorder
+Symbol
+Feb
+Mar
+Apr
+May
+Jun
+Jul
+Aug
+Sep
+Oct
+Nov
+Dec
+Coverage (x)
+Y coverage (x)
+Read pairs (number)
+Read length (bp)
+Size (GB)
+Runs succeeded
+History lines
+Where it came from
+Run began
+Written
+Barcode set
+Sequence type
+Recipe
+Instrument software
+Sequencing cartridge
+Bases per mate
+Estimated error (%)
+Delivered
+Delivery bytes
+Lab path
+MD5 of R1
+MD5 of R2
+yyyy-MM-dd HH:mm
+GenACGT, on %@
+Lanes with the lab's own files
+Included: kit names, the person, folders, and each kit's history.
+Left out: kits are labelled by kit ID; no person, no folders, no history.
+Kits sheet
+One row per kit: every fact of its card (Kit ID, lab, test, coverage, haplogroups…), then numbers made from them for sorting.
+Facts sheet
+The same facts, one per row, each with where it came from (file name, read names, the lab's report, a measurement, typed by hand).
+Lanes sheet
+What the sequencing centre's own files say about each lane: machine, when the run began, library barcode, read pairs, Q30, GC, and the lab's file sums.
+Files sheet
+What GenACGT made for each kit: FASTQ, BAM, CRAM, microarray files, haplogroup data.
+Runs sheet
+Every run GenACGT made for each kit and how it ended.
+Haplogroups sheet
+Every Y and mtDNA call kept for each kit: YFull's branch and the path to it, the other tree's name, derived and ancestral markers, ages, the tree's version, the file and build it was read on, and which call stands for the kit.
+Branches sheet
+The branches more than one kit is on, and each kit's own: which kits belong together.
+Relatives sheet
+For every pair of kits, the deepest branch they share.
+Everything here comes from this Mac's database. Nothing was sent anywhere; this file is yours to share or not.
+What it is
+.!qb
+# GenACGT SNP panel: %@\n# build=%@\n%@
+GenACGT's memory now %@ MB, most so far %@ MB
+# Peak memory of the tools together %@ MB (%@ running at once); largest single %@ MB, %@
+# Peak memory of GenACGT itself (footprint) %@ MB
+# This data file generated by GenACGT at: %@
+# Genotypes were called from whole-genome sequencing data (%@)
+# at %@ SNP positions with bcftools mpileup and call.
+# Format: %@, compatible with 23andMe v5 raw data.
+# Positions: %@ (build 37), as 23andMe v5 and GEDmatch expect.
+# Positions: %@.
+# Chromosomal sex: %@. No-calls and positions below %@x depth are '--'.
+# rsid\tchromosome\tposition\tgenotype
+%@:%@ after %@:%@
+Normal Function
+Uncertain Susceptibility
+ivacaftor non-responsive in CF patients
+no action is required
+no action required
+initiate therapy with recommended starting dose
+initiate therapy with standard recommended dose
+use at standard dose
+there is no need to avoid
+no adjustments needed
+no dose adjustment is needed
+no dose adjustment needed
+Genotype
+Filter
+%@ pieces: %@ median (%@–%@, slowest %@); load %@ → %@, thermal %@ → %@
+piece %@
+rname==\"*\"
+rname==\"%@\"
+(rname==\"%@\" && endpos>=%@ && pos<=%@)
+@RG\\tID:candidates\\tSM:sample
+[%@] (the line above came %@ times: more of it is counted, not written)
+# %@ lines of the tools' output were not written (repeats, or past %@ MB).%@
+# %@ of the aligner's lines, one per batch, were not written: one a minute is kept.
+# GenACGT %@ — %@
+# Finished
+# Cancelled
+# Failed: %@
+# Stopped: %@
+# Paused%@
+# Resumed%@
+broken pipe
+before reading the panel's chunks
+after reading the panel's chunks
+%@, panel %@
+after writing the chip's table
+%@, panel %@ with Y and MT
+the chip's positions (%@); Y markers of YFull's YTree (YFull, CC BY 4.0) placed by YBrowse (YSEQ); the mitochondrion on rCRS (NCBI)
+after the panel VCF
+GenACGT's memory %@: %@ MB, %@ MB once freed memory went back
+((pos < mpos) * pos + (pos >= mpos) * mpos) % 100
+%@##idx##%@.bai
+random alignment retrieval only works for indexed
+no space left on device
+operation not permitted
+failed to find a file header with usable read groups
+eof marker is absent
+truncated file
+failed to open reference file
+unable to open reference
+reference sequence
+run's folder is gone
+no such file or directory
+could not start a tool
+App: %@
+macOS: %@
+Run: %@
+Shown to the person: %@
+Tool’s words: %@
+Left out: file and folder names, kit and sample numbers, people’s names. Nothing was sent: this text was copied.
+Machine ID
+Sequence Type
+Recipe Version
+ISW Version
+Barcode Type
+Flow Cell Pos
+Sequencing Cartridge ID
+Cleaning Cartridge ID
+Sequence Start Date
+Sequence Start Time
+UPDATE sessions SET name = ?, updated_at = ? WHERE id = ?
+UPDATE sessions SET notes = ?, updated_at = ? WHERE id = ?
+DELETE FROM sessions WHERE id = ?
+UPDATE sessions SET updated_at = ? WHERE id = ?
+UPDATE sessions SET lab = ?, kit_id = ?, updated_at = ? WHERE id = ?
+UPDATE sessions SET overrides = ?, updated_at = ? WHERE id = ?
+PRAGMA secure_delete = ON; DELETE FROM file_results WHERE kind IN (%@); VACUUM;
+SELECT session_id, role, path, bookmark FROM session_folders
+WHERE session_id = ?
+Desktop
+Documents
+tools at most %@ MB
+the Mac's memory compressor %@ pages in, %@ out
+\\S+\\.(bam|cram|crai|bai|fastq\\.gz|fq\\.gz|fastq|fa|vcf|vcf\\.gz|txt|zip)\\b
+Product
+Device Characteristics
+Protocol Characteristics
+pid=\"$1\"; shift\nn=0; while kill -0 \"$pid\" 2>/dev/null && [ \"$n\" -lt 150 ]; do sleep 0.2; n=$((n+1)); done\nif kill -0 \"$pid\" 2>/dev/null; then\n  kill -9 \"$pid\" 2>/dev/null\n  n=0; while kill -0 \"$pid\" 2>/dev/null && [ \"$n\" -lt 50 ]; do sleep 0.2; n=$((n+1)); done\nfi\nkill -0 \"$pid\" 2>/dev/null && exit 1\nsleep 1\nids=\"\"\nwhile [ $# -gt 0 ] && [ \"$1\" != \"--\" ]; do\n  ids=\"$ids $1\"\n  /usr/bin/defaults delete \"$1\" >/dev/null 2>&1\n  /usr/bin/tccutil reset All \"$1\" >/dev/null 2>&1\n  shift\ndone\n[ $# -gt 0 ] && shift\nfor p in \"$@\"; do /bin/rm -rf -- \"$p\"; done\n# The app itself: removed here, not moved to the Trash (a cleaner watching the Trash would open at once); the Trash\n# only when it cannot be removed (an app in /Applications that this user may not delete from).\nif [ -n \"$GENACGT_APP\" ]; then\n  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u \"$GENACGT_APP\" >/dev/null 2>&1\n  /bin/rm -rf -- \"$GENACGT_APP\" 2>/dev/null || /bin/mv \"$GENACGT_APP\" \"$HOME/.Trash/\" 2>/dev/null\n  # Homebrew's formula puts the app in its Cellar and the person links it into Applications: the link goes once\n  # it points at nothing (only a link, and only a dangling one).\n  for l in \"${GENACGT_LINK:-}\" \"$HOME/Applications/$(/usr/bin/basename \"$GENACGT_APP\")\" \"/Applications/$(/usr/bin/basename \"$GENACGT_APP\")\"; do\n    [ -L \"$l\" ] && [ ! -e \"$l\" ] && /bin/rm -f -- \"$l\"\n  done\nfi\n# A copy Homebrew installed: Homebrew keeps a record of its own (the formula's keg in the Cellar and its opt link, or the\n# cask's folder in the Caskroom), so `brew list` would go on naming GenACGT and `brew reinstall` would bring it back.\n# `brew uninstall` takes that record away (never --zap: what GenACGT kept is the person's to keep). It gets a minute; if\n# brew is missing, locked, or fails, everything above is done all the same and the sheet's words say what is left.\nif [ -n \"${GENACGT_BREW:-}\" ] && [ -x \"$GENACGT_BREW\" ]; then\n  HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_COLOR=1 HOMEBREW_NO_INSTALL_CLEANUP=1     \"$GENACGT_BREW\" uninstall \"--${GENACGT_BREW_KIND:-formula}\" --force \"${GENACGT_BREW_NAME:-genacgt}\" >/dev/null 2>&1 &\n  bp=$!\n  n=0; while kill -0 \"$bp\" 2>/dev/null && [ \"$n\" -lt 300 ]; do sleep 0.2; n=$((n+1)); done\n  kill -0 \"$bp\" 2>/dev/null && kill \"$bp\" 2>/dev/null\nfi\n# Every other copy Launch Services still lists by these identifiers (an older build, one on another disk): its record\n# only, no file is touched.\nlsreg=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister\nif [ -n \"$ids\" ]; then \"$lsreg\" -dump 2>/dev/null | /usr/bin/awk -v ids=\"$ids\" '\n  BEGIN { n = split(ids, list, \" \"); for (i = 1; i <= n; i++) want[list[i]] = 1 }\n  /^-+$/ { path = \"\" }\n  /^path:/ { sub(/^path: */, \"\"); sub(/ [(]0x[0-9a-f]+[)]$/, \"\"); path = $0 }\n  /^identifier:/ { if (path != \"\" && ($2 in want)) print path }' | sort -u | while IFS= read -r p; do\n    \"$lsreg\" -u \"$p\" >/dev/null 2>&1\n  done\nfi\nexit 0
+GenACGT-update-1\n%@\n%@
+##fileformat=VCFv4.2
+##fileDate=%@
+##source=GenACGT %@
+##reference=%@
+##GenACGT_source=%@
+##GenACGT_sites=%@
+##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">
+##FORMAT=<ID=DP,Number=1,Type=Integer,Description=\"Read depth\">
+[Content_Types].xml
+Sheet
+&amp;
+&lt;
+&gt;
+&quot;
+&apos;
+no node builder
+Page
+while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.3; done\nif /bin/mv \"$2\" \"$4\"; then\n  if /bin/mv \"$3\" \"$2\"; then /bin/rm -rf \"$5\"; else /bin/mv \"$4\" \"$2\"; fi\nfi\n/usr/bin/open \"$2\"

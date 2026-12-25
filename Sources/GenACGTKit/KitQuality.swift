@@ -270,13 +270,13 @@ public enum KitQuality {
         // A mix of people is good for nothing that reads one person's genotypes.
         if stats.mixture?.isMixed == true {
             return ["Genealogy", "Health reports"].map { Use(title: $0, verdict: .poor, note: "The sample holds DNA of more than one person.") }
-                + [Use(title: "YFull", verdict: .fair, note: "Each man’s Y can be told apart, but not from this file alone.")]
+                + [Use(title: "Haplogroup Data", verdict: .fair, note: "Each man’s Y can be told apart, but not from this file alone.")]
         }
         uses.append(Use(title: "Genealogy", verdict: depth >= 10 ? .good : depth >= 4 ? .fair : .poor,
                         note: depth >= 10 ? "GEDmatch, MyHeritage, FTDNA: a full 23andMe v5 file." : "Microarray files will have gaps; imputation helps."))
         if stats.sex?.sex == .male {
             let y = checks.contains { $0.id == "yRead" } ? max(verdict("y"), verdict("yRead")) : verdict("y")
-            uses.append(Use(title: "YFull", verdict: y, note: y == .good ? "Deep Y for new branches." : "The Y call may stay shallow."))
+            uses.append(Use(title: "Haplogroup Data", verdict: y, note: y == .good ? "Deep Y for new branches." : "The Y call may stay shallow."))
         }
         uses.append(Use(title: "mtDNA", verdict: verdict("mt") == .unknown ? .fair : verdict("mt"), note: "Haplogroup from the mitochondrion."))
         let medical: Verdict = depth >= 25 && dup <= 0.15 && verdict("breadth") != .poor && verdict("mapped") != .poor ? .good : depth >= 20 ? .fair : .poor

@@ -82,11 +82,9 @@ final class IndexDownloader {
             waiters[key, default: []].append(finished)
             return
         }
-        // Moved to the Trash from Settings › References, the same files of the same sizes: taken back, nothing downloaded.
+        // Moved to the Trash from Settings › Genomes, the same files of the same sizes: taken back, nothing downloaded.
         ReferenceTrash.restore(beside: fasta, genome: false, parts: ReferenceTrash.indexParts(engine), sizes: entry.files)
-        let fiveFiles = [".amb", ".ann", ".bwt", ".pac", ".sa"].allSatisfy { FileManager.default.fileExists(atPath: fasta.path + $0) }
-        let back = engine == .minibwa ? [".mbw", ".l2b"].allSatisfy { FileManager.default.fileExists(atPath: fasta.path + $0) } : fiveFiles
-        if back {
+        if engine == .minibwa ? [".mbw", ".l2b"].allSatisfy({ FileManager.default.fileExists(atPath: fasta.path + $0) }) : BWAMem4.hasIndex(fasta) {
             Self.trace("index \(entry.url.lastPathComponent): taken back from the Trash")
             installed += 1
             finished(.installed)
@@ -143,13 +141,6 @@ final class IndexDownloader {
                 defer { try? FileManager.default.removeItem(at: archive) }
                 states[key] = .unpacking
                 try await Self.install(archive, entry, fasta)
-                // bwa's .pac, .ann, and .amb are made from the genome here, in seconds, byte for byte the archive's of
-                // version 1 (an archive of version 2 holds .bwt and .sa only, 22% smaller).
-                if engine == .bwaMem, !FileManager.default.fileExists(atPath: fasta.path + ".pac") {
-                    guard let bwa = bundledData?.appending(path: "bin/bwa"), await Self.fa2pac(bwa, fasta) else {
-                        throw IndexInstallError.damaged(entry.url.lastPathComponent)
-                    }
-                }
                 states[key] = nil
                 installed += 1
                 IndexSpace.noteUse(fasta, engine)
@@ -196,19 +187,6 @@ final class IndexDownloader {
     @concurrent
     private static func matches(_ fasta: URL, _ entry: IndexCatalog.Entry, progress: @escaping @Sendable (Double) -> Void) async throws -> Bool {
         try await IndexInstaller.matches(fasta, entry, progress: progress)
-    }
-
-    /// `bwa fa2pac -f <fasta> <fasta>`: the .pac, .ann, and .amb beside the FASTA.
-    @concurrent
-    private static func fa2pac(_ bwa: URL, _ fasta: URL) async -> Bool {
-        let process = Process()
-        process.executableURL = bwa
-        process.arguments = ["fa2pac", "-f", fasta.path, fasta.path]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return false }
-        process.waitUntilExit()
-        return process.terminationStatus == 0 && ["pac", "ann", "amb"].allSatisfy { FileManager.default.fileExists(atPath: fasta.path + "." + $0) }
     }
 
     @concurrent

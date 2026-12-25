@@ -116,27 +116,25 @@ public enum VCFExport {
     }
 }
 
-/// The sites a panel VCF reads beyond the chip's SNPs (23andMe v5, GRCh37): every Y marker (yleaf's, and YFull's lifted from
+/// The sites a panel VCF reads beyond the chip's SNPs (23andMe v5, GRCh37): every marker of YFull's YTree (lifted from
 /// hg38 to GRCh37 by the chain), and the whole mitochondrion. Positions only; the alleles come from the reads.
 public enum VCFPanel {
     public static let mitochondrionLength = 16_569
 
-    /// The panel VCF's sites beyond the chip's, in a GRCh37 or GRCh38 file's coordinates: yleaf's Y markers, YFull's
+    /// The panel VCF's sites beyond the chip's, in a GRCh37 or GRCh38 file's coordinates: YFull's Y markers
     /// (hg38, lifted to GRCh37 by `chainHg38ToHg19`), and the whole mitochondrion (rCRS, 16,569 bases) when the file's
     /// MT is rCRS. Empty for other builds (T2T's chrM is rotated; hg18 has no marker list).
-    public static func extraSites(build: GenomeBuild?, mitochondrionLength: Int?, yleaf: [YMarker], yfull: [YFullMarker],
+    public static func extraSites(build: GenomeBuild?, mitochondrionLength: Int?, yfull: [YFullMarker],
                                   chainHg38ToHg19: ChainFile?) -> [(chrom: String, position: Int)] {
-        extraSites(build: build, mitochondrionLength: mitochondrionLength, yleafPositions: yleaf.map(\.position),
-                   yfullPositions: yfull.map(\.position), chainHg38ToHg19: chainHg38ToHg19)
+        extraSites(build: build, mitochondrionLength: mitochondrionLength, yfullPositions: yfull.map(\.position), chainHg38ToHg19: chainHg38ToHg19)
     }
 
-    /// The same from the markers' positions alone (hg38 for YFull's): what the export needs, without a record per marker
+    /// The same from the markers' positions alone (hg38): what the export needs, without a record per marker
     /// (YFull's 415,000 with their names, read before every export).
-    public static func extraSites(build: GenomeBuild?, mitochondrionLength: Int?, yleafPositions: [Int], yfullPositions: [Int],
+    public static func extraSites(build: GenomeBuild?, mitochondrionLength: Int?, yfullPositions: [Int],
                                   chainHg38ToHg19: ChainFile?) -> [(chrom: String, position: Int)] {
         guard build == .grch37 || build == .grch38 else { return [] }
         var set = Set<Int>()
-        for position in yleafPositions where position > 0 { set.insert(position) }
         if build == .grch38 {
             for position in yfullPositions where position > 0 { set.insert(position) }
         } else if let chain = chainHg38ToHg19 {

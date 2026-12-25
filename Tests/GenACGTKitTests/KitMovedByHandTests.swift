@@ -18,7 +18,7 @@ struct KitMovedByHandTests {
         try handle.truncate(atOffset: UInt64(KitRelocation.bigFile) + 7)   // sparse: no 50 MB written
         try handle.close()
         let size = Int64(KitRelocation.bigFile) + 7
-        let old = "/Volumes/4TB/KIT/PersonA-NG1"
+        let old = "/Volumes/Disk/KIT/PersonA-NG1"
         let records = [(path: old + "/PersonA-NG1-GenACGT-CRAM/PersonA_NG1_GRCh38_30x.cram", size: size),
                        (path: old + "/PersonA-NG1-GenACGT-Microarray/small.txt", size: Int64(100))]
         #expect(KitRelocation.movedRoot(records: records, in: kit) == old)

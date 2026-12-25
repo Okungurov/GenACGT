@@ -9,6 +9,7 @@ import SwiftUI
 /// 2. Counts: idxstats and a read sample, in seconds: sex, coverage, Y depth, whether the file holds mtDNA.
 /// 3. Haplogroups: mtDNA when the file holds it (not a Big Y), Y when it is not a woman's kit.
 /// 4. Health: the whole file read (quality, the mixed-sample check), while the haplogroups are searched.
+/// 5. Whose it is: its DNA at some 2,400 places, compared with the other kits' (`People.swift`), once nothing else runs.
 /// After each step the card goes into the database (`analysisStepDone`), and the next step starts.
 struct FirstAnalysisPlan {
     /// The lab's file the statistics read in full.
@@ -60,10 +61,12 @@ extension AppModel {
     }
 
     /// The first time a session opens, and after each step: starts what is still to do. Its decisions are not the kit's
-    /// history: what they leave shows where it stands (Female, Cut out, Needs BAM, a Problem when the sex is unclear).
+    /// history: what they leave shows where it stands (None, Cut out, Needs BAM, a Problem when the sex is unclear).
     func startFirstAnalysis(_ id: UUID) {
         guard let workspace, workspace.sessionID == id, workspace.looseKits.isEmpty else { return }
         settleLaneFiles(workspace)
+        // Last, when no other step was left to start: the kit's DNA, to tell whose it is.
+        defer { readPerson(workspace) }
         // The genomes its lab files are read with come by themselves (the Trash, else the mirror).
         if let session = sessions.first(where: { $0.id == id }) {
             fetchNeededReferences(workspace, session: session)
@@ -74,11 +77,23 @@ extension AppModel {
         if workspace.isBigYVCFSession, let haplo = StatsSource.forHaplogroups(workspace) {
             haploStore.load(haplo)
             let found = haploStore.results[haplo.id]
-            if found?.y == nil, found?.yfull == nil, !haploStore.isRunning(.y, haplo), haploStore.error(.y, haplo) == nil {
+            if found?.yfull == nil, !haploStore.isRunning(.y, haplo), haploStore.error(.y, haplo) == nil {
                 findHaplogroup(.y)
             }
             return
         }
+        // The lab's genome VCF and no BAM or CRAM yet (FASTQ, or a build under way): preliminary haplogroups from the VCF.
+        if let vcf = StatsSource.forHaplogroups(workspace), vcf.isGenomeVCF {
+            haploStore.load(vcf)
+            let found = haploStore.results[vcf.id]
+            let female = sessions.first { $0.id == id }.map { kitCard(for: $0).isFemale } ?? false
+            if !female, found?.yfull == nil, !haploStore.isRunning(.y, vcf), haploStore.error(.y, vcf) == nil {
+                findHaplogroup(.y)
+            }
+            if found?.mt == nil, !haploStore.isRunning(.mt, vcf), haploStore.error(.mt, vcf) == nil { findHaplogroup(.mt) }
+            return
+        }
+        if let vcf = StatsSource.genomeVCF(workspace) { haploStore.load(vcf) }
         // FASTQ only: nothing to count or search until it is aligned (the header says Needs BAM).
         guard let plan = firstAnalysisPlan(workspace) else { return }
         // The other files' kept counts (no tool runs): the kit card reads a genome of GenACGT's own (a CRAM that replaced
@@ -102,9 +117,9 @@ extension AppModel {
         let found = haploStore.results[haplo.id]
         let foundMT = haploStore.results[mt.id]
         // No index yet: a lab file gets one as a run when its session opens (`indexLabFiles`).
-        // No Y for a woman's kit (Female in the title bar), a file the lab cut Y out of (Cut out), or counts between a man's
+        // No Y for a woman's kit (None in the title bar), a file the lab cut Y out of (Cut out), or counts between a man's
         // and a woman's (a Problem, with Find Y Anyway): `firstAnalysisPlan` says which.
-        if plan.canSearch, plan.searchesY == true, found?.y == nil, found?.yfull == nil, !haploStore.isRunning(.y, haplo), haploStore.error(.y, haplo) == nil {
+        if plan.canSearch, plan.searchesY == true, found?.yfull == nil, !haploStore.isRunning(.y, haplo), haploStore.error(.y, haplo) == nil {
             findHaplogroup(.y)
         }
         // Not found yet (a call made by older rules waits for a new MTree or Find Again). None in a file without
@@ -117,14 +132,17 @@ extension AppModel {
 
     /// A step ended (the counts, the whole file, a haplogroup): the card goes into the database, and the next step starts.
     func analysisStepDone() {
+        updateKitMenu()
         guard let id = workspace?.sessionID, let session = sessions.first(where: { $0.id == id }) else { return }
         storeKitCard(for: session)
         startFirstAnalysis(id)
     }
 
-    /// The one scale for the open session's first analysis: the lab's file read in full (quality, mixed sample), its Y,
-    /// and its mtDNA, each a share. Nil while none of them runs (all found, or they cannot be: no index, a woman's Y,
-    /// a Big Y's mtDNA, a failed search).
+    /// The open session's first analysis: the lab's file read in full (quality, mixed sample), and beside it, at the same
+    /// time, its Y and its mtDNA. The share is the statistics' own, the only one that is measured (until 22 December 2026 the
+    /// three were one scale of equal thirds, with a haplogroup being read counted as half: the person asked where the dots
+    /// came from). Nil while none of them runs (all found, or they cannot be: no index, a woman's Y, a Big Y's mtDNA, a
+    /// failed search).
     func analysisActivity(at date: Date) -> Activity? {
         // Checked first, as Active asks every second.
         guard !statsStore.measuring.isEmpty || !haploStore.running.isEmpty,
@@ -136,44 +154,43 @@ extension AppModel {
         guard statsRunning || plan.haplo.map({ haploStore.isRunning(.y, $0) }) == true
                 || plan.mt.map({ haploStore.isRunning(.mt, $0) }) == true else { return nil }
 
-        var steps: [(name: String, share: Double?)] = []   // share: 1 done, a fraction running, nil waiting
-        var statsText = ""
-        var statsFraction: Double?
+        enum Step: String { case found, running, waiting }
+        var steps: [(name: String, step: Step)] = []
+        var statsText: String?
+        var statsFraction: Double?, left: TimeInterval?
         if statsRunning, let since = statsStore.measuringSince[source.id] {
             let p = statsProgress(id: source.id, since: since, date: date)
             statsFraction = p.fraction
-            statsText = "statistics, \(p.what) · \(p.text)"
+            left = p.left
+            statsText = "\(p.text) · statistics, \(p.what)"
         }
-        steps.append(("Statistics", statsStore.stats[source.id]?.isFull == true ? 1 : statsRunning ? (statsFraction ?? 0) : nil))
+        steps.append(("Statistics", statsStore.stats[source.id]?.isFull == true ? .found : statsRunning ? .running : .waiting))
+        var places: [Activity.Place] = []
 
         func step(_ name: String, _ kind: HaploStore.Kind, _ file: StatsSource, done: Bool, wanted: Bool?) {
             guard wanted != false else { return }
-            if done { steps.append((name, 1)) }
-            else if haploStore.isRunning(kind, file) { steps.append((name, 0.5)) }
+            if done { steps.append((name, .found)) }
+            else if haploStore.isRunning(kind, file) { steps.append((name, .running)) }
             else if haploStore.error(kind, file) != nil { return }
-            else { steps.append((name, nil)) }
+            else { steps.append((name, .waiting)) }
+            places.append(.init(kind: kind, file: file.id))
         }
         if let haplo = plan.haplo, plan.canSearch {
             let found = haploStore.results[haplo.id]
-            step("Y haplogroup", .y, haplo, done: found?.y != nil || found?.yfull != nil, wanted: plan.searchesY)
+            step("Y haplogroup", .y, haplo, done: found?.yfull != nil, wanted: plan.searchesY)
         }
         if let mt = plan.mt, plan.canSearchMT {
             let found = haploStore.results[mt.id]
             step("mtDNA", .mt, mt, done: found?.mt != nil, wanted: plan.searchesMT)
         }
-        let pending = steps.filter { $0.share != 1 }
-        guard !pending.isEmpty else { return nil }
-        let fraction = steps.map { $0.share ?? 0 }.reduce(0, +) / Double(steps.count)
-        let now = steps.first { $0.share != nil && $0.share != 1 }
-        let current: String
-        if now?.name == "Statistics" { current = statsText }
-        else if let now { current = "\(now.name) being read" }
-        else { current = "waiting for \(pending[0].name)" }
-        let help = steps.map { step in
-            let state = step.share == 1 ? "found" : step.share.map { $0 > 0 ? "running" : "waiting" } ?? "waiting"
-            return "\(step.name): \(state)"
-        }.joined(separator: "\n")
-        return Activity(kind: "Analysis", line: "Analysis · \(Int((fraction * 100).rounded()))% · \(current)", fraction: fraction,
-                        help: "First analysis of \(source.url.lastPathComponent)\n" + help)
+        guard let next = steps.first(where: { $0.step != .found }) else { return nil }
+        let reading = steps.filter { $0.step == .running && $0.name != "Statistics" }.map(\.name).joined(separator: " and ")
+        let current = statsText ?? (reading.isEmpty ? "waiting for \(next.name)" : "\(reading) being read")
+        let help = steps.map { "\($0.name): \($0.step.rawValue)" }.joined(separator: "\n")
+        return Activity(kind: "Analysis", line: current, fraction: statsFraction,
+                        help: "First analysis of \(source.url.lastPathComponent)\n" + help,
+                        step: statsRunning ? "statistics" : current, left: left,
+                        live: .init(name: "First analysis", word: next.name == "Statistics" ? "Stats" : next.name == "mtDNA" ? "mtDNA" : "Y",
+                                    kit: openKitName, places: places))
     }
 }

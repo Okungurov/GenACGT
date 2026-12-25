@@ -104,8 +104,8 @@ struct IssueSheet: View {
                 TextField("What is wrong", text: $text, prompt: Text("The lab mixed two people; ask for a new test"), axis: .vertical)
                     .lineLimit(3...6)
             } header: {
-                Text("Problem with \(file.lastPathComponent)")
-            } footer: {
+                Heading("Problem with \(file.lastPathComponent)")
+            } note: {
                 Text("Kept with the file: it shows whenever this file is loaded again, in any session, and in the kit’s history.")
             }
         }

@@ -79,7 +79,7 @@ struct ForensicsSheet: View {
                 switch forensics {
                 case .bam(let f): BAMFacts(f: f)
                 case .fastq(let f): FASTQFacts(f: f, input: input)
-                case .unreadable(let message): Section { Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.warning) }
+                case .unreadable(let message): Section { Label(message, systemImage: "exclamationmark.triangle").warning(.body) }
                 case nil: Section { ProgressView() }
                 }
             }
@@ -101,36 +101,36 @@ private struct BAMFacts: View {
     let f: BAMForensics
 
     var body: some View {
-        Section("Reference") {
+        Section(own: "Reference") {
             LabeledContent("Build", value: f.identity.isHg19 ? "hg19 (UCSC GRCh37)" : f.identity.build?.title ?? "Not recognized")
             LabeledContent("Contig names", value: f.identity.naming.example)
             LabeledContent("Contigs", value: "\(f.identity.totalContigs) (\(f.identity.primaryContigs) chromosomes)")
             if !f.identity.extras.isEmpty { LabeledContent("Extra sequences", value: f.identity.extras.joined(separator: ", ")) }
             if let mt = f.identity.mitochondrionLength { LabeledContent("Mitochondrion", value: "\(mt.formatted()) bp \(mt == 16_569 ? "(rCRS)" : mt == 16_571 ? "(Yoruba)" : "")") }
-            if let path = f.referencePath { LabeledContent("Aligned against") { Text(path).textSelection(.enabled).lineLimit(2).truncationMode(.middle) } }
+            if let path = f.referencePath { LabeledContent("Aligned against") { Text(verbatim: path).textSelection(.enabled).lineLimit(2).truncationMode(.middle) } }
             LabeledContent("MD5 checksums", value: f.hasMD5 ? "Present" : "None")
         }
-        Section("Processing") {
+        Section(own: "Processing") {
             LabeledContent("Sort order", value: f.sortOrder)
             LabeledContent("Aligner", value: f.aligner?.label ?? "Not recorded")
             LabeledContent("Duplicates", value: f.duplicatesMarked ? "Marked (\(f.programs.first { $0.role == .duplicateMarking }?.label ?? ""))" : "Not marked")
             if f.programs.contains(where: { $0.role == .recalibration }) { LabeledContent("Base recalibration", value: "GATK BQSR") }
             ForEach(Array(f.programs.enumerated()), id: \.offset) { index, program in
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(index + 1). \(program.label)")
+                    Text("\(index + 1). \(said(program.label))")
                     if let command = program.commandLine {
                         Text(command).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(3)
                     }
                 }
             }
         }
-        Section("Samples") {
+        Section(own: "Samples") {
             ForEach(Array(f.readGroups.enumerated()), id: \.offset) { _, group in
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(group.sample ?? "No sample name") · \(group.id)")
                     Text([group.platform, group.platformModel, group.library.map { "library \($0)" }, group.center.map { "center \($0)" }, group.date]
                         .compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.own(.caption)).foregroundStyle(.secondary)
                 }
             }
             if f.readGroups.isEmpty { Text("No read groups").foregroundStyle(.secondary) }
@@ -139,7 +139,7 @@ private struct BAMFacts: View {
             ReadFacts(reads: reads)
         }
         if !f.comments.isEmpty {
-            Section("Comments") { ForEach(f.comments, id: \.self) { Text($0).font(.callout) } }
+            Section(own: "Comments") { ForEach(f.comments, id: \.self) { Text($0).font(.own(.callout)) } }
         }
     }
 }
@@ -149,17 +149,17 @@ private struct FASTQFacts: View {
     let input: SequencingInput
 
     var body: some View {
-        Section("Files") {
+        Section(own: "Files") {
             ForEach(input.files, id: \.self) { Text($0.lastPathComponent).lineLimit(1).truncationMode(.middle) }
             LabeledContent("Size", value: input.size.formatted(.byteCount(style: .file)))
         }
         ReadFacts(reads: f.reads)
-        Section("Library") {
+        Section(own: "Library") {
             LabeledContent("Quality encoding", value: f.quality.rawValue)
             if let index = f.indexSequence { LabeledContent("Index", value: index) }
             if !f.lanes.isEmpty { LabeledContent("Lanes", value: f.lanes.joined(separator: ", ")) }
             if let mate = f.mate { LabeledContent("Read", value: "\(mate)") }
-            ForEach(f.problems, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.warning) }
+            ForEach(f.problems, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").warning(.body) }
         }
     }
 }
@@ -168,7 +168,7 @@ private struct ReadFacts: View {
     let reads: ReadSample
 
     var body: some View {
-        Section("Reads (first \(reads.count))") {
+        Section(own: "Reads (first \(reads.count))") {
             LabeledContent("Length", value: reads.lengthText)
             if let i = reads.instrument {
                 LabeledContent("Sequencer", value: i.title)
@@ -178,7 +178,7 @@ private struct ReadFacts: View {
             } else {
                 LabeledContent("Sequencer", value: "Not recognized from read names")
             }
-            if let name = reads.firstName { LabeledContent("First read") { Text(name).font(.caption.monospaced()).textSelection(.enabled).lineLimit(1) } }
+            if let name = reads.firstName { LabeledContent("First read") { Text(verbatim: name).textSelection(.enabled).lineLimit(1) } }
         }
     }
 }
@@ -194,14 +194,14 @@ struct GuardianSection: View {
         Section {
             if workspace.references.isEmpty {
                 FindingRow(finding: GuardianFinding(level: .blocking, title: "No reference genome",
-                    detail: session.folders[.reference] == nil ? "Choose a folder that holds your references, or download them: GRCh37 and T2T-CHM13 can sit side by side."
+                    detail: session.folders[.reference] == nil ? "Choose a folder that holds your references, or download them: GRCh38 and T2T-CHM13 can sit side by side."
                                                               : "The folder has no FASTA file. Download the references into it, or choose another folder."))
                 HStack {
                     Button(session.folders[.reference] == nil ? "Choose Folder…" : "Choose Another Folder…") { model.chooseFolder(.reference) }
                         .help("Choose the Reference Genome folder (Option-Command-2)")
-                    Button("Download References…") { model.showSettings(.references) }
-                        .buttonStyle(.borderedProminent)
-                        .help("Download GRCh37 and T2T-CHM13 from their official sources (Option-Command-D)")
+                    Button("Download References…") { model.showSettings(.genomes) }
+                        .buttonStyle(OwnButton(prominent: true))
+                        .help("Download GRCh38 and T2T-CHM13 (Option-Command-D)")
                 }
             }
             ForEach(workspace.references, id: \.fasta) { reference in
@@ -211,30 +211,31 @@ struct GuardianSection: View {
                     }
                     HStack(spacing: Space.lg) {
                         IndexBadge(title: ".fai", present: reference.hasFAI)
-                        IndexBadge(title: "bwa", present: reference.hasBWAIndex)
+                        IndexBadge(title: "minibwa", present: reference.hasMinibwaIndex)
+                        IndexBadge(title: "bwa-mem4", present: reference.hasMem4Index)
                     }
                     // A file GenACGT cannot use is a note here, not an error: the folder may hold other copies.
-                    ForEach(ReferenceGuardian.check(reference: reference, for: .align).filter { $0.level == .blocking }) { finding in
+                    ForEach(ReferenceGuardian.check(reference: reference, for: .export).filter { $0.level == .blocking }) { finding in
                         FindingRow(finding: GuardianFinding(level: .note, title: "Not used: \(finding.title.lowercased())", detail: finding.detail))
                     }
                 }
             }
             if workspace.reference(for: .t2t) == nil, !workspace.references.isEmpty {
                 FindingRow(finding: GuardianFinding(level: .note, title: "No T2T-CHM13 reference",
-                    detail: "BAM-T2T needs chm13v2.0.fa in the Reference Genome folder (or a subfolder)."))
-                Button("Download T2T-CHM13…") { model.showSettings(.references) }
+                    detail: "A build on T2T needs chm13v2.0.fa in the Reference Genome folder (or a subfolder)."))
+                Button("Download T2T-CHM13…") { model.showSettings(.genomes) }
                     .help("Download chm13v2.0.fa from the T2T Consortium (Option-Command-D)")
             }
             ForEach(workspace.alignedInputs) { input in
                 if let f = workspace.bamForensics(input) {
-                    let findings = ReferenceGuardian.compare(input: f, reference: workspace.reference(matching: f) ?? workspace.reference,
+                    let findings = ReferenceGuardian.compare(input: f, reference: workspace.exportReference(f),
                                                              for: .export).filter { $0.level >= .note }
                     ForEach(findings) { FindingRow(finding: $0, prefix: input.name) }
                 }
             }
         } header: {
-            Text("Reference Guardian")
-        } footer: {
+            Heading("Reference Guardian")
+        } note: {
             Text("Missing indexes are built before the first run that needs them.")
         }
     }
@@ -245,7 +246,7 @@ private struct IndexBadge: View {
     let present: Bool
     var body: some View {
         Label(title, systemImage: present ? "checkmark.circle.fill" : "clock")
-            .font(.caption)
+            .font(.own(.caption))
             .foregroundStyle(present ? .green : .secondary)
             .help(present ? "\(title) index is ready" : "\(title) index is built before the first run that needs it")
     }
@@ -259,7 +260,7 @@ struct FindingRow: View {
         Label {
             VStack(alignment: .leading, spacing: 2) {
                 Text(prefix.map { "\($0): \(finding.title)" } ?? finding.title)
-                Text(finding.detail).font(.callout).foregroundStyle(.secondary)
+                Text(finding.detail).font(.own(.callout)).foregroundStyle(.secondary)
             }
         } icon: {
             Image(systemName: symbol).foregroundStyle(color)
@@ -268,7 +269,7 @@ struct FindingRow: View {
 
     private var symbol: String {
         switch finding.level {
-        case .ok: "checkmark.shield.fill"
+        case .ok: "checkmark.circle.fill"
         case .note: "info.circle.fill"
         case .fixable: "wrench.and.screwdriver.fill"
         case .blocking: "xmark.octagon.fill"
@@ -299,8 +300,8 @@ struct RunSection: View {
                     if !model.runs.queue.isEmpty {
                         Divider()
                         HStack {
-                            Label("Next: \(model.runs.queue.map(\.title).joined(separator: " → "))", systemImage: "list.number")
-                                .font(.callout).foregroundStyle(.secondary)
+                            Label("Next: \(model.runs.queue.map { said($0.title) }.joined(separator: " → "))", systemImage: "list.number")
+                                .font(.own(.callout)).foregroundStyle(.secondary)
                             Spacer()
                             Button("Clear Queue") { model.runs.clearQueue() }
                                 .help("Run only the current step")
@@ -314,13 +315,13 @@ struct RunSection: View {
                 VStack(alignment: .leading, spacing: Space.sm) {
                     if status == .interrupted || status == .cancelled {
                         // Stopped, by the person or from outside: nothing failed, so no red and no error report.
-                        Label(message, systemImage: "stop.circle").foregroundStyle(Palette.warning).textSelection(.enabled)
+                        Label(message, systemImage: "stop.circle").warning(.body).textSelection(.enabled)
                     } else if let explanation = RunFailure.explain(message) {
-                        Label(explanation.what, systemImage: "xmark.octagon.fill").foregroundStyle(.red).textSelection(.enabled)
+                        Label(explanation.what, systemImage: "xmark.octagon").failure(.body, strong: true).textSelection(.enabled)
                         Text(explanation.fix).foregroundStyle(.secondary).textSelection(.enabled)
-                        DisclosureGroup("Details") { Text(message).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
+                        DisclosureGroup("Details") { Text(message).font(.own(.callout)).foregroundStyle(.secondary).textSelection(.enabled) }
                     } else {
-                        Label(message, systemImage: "xmark.octagon.fill").foregroundStyle(.red).textSelection(.enabled)
+                        Label(message, systemImage: "xmark.octagon").failure(.body).textSelection(.enabled)
                     }
                     if status == .failed {
                         Button("Copy Error Report…") { model.copyErrorReport() }
@@ -343,31 +344,36 @@ struct ActiveRunView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
             HStack {
-                Text(active.plan.title).font(.headline)
+                Text(Palette.bases(in: active.plan.title)).font(.strong(.body))
                 Spacer()
                 // The answer people look for first, top right: how long the whole run has left (the person's choice,
                 // 19 November 2026; the time it has gone stands below).
                 TimelineView(.periodic(from: active.record.startedAt, by: 1)) { context in
+                    // The time in the colour of the build it writes or reads (T2T red, GRCh38 orange, GRCh37 blue), as the
+                    // Live Activity's: the bar is DNA, the time says the build (16 December 2026, the person's choice).
                     Text(remaining(active.estimate(at: context.date).total))
-                        .monospacedDigit().foregroundStyle(.secondary)
+                        .monospacedDigit().foregroundStyle(timeColour)
                         .help("The whole run's time left, from the speed so far; it settles after the first steps")
                 }
             }
-            Group {
-                if let fraction = active.progress.fraction {
-                    ProgressView(value: fraction)
+            // The whole run's share by its steps' weights, as the title bar and the Live Activity say it (steps counted alike
+            // put a run of seven steps at 43% the moment its fourth, the longest, began).
+            TimelineView(.periodic(from: active.record.startedAt, by: 1)) { context in
+                let share = active.estimate(at: context.date).fraction
+                if active.progress.genome != nil {
+                    // Where the genome strip shows the DNA, the run's share above it is a plain bar in its build's colour
+                    // (16 December 2026, the person's choice); everywhere else a stretch of DNA.
+                    ProgressView(value: min(max(share, 0), 1)).tint(timeColour)
                 } else {
-                    ProgressView(value: Double(active.stepIndex), total: Double(max(1, active.stepCount)))
+                    DNAProgressBar(share)
                 }
             }
-            // Filled in the colour of the build it writes or reads (its letter: T2T T, GRCh38 G, GRCh37 C), else the accent.
-            .tint(progressColour)
             if let genome = active.progress.genome { GenomeStrip(genome: genome) }
             HStack {
-                Text("Step \(active.stepIndex + 1) of \(active.stepCount): \(active.stepTitle)")
-                if let detail = active.progress.detail { Text("· \(detail)").foregroundStyle(.secondary) }
+                Text("Step \(active.stepIndex + 1) of \(active.stepCount): \(said(active.stepTitle))")
+                if let detail = active.progress.detail { Text("· \(said(detail))").foregroundStyle(.secondary) }
             }
-            .font(.callout)
+            .font(.own(.callout))
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let estimate = active.estimate(at: context.date)
                 // How long it has gone, then this step's own progress and time left, then the whole run's share by weight.
@@ -380,15 +386,17 @@ struct ActiveRunView: View {
                     guard let left = estimate.step, let total = estimate.total, total - left < max(60, total * 0.1) else { return " · " + remaining(estimate.step) }
                     return ""
                 }()
-                Text("Running \(gone) — this step \(percentText(step))" + stepLeft + (differs ? " — whole run \(percentText(estimate.fraction))" : ""))
-                    .font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                // Only what is known: a step that tells no progress has no share and no time of its own.
+                Text("Running \(gone)" + (step.map { " — this step \(percentText($0))" + stepLeft } ?? "")
+                     + (differs ? " — whole run \(percentText(estimate.fraction))" : ""))
+                    .font(.own(.callout)).monospacedDigit().foregroundStyle(.secondary)
                     .help("Estimated from the speed so far; it settles after the first steps")
             }
             if active.paused {
                 Label(active.pausedByGuard ? "Paused by the RAM guard: memory is almost full. The run resumes when memory frees up."
                                             : "Paused. The tools keep their memory but use no CPU.",
-                      systemImage: "pause.circle.fill")
-                    .foregroundStyle(Palette.warning).font(.callout)
+                      systemImage: "pause.circle")
+                    .warning()
             }
             HStack(spacing: Space.sm) {
                 Button(active.paused ? "Resume" : "Pause") { model.runs.togglePause() }
@@ -396,7 +404,7 @@ struct ActiveRunView: View {
                 Button("Cancel Run", role: .destructive) { model.runs.cancel() }
                     .help("Stop the run (Command-Period)")
                 Spacer()
-                Toggle("Show Log", isOn: $showsLog).toggleStyle(.button)
+                Toggle(isOn: $showsLog) { Text("Show Log").ownLabel() }.toggleStyle(.button)
             }
             if showsLog {
                 ScrollViewReader { proxy in
@@ -415,8 +423,9 @@ struct ActiveRunView: View {
         .padding(.vertical, Space.xs)
     }
 
-    private var progressColour: Color {
-        (AppModel.reference(of: active.plan) ?? active.progress.genome?.assembly.flatMap(ReferenceBuild.init(text:)))?.color ?? Palette.accent
+    /// The build the run writes or reads, by its colour; secondary when it names none.
+    private var timeColour: Color {
+        (AppModel.reference(of: active.plan) ?? active.progress.genome?.assembly.flatMap(ReferenceBuild.init(text:)))?.color ?? .secondary
     }
 }
 
@@ -426,7 +435,6 @@ func percentText(_ fraction: Double?) -> String {
     return "\(Int((min(max(fraction, 0), 1) * 100).rounded()))%"
 }
 
-/// "about 12 min left", "estimating…"
 /// The time left in a few letters, for a narrow title bar: "<1 min", "12 min", "2 h 5 min".
 func shortRemaining(_ seconds: TimeInterval) -> String {
     guard seconds.isFinite else { return "…" }
@@ -434,6 +442,7 @@ func shortRemaining(_ seconds: TimeInterval) -> String {
     return Duration.seconds(seconds.rounded()).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated, maximumUnitCount: 2))
 }
 
+/// "about 12 min left", "estimating…"
 func remaining(_ seconds: TimeInterval?) -> String {
     guard let seconds, seconds.isFinite else { return "estimating…" }
     if seconds < 60 { return "under a minute left" }
@@ -447,28 +456,22 @@ struct ReferenceSummary {
 
     @MainActor
     init(workspace: SessionWorkspace) {
-        let references = workspace.references
-        guard !references.isEmpty else {
+        guard !workspace.references.isEmpty else {
             line = "No FASTA found: download the references"
             level = .blocking
             return
         }
         // The lab's files need the reference they were made with.
         let labFindings = workspace.alignedInputs.compactMap(workspace.bamForensics).flatMap { f in
-            ReferenceGuardian.compare(input: f, reference: workspace.reference(matching: f) ?? workspace.reference, for: .export)
+            ReferenceGuardian.compare(input: f, reference: workspace.exportReference(f), for: .export)
         }
         if let worst = labFindings.filter({ $0.level >= .fixable }).max(by: { $0.level < $1.level }) {
             line = worst.title
             level = worst.level
             return
         }
-        let builds = references.compactMap { $0.identity?.isHg19 == true ? "hg19" : $0.assembly?.rawValue }
-        let unindexed = references.filter { !$0.hasFAI || !$0.hasBWAIndex }.count
-        var parts = [builds.isEmpty ? "\(references.count) FASTA, unknown build" : Array(Set(builds)).sorted().joined(separator: " · ")]
-        if workspace.reference(for: .t2t) == nil { parts.append("no T2T") }
-        if unindexed > 0 { parts.append("\(unindexed) to index") }
-        line = parts.joined(separator: " · ")
-        level = workspace.reference(for: .t2t) == nil ? .note : .ok
+        line = ""
+        level = .ok
     }
 }
 

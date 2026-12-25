@@ -32,6 +32,28 @@ public enum OrphanTools {
         }
     }
 
+    /// The running processes whose program lies in `folder` and whose parent is launchd: the tools an ended launch ran from its
+    /// own copy (`LaunchTools`). Asked before that copy is deleted: afterwards macOS no longer tells their path.
+    public static func find(in folder: URL) -> [Found] {
+        let inside = canonical(folder) + "/"
+        return allPIDs().compactMap { pid in
+            guard pid > 1, parent(of: pid) == 1, let path = path(of: pid), path.hasPrefix(inside) else { return nil }
+            return Found(pid: pid, path: path)
+        }
+    }
+
+    /// Stops them and waits until they are gone, those that don't listen by SIGKILL after `patience` seconds: a build that goes
+    /// on (`CarryOn`) writes into the very folder they wrote into.
+    @discardableResult
+    public static func end(_ found: [Found], patience: Double = 2) -> [Found] {
+        let stopped = stop(found)
+        func alive() -> [Found] { stopped.filter { path(of: $0.pid) == $0.path } }
+        let limit = Date.now.addingTimeInterval(patience)
+        while !alive().isEmpty, Date.now < limit { usleep(20_000) }
+        for process in alive() { kill(process.pid, SIGKILL) }
+        return stopped
+    }
+
     /// Stops them: SIGCONT first (one the RAM guard had paused would not act on SIGTERM until it ran again), then SIGTERM.
     /// Returns those that took the signal.
     @discardableResult

@@ -116,4 +116,38 @@ import Testing
         record.md5 = ["\(stem)_1.fq.gz": String(repeating: "a", count: 32), "\(stem)_2.fq.gz": String(repeating: "b", count: 32)]
         #expect(SequencingDelivery.isComplete(record, for: r1))
     }
+
+    /// A delivery is built as it comes, its lanes never joined first: every lane goes from its own two files into the aligner, on GRCh38
+    /// and T2T alike, all of them into the same bins, each with a read group of its own, also two barcodes of one lane.
+    @Test func lanesAreBuiltUnjoined() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "GenACGTTests-lanes-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for (cell, lane, barcode) in [("E250000001", 1, "401"), ("E250000001", 1, "402"), ("E250000001", 2, "401"), ("E250000002", 1, "401")] {
+            let folder = root.appending(path: "\(cell)_L0\(lane)", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for mate in 1...2 {
+                try "@\(cell)L\(lane)C001R00100000001/\(mate)\nACGTACGTAC\n+\nFFFFFFFFFF\n"
+                    .write(to: folder.appending(path: "000006543210-\(cell)_L0\(lane)_UDB-\(barcode)_\(mate).fq"), atomically: true, encoding: .utf8)
+            }
+        }
+        let inputs = InputScanner.scan(root).filter { $0.kind == .fastqPair }.sorted { $0.files[0].path < $1.files[0].path }
+        #expect(inputs.count == 4 && inputs.allSatisfy { $0.files.count == 2 })
+        let lanes = try inputs.map { FASTQLane(input: $0, forensics: FASTQParser.forensics(try String(contentsOf: $0.files[0], encoding: .utf8))) }
+        #expect(Pipelines.readGroups(lanes, sample: "654321").map(\.id) == ["E250000001.1.1", "E250000001.1.2", "E250000001.2", "E250000002.1"])
+        let bin = URL(fileURLWithPath: "/tools/bin")
+        var tools = ToolSet(samtools: bin.appending(path: "samtools"), bcftools: bin.appending(path: "bcftools"), mem4: bin.appending(path: "bwa-mem4"), environment: [:])
+        tools.minibwa = bin.appending(path: "minibwa"); tools.bins = bin.appending(path: "genacgt-bins")
+        let fasta = root.appending(path: "ref.fa")
+        try ">chr1\nACGT\n".write(to: fasta, atomically: true, encoding: .utf8)
+        let plan = ResourcePlanner.plan(profile: HardwareProfile(chip: "test", model: "test", totalCores: 4, performanceCores: 4, efficiencyCores: 0, physicalMemory: 16 << 30))
+        for (engine, stage, assembly) in [(AlignerEngine.minibwa, ArtifactStage.bam37, "GRCh38"), (.bwaMem, .bamT2T, "T2T")] {
+            var request = Pipelines.AlignRequest(source: .fastq(lanes), reference: ReferenceGuardian.inspect(fasta: fasta), engine: engine, markDuplicates: true,
+                                                 stage: stage, assembly: assembly, kit: KitIdentity(lab: "Biocampus", kitID: "654321"))
+            request.writesCRAM = true
+            let steps = Pipelines.align(request, folders: RunFolders(results: root.appending(path: "results"), scratch: root.appending(path: "scratch")),
+                                        plan: plan, sortPlan: plan, tools: tools).steps.map(\.title)
+            #expect(steps.filter { $0.hasPrefix("Align ") }.count == 4, "\(steps)")
+            #expect(steps.contains("Sort, mark duplicates, and write the CRAM") && !steps.contains { $0.contains("Merge") || $0.contains("Join") }, "\(steps)")
+        }
+    }
 }

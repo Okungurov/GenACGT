@@ -7,6 +7,8 @@ struct SessionProblem: Identifiable {
     struct Fix {
         var title: String
         var help: String
+        /// Works while a run goes on: it touches no file.
+        var anytime = false
         var run: () -> Void
     }
 
@@ -16,6 +18,10 @@ struct SessionProblem: Identifiable {
     var fix: Fix?
     /// The genome this problem waits for: while it comes, the row shows its progress in place of the fix.
     var download: ReferenceDownload? = nil
+    /// A question, not a problem: whose kit it is. No warning sign.
+    var asks = false
+    /// The button that leaves it as it is.
+    var no = "Not Now"
 }
 
 extension AppModel {
@@ -38,7 +44,7 @@ extension AppModel {
             guard sameBuild.allSatisfy({ $0.identity?.naming != wanted }) else { continue }
             namingFiles.insert(file.path)
             let other = sameBuild.first { $0.compression == .none && [.ucsc, .ensembl].contains($0.identity?.naming ?? .unknown) }
-            let build = forensics.identity.build?.short ?? "its build"
+            let build = forensics.identity.build?.short ?? "matching"
             if let other {
                 let size = InputScanner.size(other.fasta).formatted(.byteCount(style: .file))
                 let output = other.fasta.deletingPathExtension().lastPathComponent + (wanted == .ucsc ? ".chr.fa" : ".ensembl.fa")
@@ -56,13 +62,13 @@ extension AppModel {
                     title: sameBuild.isEmpty ? "\(file.lastPathComponent) needs the \(build) reference"
                         : "No \(build) reference with \(wanted.example) names for \(file.lastPathComponent)",
                     detail: "The file names its chromosomes \(wanted.example); no reference in the Reference Genome folder does, and none can be copied with those names (an uncompressed FASTA of the same build is needed).",
-                    fix: .init(title: "Download Reference", help: "Downloads the reference this file needs (from the Trash when it is there, else GenACGT's mirror) and shows it in Settings › References") { [weak self] in
+                    fix: .init(title: "Download Reference", help: "Downloads the reference this file needs (from the Trash when it is there, else GenACGT's mirror) and shows it in Settings › Genomes") { [weak self] in
                         guard let self else { return }
                         // The catalog's genome for this file's build and naming (GRCh37 by its own list, hg19 for chr names).
                         if let build = forensics.identity.build, let entry = self.referenceDownload(for: build, chrNames: wanted == .ucsc) {
                             self.offerDownload(entry, ready: { true }, startNow: true)
                         } else {
-                            self.showSettings(.references)
+                            self.showSettings(.genomes)
                         }
                     }, download: entry))
             }
@@ -89,12 +95,12 @@ extension AppModel {
                 detail: "A CRAM is read with the reference it was made on, and samtools cannot decode its bases without it. \(made)"
                     + (entry == nil ? " Put that FASTA in the Reference Genome folder, then GenACGT reads the CRAM." : ""),
                 fix: .init(title: entry.map { "Download \($0.build.short) Reference" } ?? "Open References…",
-                           help: entry == nil ? "Opens Settings › References" : "Downloads the reference this CRAM needs (from the Trash when it is there, else GenACGT's mirror)") { [weak self] in
+                           help: entry == nil ? "Opens Settings › Genomes" : "Downloads the reference this CRAM needs (from the Trash when it is there, else GenACGT's mirror)") { [weak self] in
                     guard let self else { return }
                     if let entry {
                         self.offerDownload(entry, ready: { true }, startNow: true)
                     } else {
-                        self.showSettings(.references)
+                        self.showSettings(.genomes)
                     }
                 }, download: entry))
         }
@@ -123,11 +129,23 @@ extension AppModel {
                     }))
             }
         }
+        // The same with no file here, from what the database kept.
+        if StatsSource.forHaplogroups(workspace) == nil {
+            for kind in [HaploStore.Kind.y, .mt] {
+                guard let error = haploStore.error(kind, id: HaploStore.keptID(workspace.sessionID)) else { continue }
+                let name = kind == .y ? "Y haplogroup" : "mtDNA haplogroup"
+                found.append(SessionProblem(
+                    id: "haplo-\(kind == .y ? "y" : "mt")|kept", title: "The \(name) was not found from the reads kept in the database",
+                    detail: error, fix: .init(title: "Find Again", help: "Search the \(name) once more") { [weak self] in
+                        self?.haploStore.clearErrors(); self?.findHaplogroup(kind)
+                    }))
+            }
+        }
         // The X and Y counts sit between a man's and a woman's, and no sex is typed: the Y is not searched by itself, since a
         // Y read from a woman's mismapped reads would be placed as a man's. Said here, where the person can decide (the journal
         // said it once and nowhere else until 20 November 2026).
         if let plan = firstAnalysisPlan(workspace), plan.sexUnclear, let haplo = plan.haplo,
-           haploStore.results[haplo.id]?.y == nil, haploStore.results[haplo.id]?.yfull == nil, !haploStore.isRunning(.y, haplo) {
+           haploStore.results[haplo.id]?.yfull == nil, !haploStore.isRunning(.y, haplo) {
             let name = haplo.url.lastPathComponent
             found.append(SessionProblem(
                 id: "sex-unclear|" + name,
@@ -144,7 +162,7 @@ extension AppModel {
                 id: "older-chip-export|" + names.sorted().joined(separator: ","),
                 title: names.count == 1 ? "\(names[0]) misses some SNPs it could have" : "\(names.count) microarray files miss some SNPs they could have",
                 detail: "Made before 22 November 2026, when an insertion or deletion starting at a chip’s SNP hid it: about 0.2% of the SNPs (some 1,200) read -- though the reads called them (on HG002’s chromosome 20, 27 of 14,774). Exporting again writes \(names.count == 1 ? "it" : "them") with those SNPs\(names.count == 1 ? "" : ": " + names.formatted(.list(type: .and)))). The rest of the file is the same.",
-                fix: .init(title: "Export Again…", help: "Opens Export (Generate › Microarray): tick 23andMe v5 or GEDmatch and export") { [weak self] in
+                fix: .init(title: "Export Again…", help: "Opens Export (Make › Microarray…): tick 23andMe v5 or GEDmatch and export") { [weak self] in
                     self?.openMake(.export)
                 }))
         }
@@ -299,12 +317,13 @@ extension AppModel {
                     self?.openAsNewKit(folder)
                 }))
         }
+        if let whose = personProblem(session) { found.append(whose) }
         return found.filter { session.overrides[Self.dismissedKey($0.id)] == nil }
     }
 
     /// The results a file keeps in the database (statistics, haplogroups, health, medicines, AI predictions, its checks),
     /// carried over to a file that holds the same reads, so nothing is read or run again.
-    static let carriedResults = ["stats", "haplogroups", "health", HealthReads.kind, "pharmcat", "alphamissense", "issues", "split"]
+    static let carriedResults = ["stats", "haplogroups", "health", HealthReads.kind, "pharmcat", "alphamissense", "issues", "split", KitDNA.kind]
 
     /// A CRAM checked against a BAM holds the same reads, so what the BAM's file kept in the database (statistics, haplogroups,
     /// health, medicines, AI predictions) is the CRAM's too: copied over wherever the CRAM has none, whenever a session opens.
@@ -441,25 +460,30 @@ struct SessionProblems: View {
                 ForEach(Array(problems.enumerated()), id: \.element.id) { index, problem in
                     if index > 0 { Divider().padding(.leading, Space.xl) }
                     HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Palette.warning)
+                        if problem.asks {
+                            Image(systemName: "person.2.fill").foregroundStyle(.secondary)
+                        } else {
+                            Image(systemName: "exclamationmark.triangle.fill").modifier(WarningSign())
+                        }
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(problem.title).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
-                            Text(problem.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                            // The genome coming, as Settings › References shows it: nobody has to open that window to know.
+                            Text(problem.title).font(.strong(.callout)).tracking(0.2).fixedSize(horizontal: false, vertical: true)
+                            Text(problem.detail).font(.own(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            // The genome coming, as Settings › Genomes shows it: nobody has to open that window to know.
                             if let entry = problem.download { ProblemDownload(entry: entry) }
                         }
                         Spacer(minLength: Space.sm)
                         if let fix = problem.fix { ProblemFix(fix: fix, download: problem.download) }
-                        Button("Not Now") { model.dismissProblem(problem.id, session: session.id) }
-                            .controlSize(.small)
+                        Button(problem.no) { model.dismissProblem(problem.id, session: session.id) }
+                            .smallControls()
                             .help("Leave it as it is for this kit")
                     }
                     .padding(Space.sm)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Palette.warning.opacity(0.08)))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.warning.opacity(0.3)))
+            // Yellow for a problem; a question alone is a plain card.
+            .background(RoundedRectangle(cornerRadius: 8).fill(problems.allSatisfy(\.asks) ? AnyShapeStyle(.quinary) : AnyShapeStyle(.yellow.opacity(0.12))))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(problems.allSatisfy(\.asks) ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.yellow.opacity(0.55))))
         }
     }
 }
@@ -472,8 +496,8 @@ private struct ProblemDownload: View {
 
     var body: some View {
         if let coming = model.referenceProgress(entry) {
-            if let fraction = coming.fraction { ProgressView(value: fraction).tint(Palette.warning) }
-            Text(coming.text).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            if let fraction = coming.fraction { DNAProgressBar(fraction) }
+            Text(coming.text).font(.own(.caption)).foregroundStyle(.secondary).monospacedDigit()
         }
     }
 }
@@ -487,9 +511,9 @@ private struct ProblemFix: View {
     var body: some View {
         if !model.referenceIsComing(download) {
             Button(fix.title, action: fix.run)
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(model.runs.isBusy)
+                .buttonStyle(OwnButton(prominent: true))
+                .smallControls()
+                .disabled(model.runs.isBusy && !fix.anytime)
                 .help(fix.help)
         }
     }
@@ -573,37 +597,46 @@ extension AppModel {
     }
 
     /// Problems' Unpack: the lab's ZIP unpacked beside itself (ditto, off the main thread), then the kit is read again and
-    /// analysed. The ZIP stays; one line in the kit's history (and what came out is not told again as files added).
+    /// analysed. The ZIP stays, and so does every file already in the folder (`ZipUnpack`); one line in the kit's history
+    /// (and what came out is not told again as files added).
     func unpackLabArchive(_ zip: URL, session id: UUID) {
         guard !unpacking.contains(zip.path) else { return }
         unpacking.insert(zip.path)
         let folder = zip.deletingLastPathComponent()
+        let alone = unpacking.count == 1
         Task {
-            let result = await Task.detached { () -> (ok: Bool, message: String, unpacked: [URL]) in
+            let result = await Task.detached { () -> (ok: Bool, message: String, unpacked: [URL], kept: [String]) in
+                if alone { ZipUnpack.removeLeftovers(in: folder) }
                 // What the ZIP adds to the folder: its files before and after (ditto keeps the dates the ZIP holds).
                 let before = Set(Self.files(under: folder))
-                let ditto = URL(fileURLWithPath: "/usr/bin/ditto"), arguments = ["-x", "-k", zip.path, folder.path]
+                let work = ZipUnpack.workFolder(in: folder)
+                defer { try? FileManager.default.removeItem(at: work) }
+                let ditto = URL(fileURLWithPath: "/usr/bin/ditto"), arguments = ["-x", "-k", zip.path, work.path]
                 let process = Process()
                 process.executableURL = ditto
                 process.arguments = arguments
                 let errors = Pipe()
                 process.standardError = errors
                 process.standardOutput = FileHandle.nullDevice
-                do { try process.run() } catch { return (false, error.localizedDescription, []) }
+                do { try process.run() } catch { return (false, error.localizedDescription, [], []) }
                 let log = ToolLog.$purpose.withValue("Unpack \(zip.lastPathComponent)") {
                     ToolLog.shared.start(ditto, arguments, pid: process.processIdentifier)
                 }
                 let text = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
                 process.waitUntilExit()
                 ToolLog.shared.end(log, status: process.terminationStatus, message: text.isEmpty ? nil : text)
-                let unpacked = Self.files(under: folder).filter { !before.contains($0) }
-                return (process.terminationStatus == 0, text.trimmingCharacters(in: .whitespacesAndNewlines), unpacked)
+                guard process.terminationStatus == 0 else { return (false, text.trimmingCharacters(in: .whitespacesAndNewlines), [], []) }
+                do {
+                    let kept = try ZipUnpack.moveIn(from: work, to: folder).kept
+                    return (true, "", Self.files(under: folder).filter { !before.contains($0) }, kept)
+                } catch { return (false, error.localizedDescription, [], []) }
             }.value
             unpacking.remove(zip.path)
             if result.ok {
                 updateSourceList(id, adding: result.unpacked)
                 note(.made, "Lab’s files unpacked from \(zip.lastPathComponent)",
-                     (["Into \(folder.path); the ZIP stays."] + result.unpacked.map(\.lastPathComponent).sorted()).joined(separator: "\n"), session: id)
+                     (["Into \(folder.path); the ZIP stays."] + result.unpacked.map(\.lastPathComponent).sorted()
+                      + result.kept.map { "\($0): another file of this name was already there and stays; the ZIP’s was not taken" }).joined(separator: "\n"), session: id)
             } else {
                 errorMessage = "\(zip.lastPathComponent) could not be unpacked" + (result.message.isEmpty ? "." : ": \(result.message)")
             }

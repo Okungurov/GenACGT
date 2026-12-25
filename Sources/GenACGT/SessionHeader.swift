@@ -3,8 +3,8 @@ import GenACGTKit
 import SwiftUI
 
 /// The top of a session: its name, then one row of small, editable facts gathered from
-/// the files (lab, sequencer, date, reference, coverage, size, …). A grey value is what
-/// the files say; typing replaces it, and clearing the field brings it back.
+/// the files (lab, sequencer, date, reference, coverage, size, …). Typing replaces what
+/// the files say, and clearing the field brings it back.
 struct SessionHeader: View {
     @Environment(AppModel.self) private var model
     let session: WGSSession
@@ -23,7 +23,7 @@ struct SessionHeader: View {
 
     @FocusState private var notesFocused: Bool
 
-    /// Reference has no field of its own: it shows small under Coverage (what the coverage was measured on).
+    /// Reference has no field of its own: its build shows beside Coverage (what the coverage was measured on).
     static let keys: [KitCard.Key] = [.testType, .person, .lab, .kitID, .instrument, .testDate, .coverage, .yCoverage, .sex, .size, .readLength, .flowcells, .material, .extraction, .libraryKit, .captureKit]
     /// How the lab made the kit: shown only when the lab's report says (a genome kit has none of these).
     static let methodKeys: Set<KitCard.Key> = [.material, .extraction, .libraryKit, .captureKit]
@@ -54,7 +54,7 @@ struct SessionHeader: View {
                                     // Many people believe a Big Y beats a whole genome: said under its badge, plainly.
                                     if card[.testType]?.hasPrefix("Big Y") == true {
                                         Text("Not better than a genome")
-                                            .font(.caption2)
+                                            .font(.own(.caption2))
                                             .foregroundStyle(.secondary)
                                             .help("On the same person a Big Y reads about a fifth less of the Y, finds 7–10% fewer of the SNPs the tree uses (Big Y-500: about half), and leaves about a thousand sites unread where a genome leaves almost none. It reads deeper where it reads, which does not make up for that. docs/BIGY.md")
                                     }
@@ -78,11 +78,11 @@ struct SessionHeader: View {
                     }
                     if !hidden.contains(HeaderFacts.notes) {
                     VStack(alignment: .center, spacing: 1) {
-                        Text("Notes").font(.caption2).foregroundStyle(.secondary)
+                        Text("Notes").font(.own(.caption2)).foregroundStyle(.secondary)
                             .contextMenu { HeaderFacts.menu(id: HeaderFacts.notes, title: "Notes") }
                         TextField("", text: $notes, prompt: Text("—"))
                             .textFieldStyle(.plain)
-                            .font(.caption)
+                            .font(.own(.caption))
                             .multilineTextAlignment(.center)
                             .frame(minWidth: 120, maxWidth: 260)
                             .focused($notesFocused)
@@ -122,7 +122,7 @@ struct SessionTitle: View {
             }
             TextField("Session name", text: $name)
                 .textFieldStyle(.plain)
-                .font(.headline)
+                .font(.strong(.body))
                 .focused($focused)
                 .onSubmit(save)
                 .help("Click to rename. Named after the kit until you change it")
@@ -137,11 +137,10 @@ struct SessionTitle: View {
                 ? HaploField.build(of: .mtHaplogroup, session: session, model: model, card: card)
                     ?? HaploField.build(of: .yHaplogroup, session: session, model: model, card: card)
                 : nil
-            if !hasY { FemaleBadge() }
-            else if card.yIsCutOut { CutOutBadge(key: .yHaplogroup) }
-            else if card.isChipWithoutY { NoYBadge() }
-            else { HaploField(session: session, key: .yHaplogroup, showsBuild: shared == nil, card: card) }
-            if card.mtIsCutOut { CutOutBadge(key: .mtHaplogroup) } else { HaploField(session: session, key: .mtHaplogroup, showsBuild: shared == nil, card: card) }
+            ForEach([KitCard.Key.yHaplogroup, .mtHaplogroup], id: \.self) { key in
+                if let reason = NoHaplogroup.reason(key, card) { NoHaplogroup(key: key, reason: reason) }
+                else { HaploField(session: session, key: key, showsBuild: shared == nil, card: card) }
+            }
         }
         .padding(.horizontal, Space.sm)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { model.titleBarTitleWidth = $0 }
@@ -199,7 +198,7 @@ struct ActiveBadge: View {
                 Label("Active", systemImage: "circle.fill")
                     // In the title bar a Label would show its icon only.
                     .labelStyle(.titleAndIcon)
-                    .font(.caption.weight(.semibold))
+                    .font(.own(.caption))
                     .imageScale(.small)
                     .foregroundStyle(.green)
                     .padding(.horizontal, Space.sm)
@@ -239,26 +238,26 @@ struct BusyBadge: View {
                 HStack(spacing: Space.xs) {
                     // The build first, as Source and Previous Kits lead a file with its build.
                     if let reference = activity.reference { BuildTag(build: reference).fixedSize() }
-                    if let kit = activity.kit { Text(kit).fontWeight(.semibold).lineLimit(1).fixedSize() }
+                    if let kit = activity.kit { Text(verbatim: kit).font(.own(.callout)).lineLimit(1).fixedSize() }
                 }
             }
             if compact {
                 // Little room: the time left, else how far, else what kind of work.
                 Text(activity.short ?? activity.fraction.map { "\(Int((min(max($0, 0), 1) * 100).rounded()))%" } ?? activity.kind)
-                    .fontWeight(.semibold).monospacedDigit().lineLimit(1)
+                    .font(.own(.callout)).monospacedDigit().lineLimit(1)
             } else {
-                Text(activity.kind).fontWeight(.semibold)
+                Text(activity.kind).font(.own(.callout))
                 Text(activity.line).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
             }
         }
         // A size up from the caption it was: the time left is read across the room.
-        .font(.callout)
+        .font(.own(.callout))
         .foregroundStyle(busy)
         .padding(.horizontal, Space.sm)
         .padding(.vertical, Space.xs)
         .frame(width: width, alignment: .leading)
         .background(Capsule().fill(busy.opacity(0.12)))
-        .help(activity.help)
+        .help(activity.tooltip)
         .accessibilityLabel([activity.kit, "\(activity.kind): \(activity.line)"].compactMap { $0 }.joined(separator: ", "))
     }
 }
@@ -274,30 +273,29 @@ enum AnyTimelineSchedule: TimelineSchedule {
     }
 }
 
-/// Coverage without a whole-genome BAM: yellow "Needs BAM"; click to build one, with this Mac's time for each.
+/// Coverage without an aligned whole genome: yellow "Needs a build"; click to build one, with this Mac's time for each.
 private struct NeedsBAMField: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         VStack(alignment: .center, spacing: 1) {
             Label(KitCard.Key.coverage.title, systemImage: "exclamationmark.triangle.fill")
-                .font(.caption2.weight(.semibold))
+                .warning(.caption2)
                 .imageScale(.small)
-                .foregroundStyle(Palette.warning)
                 .headerLabel(.coverage)
             Menu {
                 // GRCh38 first: health reads it, and the microarray files are read from it through the liftover (they keep GRCh37
-                // positions, as GEDmatch asks). T2T the whole genome on the newest reference; the file for YFull its own chain.
-                Section("Build a whole-genome BAM") {
+                // positions, as GEDmatch asks). T2T the whole genome on the newest reference; the haplogroup data its own chain.
+                Section("Build a whole genome") {
                     Button(title("GRCh38 · minibwa", .grch38) + " · for health and microarray files") { model.buildWholeGenome(.grch38) }
                     Button(title("T2T · \(model.engine(for: .t2t).title)", .t2t) + " · the whole genome on the newest reference") { model.buildWholeGenome(.t2t) }
                 }
-                Section("For YFull") {
-                    Button("Y and MT on T2T for YFull") { model.startYFullFromMenu() }
+                Section("Haplogroup Data") {
+                    Button("Y and MT on T2T · for YFull and sites like it") { model.startYFullFromMenu() }
                 }
             } label: {
-                Text("Needs BAM?")
-                    .font(.caption)
+                Text("Needs a build?")
+                    .font(.own(.caption))
                     .foregroundStyle(.secondary)
                     .underline(pattern: .dot)
             }
@@ -306,7 +304,7 @@ private struct NeedsBAMField: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .disabled(model.runs.isBusy)
-            .help("Coverage needs a whole-genome BAM: the files here are FASTQ or a cut (Y and MT for YFull). Click to build one. GRCh38 serves health reports and the microarray files (23andMe, GEDmatch: they keep GRCh37 positions); T2T is the most complete reference; YFull gets its own Y and MT file on T2T. Times are this Mac’s, from its earlier runs when there are any.")
+            .help("Coverage needs the reads aligned to a whole genome: the files here are FASTQ or a cut (Y and MT). Click to build one. GRCh38 serves health reports and the microarray files (23andMe, GEDmatch: they keep GRCh37 positions); T2T is the most complete reference; haplogroup data is its own Y and MT file on T2T. Times are this Mac’s, from its earlier runs when there are any.")
         }
         .frame(minWidth: 48, alignment: .center)
     }
@@ -420,7 +418,7 @@ private struct ListFactField: View {
         let value = session.overrides[key.rawValue] ?? card[key]
         let items = (value ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         VStack(alignment: .center, spacing: 1) {
-            Text(key.headerTitle).font(.caption2).foregroundStyle(.secondary)
+            Text(key.headerTitle).font(.own(.caption2)).foregroundStyle(.secondary)
                 .headerLabel(key)
             if items.count > 1 {
                 Button { withAnimation(.snappy) { isOpen.toggle() } } label: {
@@ -434,7 +432,7 @@ private struct ListFactField: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .font(.caption)
+                .font(.own(.caption))
                 .foregroundStyle(.secondary)
                 .help((isOpen ? "Click to close the list.\n\n" : "Click to show every \(key.title.lowercased()).\n\n") + items.joined(separator: "\n"))
                 .contextMenu {
@@ -442,7 +440,7 @@ private struct ListFactField: View {
                     HeaderFacts.menu(for: key)
                 }
             } else {
-                Text(items.first ?? "—").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(items.first ?? "—").font(.own(.caption)).foregroundStyle(.secondary).textSelection(.enabled)
             }
         }
         .frame(minWidth: 48, alignment: .center)
@@ -456,7 +454,41 @@ enum HeaderCopy {
     }
 }
 
-/// One small fact: label above, value below. Grey: from the files; black: typed.
+/// The reference a kit's coverage was measured on ("GRCh38 · GCA_000001405.15_GRCh38_no_alt_analysis_set.fna"): its build in its
+/// colour beside the value; the file and what the build is in the help, and in a popover on a click, where they can be copied.
+private struct MeasuredOnTag: View {
+    let reference: String
+    @State private var shown = false
+
+    var body: some View {
+        let build = ReferenceBuild(text: reference)
+        let words = "Coverage was measured on a file aligned to \(reference)."
+        Button { shown.toggle() } label: {
+            if let build {
+                BuildTag(build: build, context: words)
+            } else {
+                Image(systemName: "info.circle").font(.system(size: 9)).foregroundStyle(.tertiary).frame(width: 12, height: 12).help(words)
+            }
+        }
+        .buttonStyle(.plain)
+        .contentShape(Rectangle())
+        // No taller than the value's line, so the label stays level with the other facts'.
+        .padding(.vertical, -2)  // grid: ok takes back the tag's own height
+        .accessibilityLabel(words)
+        .popover(isPresented: $shown, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text(words).font(.own(.callout))
+                if let build { Text(build.detail).font(.own(.callout)).foregroundStyle(.secondary) }
+            }
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: 300, alignment: .leading)
+            .padding(Space.md)
+        }
+    }
+}
+
+/// One small fact: label above, value below. Typed or from the files, it looks the same; the tooltip says which.
 private struct FactField: View {
     @Environment(AppModel.self) private var model
     let session: WGSSession
@@ -483,45 +515,38 @@ private struct FactField: View {
     /// No coverage from the files (a Y and MT cut, or FASTQ GenACGT could not count): a whole-genome BAM is needed.
     private var needsBAM: Bool {
         key == .coverage && typed == nil && found == nil && model.workspace?.sessionID == session.id && !(model.workspace?.isLoading ?? true)
-            // Reads still in their ZIP are no reason to build: unpacked, they may give coverage themselves.
-            && !(model.workspace.map { $0.inputs.isEmpty && !$0.packedReads.isEmpty } ?? false)
+            // No files to build from, or reads still in their ZIP (unpacked, they may give coverage themselves).
+            && model.workspace?.inputs.isEmpty == false
     }
 
     var body: some View {
         if needsBAM {
             NeedsBAMField()
         } else if key == .coverage, let reference = card[.reference] {
-            // Coverage, and under it, small, the reference it was measured on ("GRCh37 · hs37d5.fa").
-            VStack(alignment: .center, spacing: 0) {
-                field
-                // The build in its color, then the FASTA, faint: "GRCh37 hs37d5.fa".
-                HStack(spacing: Space.xs) {
-                    if let build = ReferenceBuild(text: reference) { BuildTag(build: build, context: "Coverage was measured on a file aligned to \(reference).") }
-                    let file = reference.components(separatedBy: " · ").dropFirst().joined(separator: " · ")
-                    Text(ReferenceBuild(text: reference) == nil ? reference : file)
-                        .font(.caption2).foregroundStyle(.tertiary).lineLimit(1).textSelection(.enabled)
-                }
-                .help("Coverage measured on a file aligned to \(reference)")
-            }
+            field(measuredOn: reference)
         } else {
-            field
+            field()
         }
     }
 
-    private var field: some View {
+    /// `measuredOn`: the reference a coverage was measured on, its build beside the value (`MeasuredOnTag`). It was a third
+    /// line, which ran out of the header's row (the person, 23 December 2026).
+    private func field(measuredOn reference: String? = nil) -> some View {
         VStack(alignment: .center, spacing: 1) {
-            Text(key.headerTitle).font(.caption2).foregroundStyle(.secondary)
+            Text(key.headerTitle).font(.own(.caption2)).foregroundStyle(.secondary)
                 .headerLabel(key)
             // The value is the field's text (not a placeholder), so it selects and copies like any text.
-            // Grey while it is what the files say; typing something else makes it yours.
+            // Typing something else than the files say makes it yours.
             HStack(spacing: 2) {
+                // The build leads the value, as in Previous Kits ("38 31.2x").
+                if let reference { MeasuredOnTag(reference: reference) }
                 TextField("", text: $text, prompt: Text("—"))
                     .textFieldStyle(.plain)
-                    .font(.caption)
-                    .foregroundStyle(typed == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                    .font(.own(.caption))
+                    .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .fixedSize()
-                    .frame(minWidth: key == .lab ? 32 : 48, alignment: .center)
+                    .frame(minWidth: key == .lab ? 32 : reference == nil ? 48 : 0, alignment: .center)
                     .focused($focused)
                     .onSubmit(save)
                 // The lab the files don't name: every lab GenACGT knows, to pick; any other is typed in the field.
@@ -544,7 +569,7 @@ private struct FactField: View {
         .help(help)
         .contextMenu {
             if key == .lab { Menu("Set Lab") { labChoices } }
-            // What the field shows, typed or from the files: grey values can't be selected, so they copy from here.
+            // What the field shows, typed or from the files, copied from here too.
             let shown = typed ?? found?.value
             Button("Copy \(key.title)") { HeaderCopy.copy(shown ?? "") }.disabled(shown == nil)
             HeaderFacts.menu(for: key)
@@ -565,7 +590,7 @@ private struct FactField: View {
             Toggle(lab, isOn: Binding(get: { current == lab }, set: { if $0 { choose(lab) } }))
         }
         Divider()
-        Button(found.map { "From the Files: \($0.value)" } ?? "Not Known") { choose(nil) }
+        Button(found.map { "From the Files: \(said($0.value))" } ?? "Not Known") { choose(nil) }
             .disabled(typed == nil)
         // The files did not name the lab: what they do say, to send to GenACGT's author for a rule (the person's choice).
         if found == nil, let workspace = model.workspace, workspace.sessionID == session.id, !workspace.inputs.isEmpty {
@@ -646,14 +671,14 @@ extension View {
                 HeaderFacts.dragging = key
                 return NSItemProvider(object: key.rawValue as NSString)
             } preview: {
-                Text(key.headerTitle).font(.caption.weight(.semibold)).padding(Space.xs)
+                Text(Palette.bases(in: key.headerTitle)).font(.own(.caption)).padding(Space.xs)
                     .background(RoundedRectangle(cornerRadius: 4).fill(.background))
             }
             .contextMenu {
                 if let extra { extra }
                 HeaderFacts.menu(for: key)
             }
-        if help { label.help("Drag to move \(key.headerTitle); right-click to move or hide it") } else { label }
+        if help { label.help("Drag to move \(said(key.headerTitle)); right-click to move or hide it") } else { label }
     }
 }
 

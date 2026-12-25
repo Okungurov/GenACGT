@@ -6,7 +6,7 @@ import Synchronization
 /// generations, which guessed an M1 Pro's T2T build 28% short. Every Mac's score sits beside the runs measured on it (the shipped
 /// book holds the M5 Pro's and the M1 Pro's), so a run timed on one Mac is carried to another by the two scores.
 ///
-/// What it does not see: a genome of 8 Mb fits in the chip's caches, so memory compression under a 7 GB T2T index on 16 GB and
+/// What it does not see: a genome of 32 Mb is small, so memory compression under a 7 GB T2T index on 16 GB and
 /// a QLC disk that slows once its cache is full are not in it. Each Mac's own runs still correct the estimates (`macFactor`).
 public struct CalibrationScore: Codable, Sendable, Equatable {
     public var chip: String
@@ -21,15 +21,18 @@ public struct CalibrationScore: Codable, Sendable, Equatable {
     /// Megabases of reads aligned.
     public var megabases: Double
     public var minibwaSeconds: Double
-    public var bwaSeconds: Double
+    /// bwa mem's, from the time GenACGT carried bwa (until 25 December 2026); 0 since.
+    public var bwaSeconds: Double = 0
     public var sortSeconds: Double
     /// Temp's disk, written and read past the cache; nil when it could not be measured.
     public var diskWriteMBps: Double?
     public var diskReadMBps: Double?
+    /// samtools-rs' minibwa, seconds by mode (`Calibration.cpuMode`, `MinibwaSettings.rescue`, `.extend`); a mode that failed or
+    /// gave another SAM than the CPU is left out. nil: not tested (a score from before 22 December 2026, or no port).
+    public var gpuSeconds: [String: Double]?
 
     /// Seconds one effective core spends on a megabase: the number the Macs are compared by.
     public var minibwaWork: Double { minibwaSeconds * effectiveCores / megabases }
-    public var bwaWork: Double { bwaSeconds * effectiveCores / megabases }
 }
 
 public enum Calibration {
@@ -40,19 +43,19 @@ public enum Calibration {
         case genome = "Making a test genome"
         case index = "Indexing it"
         case minibwa = "Aligning with minibwa"
-        case bwa = "Aligning with bwa mem"
+        case gpu = "Trying the GPU"
         case sort = "Sorting"
         case disk = "Writing and reading Temp"
 
         /// Share of the test's time each stage takes (measured on the M5 Pro).
         var weight: Double {
             switch self {
-            case .genome: 0.08
-            case .index: 0.07
-            case .minibwa: 0.2
-            case .bwa: 0.45
-            case .sort: 0.08
-            case .disk: 0.12
+            case .genome: 0.12
+            case .index: 0.05
+            case .minibwa: 0.16
+            case .gpu: 0.38
+            case .sort: 0.12
+            case .disk: 0.17
             }
         }
 
@@ -90,7 +93,6 @@ public enum Calibration {
 
         stage(.index)
         _ = try await timed("minibwa index", tools.environment, folder, [minibwa.path, "index", reference.path, reference.path])
-        _ = try await timed("bwa index", tools.environment, folder, [tools.bwa.path, "index", reference.path])
 
         // As the builds run them: the aligner piped into samtools writing a fast-compressed BAM.
         let group = #"@RG\tID:test\tSM:test"#
@@ -99,22 +101,62 @@ public enum Calibration {
         let miniSeconds = try await timed("minibwa map", tools.environment, folder,
             pipe: [[minibwa.path, "map", "-t", t, "-Y", "-R", group, reference.path, r1.path, r2.path],
                    [tools.samtools.path, "view", "-b", "-1", "-o", mini.path, "-"]])
-        stage(.bwa)
-        let bwaOut = folder.appending(path: "bwa.bam")
-        let bwaSeconds = try await timed("bwa mem", tools.environment, folder,
-            pipe: [[tools.bwa.path, "mem", "-t", t, "-K", "100000000", "-Y", "-R", group, reference.path, r1.path, r2.path],
-                   [tools.samtools.path, "view", "-b", "-1", "-o", bwaOut.path, "-"]])
+        stage(.gpu)
+        let gpuSeconds = try await gpuModes(tools: tools, folder: folder, threads: t, group: group, reference: reference,
+                                            r1: try writeHardReads(r1, seed: 1), r2: try writeHardReads(r2, seed: 2))
         stage(.sort)
         let sortSeconds = try await timed("samtools sort", tools.environment, folder,
             [tools.samtools.path, "sort", "-@", t, "-m", "512M", "-l", "1", "-T", folder.appending(path: "sort").path,
              "-o", folder.appending(path: "sorted.bam").path, mini.path])
         stage(.disk)
         let disk = diskSpeed(in: folder, megabytes: diskMB)
+        // A run that started while the disk was measured shared it: no score, as at every other stage.
+        try Task.checkCancellation()
 
         return CalibrationScore(chip: profile.chip, cores: profile.totalCores, memoryGB: Int(profile.physicalMemory >> 30), date: .now,
                                 version: version, threads: threads, effectiveCores: SpeedBook.effectiveCores(threads, profile: profile),
-                                megabases: megabases, minibwaSeconds: miniSeconds, bwaSeconds: bwaSeconds, sortSeconds: sortSeconds,
-                                diskWriteMBps: disk?.write, diskReadMBps: disk?.read)
+                                megabases: megabases, minibwaSeconds: miniSeconds, sortSeconds: sortSeconds,
+                                diskWriteMBps: disk?.write, diskReadMBps: disk?.read, gpuSeconds: gpuSeconds)
+    }
+
+    /// The CPU's name in `CalibrationScore.gpuSeconds`.
+    public static let cpuMode = "cpu"
+
+    /// samtools-rs' minibwa on the CPU and with each GPU mode, the better of two rounds; nil without the port. The SAM must be
+    /// the CPU's byte for byte (the same command, the mode is in its environment), or the mode is left out: this GPU may be one
+    /// nobody has tried. minibwa writes it itself: piped into samtools, the BAM's compression hid the modes' difference. Only a cancelled test throws; a mode that fails is a mode this Mac does not have.
+    static func gpuModes(tools: ToolSet, folder: URL, threads: String, group: String, reference: URL, r1: URL, r2: URL) async throws -> [String: Double]? {
+        guard tools.useMinibwaRS, let port = tools.minibwaRS else { return nil }
+        var best: [String: Double] = [:]
+        let expected = folder.appending(path: "gpu-cpu.sam")
+        for round in 0..<2 {
+            for mode in [cpuMode, MinibwaSettings.rescue, MinibwaSettings.extend] where round == 0 || best[mode] != nil {
+                // One name for every mode: the SAM's @PG line holds the command.
+                let out = folder.appending(path: "gpu.sam")
+                let acceleration = mode == cpuMode ? SamtoolsRS.accelerations["SAMTOOLS_RS_ACCEL"] ?? "all" : mode
+                do {
+                    // env becomes minibwa (exec), so a cancelled test still stops it by its pid.
+                    let seconds = try await timed("minibwa \(mode)", tools.environment, folder,
+                        ["/usr/bin/env", "SAMTOOLS_RS_ACCEL=\(acceleration)", port.path, "map", "-t", threads, "-Y", "-R", group,
+                         "-o", out.path, reference.path, r1.path, r2.path])
+                    if mode == cpuMode {
+                        try? FileManager.default.removeItem(at: expected)
+                        try FileManager.default.moveItem(at: out, to: expected)
+                    } else if !FileManager.default.contentsEqual(atPath: out.path, andPath: expected.path) {
+                        best[mode] = nil
+                        continue
+                    }
+                    best[mode] = min(best[mode] ?? .infinity, seconds)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    // Its failure, or a tool macOS does not start: this Mac is without the mode, not without a score.
+                    best[mode] = nil
+                    if mode == cpuMode { return [:] }
+                }
+            }
+        }
+        return best
     }
 
     static let readLength = 150
@@ -191,6 +233,52 @@ public enum Calibration {
         return (reference, r1, r2)
     }
 
+    /// The reads of `source` made as hard as a real kit's, for the GPU's test alone (the scores' reads stay as they were): of
+    /// ten, three end in a bad tail, one or two carry an insertion or deletion of 1-12 bases, and nearly one is bad throughout.
+    /// The easy reads leave a GPU nothing to do. With these the modes came out as on real reads (22 December 2026): gpu-rescue
+    /// -6% on the M5 Pro and -14% on the M1 Pro (real 1M pairs: -6 to -10%, -7 to -14%), gpu-extd2 3x slower on the M1 Pro.
+    static func writeHardReads(_ source: URL, seed: UInt64) throws -> URL {
+        var rng = SplitMix64(seed: seed)
+        let bases = Array("ACGT".utf8)
+        func spoil(_ read: inout [UInt8], from start: Int, percent: UInt64) {
+            for i in start..<read.count where rng.next() % 100 < percent { read[i] = bases[Int(rng.next() % 4)] }
+        }
+        // Four lines a read; the second is its bases. The length stays, so the quality line does too.
+        var lines = try Data(contentsOf: source, options: .mappedIfSafe).split(separator: 10, omittingEmptySubsequences: false)
+        if lines.last?.isEmpty == true { lines.removeLast() }
+        var out = Data()
+        out.reserveCapacity(lines.count * 80)
+        for (index, line) in lines.enumerated() {
+            if index % 4 == 1 {
+                var read = [UInt8](line)
+                let length = read.count
+                switch rng.next() % 100 {
+                case ..<8: spoil(&read, from: 0, percent: 18)
+                case ..<38: spoil(&read, from: 40 + Int(rng.next() % 71), percent: 25)
+                case ..<53:
+                    let at = 20 + Int(rng.next() % 111), size = 1 + Int(rng.next() % 12)
+                    let extra = (0..<size).map { _ in bases[Int(rng.next() % 4)] }
+                    if rng.next() % 2 == 0 {
+                        read.removeSubrange(at..<at + size)
+                        read += extra
+                    } else {
+                        read.insert(contentsOf: extra, at: at)
+                        read.removeLast(size)
+                    }
+                    assert(read.count == length)
+                default: break
+                }
+                out.append(contentsOf: read)
+            } else {
+                out.append(contentsOf: line)
+            }
+            out.append(10)
+        }
+        let hard = source.deletingPathExtension().appendingPathExtension("hard.fastq")
+        try out.write(to: hard)
+        return hard
+    }
+
     /// Runs one command, or several piped, and returns the seconds they took; a failure throws with the first failing tool.
     static func timed(_ name: String, _ environment: [String: String], _ folder: URL, _ command: [String]) async throws -> Double {
         try await timed(name, environment, folder, pipe: [command])
@@ -232,6 +320,8 @@ public enum Calibration {
                         try process.run()
                         pids.withLock { $0.append(process.processIdentifier) }
                     }
+                    // Cancelled while they were starting: the handler below saw no pid, or not all of them.
+                    if Task.isCancelled { for process in processes where process.isRunning { process.terminate() } }
                 } catch {
                     for process in processes where process.isRunning { process.terminate() }
                     continuation.resume(throwing: error)
@@ -242,7 +332,9 @@ public enum Calibration {
         }
         try Task.checkCancellation()
         let seconds = Date.now.timeIntervalSince(started)
-        if let failed = processes.first(where: { $0.terminationStatus != 0 }) {
+        // A tool stopped by SIGPIPE lost its reader: the reader is the one that failed.
+        let failures = processes.filter { $0.terminationStatus != 0 }
+        if let failed = failures.first(where: { !($0.terminationReason == .uncaughtSignal && $0.terminationStatus == SIGPIPE) }) ?? failures.first {
             throw Failure.tool(name, failed.terminationStatus)
         }
         return seconds
@@ -260,6 +352,7 @@ public enum Calibration {
         _ = fcntl(fd, F_NOCACHE, 1)
         let writeStart = Date.now
         for _ in 0..<blocks {
+            if Task.isCancelled { close(fd); return nil }
             guard buffer.withUnsafeBytes({ Darwin.write(fd, $0.baseAddress, block) }) == block else { close(fd); return nil }
         }
         _ = fcntl(fd, F_FULLFSYNC)
@@ -270,7 +363,7 @@ public enum Calibration {
         _ = fcntl(rfd, F_NOCACHE, 1)
         let readStart = Date.now
         var total = 0
-        while true {
+        while !Task.isCancelled {
             let got = buffer.withUnsafeMutableBytes { Darwin.read(rfd, $0.baseAddress, block) }
             if got <= 0 { break }
             total += got
@@ -301,19 +394,15 @@ public enum Calibration {
     }
 
     /// Per-core speed against an M1's for every chip with a score, from the scores: the chip's work per megabase against an
-    /// M1's (minibwa's and bwa's ratios, their geometric mean). With no first-generation chip scored, a scored chip's table
+    /// M1's, minibwa's. With no first-generation chip scored, a scored chip's table
     /// factor is the anchor, so only the ratios between scored chips are measured.
     public static func factors(_ scores: [CalibrationScore]) -> [String: Double] {
-        let current = scores.filter { $0.version == version && $0.megabases > 0 && $0.minibwaSeconds > 0 && $0.bwaSeconds > 0 }
+        let current = scores.filter { $0.version == version && $0.megabases > 0 && $0.minibwaSeconds > 0 }
         func median(_ values: [Double]) -> Double { let s = values.sorted(); return s[s.count / 2] }
-        let byChip = Dictionary(grouping: current, by: \.chip).mapValues { list in
-            (mini: median(list.map(\.minibwaWork)), bwa: median(list.map(\.bwaWork)))
-        }
+        let byChip = Dictionary(grouping: current, by: \.chip).mapValues { median($0.map(\.minibwaWork)) }
         guard let anchor = byChip.keys.sorted(by: { (ChipSpeed.generation($0) ?? 99, $0) < (ChipSpeed.generation($1) ?? 99, $1) }).first,
               let base = byChip[anchor] else { return [:] }
         let anchorFactor = ChipSpeed.tableFactor(anchor)
-        return byChip.mapValues { work in
-            anchorFactor * ((base.mini / work.mini) * (base.bwa / work.bwa)).squareRoot()
-        }
+        return byChip.mapValues { anchorFactor * base / $0 }
     }
 }

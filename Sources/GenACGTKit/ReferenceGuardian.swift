@@ -9,24 +9,21 @@ public struct ReferenceStatus: Sendable, Equatable {
     public var contigs: [Contig]?
     public var identity: BuildIdentity?
     public var hasFAI: Bool
-    /// .amb .ann .bwt .pac .sa all present.
-    public var hasBWAIndex: Bool
-    /// Bytes bwa mem keeps in memory (.bwt + .pac + .sa), if indexed.
-    public var bwaIndexBytes: UInt64
+    /// bwa-mem4's index (`BWAMem4.indexSuffixes`).
+    public var hasMem4Index: Bool
     public var hasDict: Bool
     /// The sequence MD5s of the contigs that tell it from a reference with the same contigs (`KnownReferences.tellingContigs`:
     /// T2T-CHM13's chrY and chrM), read when it is inspected; empty for any other.
     public var contigMD5: [String: String] = [:]
 
     public init(fasta: URL, compression: Compression, contigs: [Contig]?, identity: BuildIdentity?, hasFAI: Bool,
-                hasBWAIndex: Bool, bwaIndexBytes: UInt64, hasDict: Bool) {
+                hasMem4Index: Bool, hasDict: Bool) {
         self.fasta = fasta
         self.compression = compression
         self.contigs = contigs
         self.identity = identity
         self.hasFAI = hasFAI
-        self.hasBWAIndex = hasBWAIndex
-        self.bwaIndexBytes = bwaIndexBytes
+        self.hasMem4Index = hasMem4Index
         self.hasDict = hasDict
     }
 
@@ -51,7 +48,7 @@ public struct ReferenceStatus: Sendable, Equatable {
         let suffixes: [String] = switch engine {
         case nil: [".fai", ".gzi"]
         case .minibwa: [".mbw", ".l2b"]
-        case .bwaMem: [".amb", ".ann", ".bwt", ".pac", ".sa"]
+        case .bwaMem: BWAMem4.indexSuffixes + BWAMem4.sideSuffixes
         }
         return suffixes.map { URL(fileURLWithPath: fasta.path + $0) }.filter { FileManager.default.fileExists(atPath: $0.path) }
     }
@@ -161,19 +158,19 @@ public enum ReferenceGuardian {
     }
 
     /// Lower is better: a file samtools can read (not plain gzip), then one minibwa takes (no ALT contigs; minibwa is
-    /// every whole build's aligner unless bwa mem is chosen), then GenACGT's own genome of the build, then the aligner's
+    /// every whole build's aligner unless bwa-mem4 is chosen), then GenACGT's own genome of the build, then the aligner's
     /// index ready, then the .fai.
     static func preference(_ reference: ReferenceStatus, engine: AlignerEngine?) -> [Int] {
         let minibwa = (engine ?? .minibwa) == .minibwa
         let indexed = switch engine ?? .minibwa {
         case .minibwa: reference.hasMinibwaIndex
-        case .bwaMem: reference.hasBWAIndex
+        case .bwaMem: reference.hasMem4Index
         }
         return [reference.compression == .gzip || reference.isPlainGzip ? 1 : 0,
                 minibwa && reference.hasALTContigs ? 1 : 0,
                 // GenACGT's own genome of the build before any other of it, so a kit's BAM and its CRAM share one reference
                 // (30 November 2026: a GRCh38.d1.vd1 in the folder was larger and was built on; its CRAM then needed it too).
-                // A FASTA of the person's own is built on when chosen as its own row in Build BAM.
+                // A FASTA of the person's own is built on when chosen as its own row in Build CRAM.
                 ReferenceCatalog.suggested.contains(reference.fasta.lastPathComponent) ? 0 : 1,
                 indexed ? 0 : 1,
                 reference.hasFAI ? 0 : 1]
@@ -185,9 +182,6 @@ public enum ReferenceGuardian {
         let fai = URL(fileURLWithPath: fasta.path + ".fai")
         var contigs = fm.fileExists(atPath: fai.path) ? FastaIndex.read(fai) : nil
         if contigs == nil, compression == .none { contigs = scanHeaders(fasta) }
-        let bwa = ["amb", "ann", "bwt", "pac", "sa"].map { fasta.path + "." + $0 }
-        let hasBWA = bwa.allSatisfy { fm.fileExists(atPath: $0) }
-        let bwaBytes = hasBWA ? ["bwt", "pac", "sa"].map { UInt64(InputScanner.size(URL(fileURLWithPath: fasta.path + "." + $0))) }.reduce(0, +) : 0
         let dictPath = fasta.deletingPathExtension().path + ".dict"
         var status = ReferenceStatus(
             fasta: fasta,
@@ -195,8 +189,7 @@ public enum ReferenceGuardian {
             contigs: contigs,
             identity: contigs.map(BuildDetector.identify),
             hasFAI: fm.fileExists(atPath: fai.path),
-            hasBWAIndex: hasBWA,
-            bwaIndexBytes: bwaBytes,
+            hasMem4Index: BWAMem4.hasIndex(fasta),
             hasDict: fm.fileExists(atPath: dictPath) || fm.fileExists(atPath: fasta.path + ".dict")
         )
         // T2T-CHM13 and its Y-masked copies have the same contigs: their chrY and chrM tell them apart (kept with the file).
@@ -244,8 +237,9 @@ public enum ReferenceGuardian {
 
     // MARK: Checks
 
-    /// What the reference alone needs for a run of this kind.
-    public static func check(reference: ReferenceStatus?, for kind: RunKind, engine: AlignerEngine = .bwaMem) -> [GuardianFinding] {
+    /// What the reference alone needs for a run of this kind; `indexComes`: the aligner's index is on GenACGT's list and is
+    /// downloaded before the build.
+    public static func check(reference: ReferenceStatus?, for kind: RunKind, engine: AlignerEngine = .minibwa, indexComes: Bool = false) -> [GuardianFinding] {
         guard let reference else {
             return !kind.needsReference ? [] : [GuardianFinding(level: .blocking, title: "No reference genome",
                 detail: kind == .alignT2T || kind == .extract ? "Put the T2T-CHM13v2.0 FASTA (chm13v2.0.fa) into the Reference Genome folder."
@@ -273,9 +267,11 @@ public enum ReferenceGuardian {
         }
         if kind.aligns, reference.compression != .gzip {
             switch engine {
-            case .bwaMem where !reference.hasBWAIndex:
-                findings.append(GuardianFinding(level: .fixable, title: "No BWA index",
-                    detail: "GenACGT runs bwa index first. For a human genome this takes \(IndexTime.text(.bwaMem, memory: ProcessInfo.processInfo.physicalMemory, inBlocks: false)) and 5 GB of memory."))
+            case .bwaMem where !reference.hasMem4Index:
+                let comes = indexComes || BWAMem4.indexesHere(reference.fasta)
+                findings.append(GuardianFinding(level: comes ? .fixable : .blocking, title: "No bwa-mem4 index",
+                    detail: comes ? "GenACGT puts it beside the genome before the build."
+                        : "GenACGT has a ready one of GRCh37, GRCh38, and T2T: Settings › Genomes downloads it. Any other genome is built with minibwa."))
             case .minibwa where !reference.hasMinibwaIndex:
                 findings.append(GuardianFinding(level: .fixable, title: "No minibwa index",
                     detail: "GenACGT builds it once before the first fast build: \(IndexTime.minibwaText()) for a human genome on this Mac."))
@@ -310,6 +306,13 @@ public enum ReferenceGuardian {
         }
         // Same names, different lengths: a different assembly or patch level.
         let refByName = Dictionary(refContigs.map { ($0.name, $0.length) }, uniquingKeysWith: { a, _ in a })
+        if bam.naming == .unknown, bam.primaryContigs > 0,
+           !input.contigs.contains(where: { BuildDetector.primary.contains(BuildDetector.canonical($0.name)) && refByName[$0.name] != nil }) {
+            let example = input.contigs.first { BuildDetector.primary.contains(BuildDetector.canonical($0.name)) }?.name ?? "other names"
+            findings.append(GuardianFinding(level: .blocking, title: "Contig names differ",
+                detail: "The input names its chromosomes like \(example), which this reference doesn’t. Build GRCh38 or T2T from it: a build reads the reads alone, whatever the names."))
+            return findings
+        }
         let mismatched = input.contigs.filter { contig in
             BuildDetector.primary.contains(BuildDetector.canonical(contig.name))
                 && refByName[contig.name].map { $0 != contig.length } ?? false

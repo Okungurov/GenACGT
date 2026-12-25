@@ -1,20 +1,20 @@
 import Foundation
 import GenACGTKit
 
-/// Make's one-click goals (27 November 2026, the person's call: a newcomer cannot tell which runs YFull's file or a
+/// Make's one-click goals (27 November 2026, the person's call: a newcomer cannot tell which runs the haplogroup data or a
 /// health report needs). A goal is not a fixed queue: after every run of its kit it looks at what the kit has now and
 /// starts the next thing missing, so what was made before is never made again, and the genomes, indexes, and health
 /// data it needs are fetched on the way with no question (`advanceGoal`).
 ///
-/// For YFull: T2T with minibwa (the kit's whole genome) → the Y and MT reads picked from it → those aligned with bwa mem
-/// → Y and MT cut. Single-end reads (no mate brings a read onto Y) take T2T from every read with bwa mem, then the cut.
+/// For haplogroup data (the file YFull and sites like it take): T2T with minibwa (the kit's whole genome) → the Y and MT reads picked from it → those aligned with bwa-mem4
+/// → Y and MT cut. Single-end reads (no mate brings a read onto Y) take T2T from every read with bwa-mem4, then the cut.
 /// For health: the person's consent (the Health Report window asks it), ClinVar, PharmCAT and its Java, Cyrius, and
 /// AlphaMissense fetched while a GRCh38 build runs when the kit has none, then Analyze Health and its window.
 enum KitGoal: String, Sendable {
     case yfull, health
 
-    var title: String { self == .yfull ? "File for YFull" : "Health Report" }
-    var symbol: String { self == .yfull ? "arrow.triangle.branch" : "heart.text.square" }
+    var title: String { self == .yfull ? "Haplogroup Data" : "Health Report" }
+    var sign: SignView.Sign { self == .yfull ? .mark(.haplogroup) : .file(.report) }
 }
 
 struct GoalState: Equatable {
@@ -64,7 +64,8 @@ extension AppModel {
     /// The consent was given while a health goal waited for it.
     func goalConsentGiven(_ session: UUID) {
         guard goal?.kind == .health, goal?.session == session else { return }
-        advanceGoal()
+        // Given in the report's own window: another kit may be open.
+        Task { await onKit(session) { advanceGoal() } }
     }
 
     /// Looks at the kit and starts what is missing next.
@@ -84,37 +85,36 @@ extension AppModel {
         fetchYFullIndex(workspace)
         let singleEnd = readsAreSingleEnd(workspace)
         if let cut = haplogroupCutSource, cut.assembly.hasSuffix(AssemblyPart.candidates) || (singleEnd && !AssemblyPart.isPart(cut.assembly)) {
-            if goal?.last == "cut" { return finishGoal("The file for YFull is ready, in the kit’s GenACGT-YFull folder.") }
-            return goalStep("cut", "Cutting Y and MT for YFull") { $0.startHaplogroupCut() }
+            if goal?.last == "cut" { return finishGoal("Haplogroup data is ready, in the kit’s GenACGT-YFull folder.") }
+            return goalStep("cut", "Cutting Y and MT from T2T") { $0.startHaplogroupCut() }
         }
         if workspace.latest(.fastqHG) != nil {
-            if let t2t = workspace.reference(for: .t2t), !t2t.hasBWAIndex, indexDownloads.state(t2t.fasta, .bwaMem)?.isWorking == true {
-                return waitForDownloads("Downloading bwa mem’s T2T index") { [weak self] in
-                    guard let self, let t2t = self.workspace?.reference(for: .t2t) else { return true }
-                    return self.indexDownloads.state(t2t.fasta, .bwaMem)?.isWorking != true
+            if let t2t = workspace.reference(for: .t2t), !t2t.hasMem4Index, indexDownloads.state(t2t.fasta, .bwaMem)?.isWorking == true {
+                return waitForDownloads("Downloading bwa-mem4’s T2T index") { [weak self] in
+                    self?.indexDownloads.state(t2t.fasta, .bwaMem)?.isWorking != true
                 }
             }
-            return goalStep("align", "Aligning the Y and MT reads to T2T with bwa mem") { $0.startAlignT2T(from: .candidates) }
+            return goalStep("align", "Aligning the Y and MT reads to T2T with bwa-mem4") { $0.startAlignT2T(from: .candidates) }
         }
-        if wholeT2TBAM(workspace) != nil, !singleEnd {
-            return goalStep("pick", "Picking the Y and MT reads from the T2T BAM") { $0.startExtract() }
+        if wholeT2T(workspace) != nil, !singleEnd {
+            return goalStep("pick", "Picking the Y and MT reads from the T2T build") { $0.startExtract() }
         }
         if singleEnd {
-            // bwa mem on every read: its genome first, which startAlignT2T does not fetch.
+            // bwa-mem4 on every read: its genome first, which startAlignT2T does not fetch.
             guard workspace.reference(for: .t2t) != nil else {
                 goal?.step = "Downloading the T2T genome"
-                offerReferenceDownload(.t2t, why: "The file for YFull", startNow: true) { [weak self] in self?.advanceGoal() }
+                offerReferenceDownload(.t2t, why: "Haplogroup data", startNow: true) { [weak self] in self?.advanceGoal() }
                 return
             }
-            return goalStep("whole-bwa", "Building T2T from every read with bwa mem") { $0.startAlignT2T(from: .fullGenome, forYFull: true) }
+            return goalStep("whole-bwa", "Building T2T from every read with bwa-mem4") { $0.startAlignT2T(from: .fullGenome, forYFull: true) }
         }
         // startBuild fetches the genome and minibwa's index itself, and starts when they are in place.
         goalStep("t2t", "Building T2T with \(engine(for: .t2t).title)" + (wholeGenomeTime(.t2t).map { " · \($0)" } ?? "")) { $0.buildWholeGenome(.t2t) }
     }
 
-    /// bwa mem's T2T index, for the last align, comes while the T2T build runs (as Build BAM's tick does).
+    /// bwa-mem4's T2T index, for the last align, comes while the T2T build runs (as Build CRAM's tick does).
     private func fetchYFullIndex(_ workspace: SessionWorkspace) {
-        guard let t2t = workspace.reference(for: .t2t), !t2t.hasBWAIndex, indexDownloads.state(t2t.fasta, .bwaMem) == nil,
+        guard let t2t = workspace.reference(for: .t2t), !t2t.hasMem4Index, indexDownloads.state(t2t.fasta, .bwaMem) == nil,
               goal?.fetched.contains("bwa") == false,
               let entry = indexDownloads.entry(for: t2t, engine: .bwaMem), entry.isPublished else { return }
         goal?.fetched.insert("bwa")
@@ -201,7 +201,10 @@ extension AppModel {
         let id = goal?.session
         Task { @MainActor [weak self] in
             while let self, self.goal?.session == id, self.goal != nil, !done() { try? await Task.sleep(for: .seconds(5)) }
-            self?.advanceGoal()
+            // The goal's kit, whichever is open by now: it stood still for good with another one open.
+            guard let self, let id, self.goal?.session == id else { return }
+            self.refreshWorkspace()
+            await self.onKit(id) { self.advanceGoal() }
         }
     }
 

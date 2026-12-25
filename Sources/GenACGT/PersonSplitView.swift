@@ -75,14 +75,14 @@ struct PeopleInSample: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
             HStack(spacing: Space.sm) {
-                Label("People in this sample", systemImage: "person.2.fill").font(.callout.weight(.semibold))
+                HeadingLabel("People in this sample", systemImage: "person.2.fill").font(.strong(.callout))
                 Spacer(minLength: 0)
                 if model.isSplitting {
                     ProgressView().controlSize(.small)
-                    Text("Taking the sample apart (a minute or two)…").font(.caption).foregroundStyle(.secondary)
+                    Text("Taking the sample apart (a minute or two)…").font(.own(.caption)).foregroundStyle(.secondary)
                 } else {
                     Button(model.personSplit(for: file) == nil ? "Split by Person" : "Split Again", systemImage: "person.2.badge.gearshape") { model.splitByPerson() }
-                        .controlSize(.small)
+                        .smallControls()
                         .disabled(model.runs.isBusy)
                         .help("Each man’s Y into its own BAM (Results › YFull), called on YFull’s tree, and the mitochondrion’s profiles (Control-Option-Command-M)")
                 }
@@ -91,28 +91,30 @@ struct PeopleInSample: View {
                 ForEach(split.men + [split.woman].compactMap { $0 }, id: \.label) { man in
                     HStack(spacing: Space.sm) {
                         FinderButton(url: URL(fileURLWithPath: man.file))
-                        Image(systemName: man.yfull == nil && man.yleaf == nil ? "person" : "y.circle").foregroundStyle(.secondary)
-                        Text(man.label).font(.callout.weight(.medium))
-                        if man.yfull != nil || man.yleaf != nil { Text("Y \(man.branch)").font(.callout) }
-                        if let mt = man.mt { Text("mt \(mt)?").font(.callout).help("Given by share: the biggest mtDNA to man 1, the next to man 2, the next to the woman. The reads can’t prove whose it is.") }
-                        if let f = man.yfull { Text(String(format: "%.0f%% of its markers agree", f.pathAgreement * 100)).font(.caption).foregroundStyle(.secondary) }
+                        Image(systemName: man.yfull == nil ? "person" : "y.circle").foregroundStyle(.secondary)
+                        Text(man.label).font(.own(.callout))
+                        if man.yfull != nil { Text("Y \(man.branch)").font(.own(.callout)) }
+                        if let mt = man.mt { Text("mt \(mt)?").font(.own(.callout)).help("Given by share: the biggest mtDNA to man 1, the next to man 2, the next to the woman. The reads can’t prove whose it is.") }
+                        if let f = man.yfull { Text(String(format: "%.0f%% of its markers agree", f.pathAgreement * 100)).font(.own(.caption)).foregroundStyle(.secondary) }
                         Spacer(minLength: 0)
                     }
                 }
                 if !split.mt.isEmpty {
                     HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
                         Image(systemName: "circle.circle").foregroundStyle(.secondary)
-                        Text("mtDNA").font(.callout.weight(.medium))
+                        Text("mtDNA").font(.own(.callout))
                         Text(split.mt.map { "\($0.haplogroup?.haplogroup ?? "?") \(Int(($0.share * 100).rounded()))%" + ($0.isConfident ? "" : " ?") }.joined(separator: " · "))
-                            .font(.callout)
+                            .font(.own(.callout))
                             .help(split.mt.map { "\($0.haplogroup?.haplogroup ?? "?") (\(Int(($0.share * 100).rounded()))% of the mitochondrion’s reads, quality \(String(format: "%.2f", $0.haplogroup?.quality ?? 0))): \($0.variants.joined(separator: " "))" }.joined(separator: "\n\n"))
                     }
                 }
-                Text("Each man’s file holds his Y reads where the men differ and the reads they share, and the mitochondrion of the profile given to him; the woman’s file holds her mitochondrion only. Use them for haplogroups, not for new SNPs. Which mtDNA is whose is a guess by share (mt …?); a ? in the list marks a profile too small or unclear to be sure.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                MoreText("For haplogroups, not for new SNPs. Which mtDNA is whose is a guess by share.",
+                     more: "Each man’s file holds his Y reads where the men differ and the reads they share, and the mitochondrion of the profile given to him; the woman’s file holds her mitochondrion only. Use them for haplogroups, not for new SNPs. Which mtDNA is whose is a guess by share (mt …?); a ? in the list marks a profile too small or unclear to be sure.")
+                    .font(.own(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("Y can be taken apart by man (it has one copy, so the men’s alleles split by their share), and the mitochondrion into profiles. The autosomes can’t.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                MoreText("The Y and mtDNA can be taken apart; the autosomes can’t.",
+                     more: "Y can be taken apart by man (it has one copy, so the men’s alleles split by their share), and the mitochondrion into profiles. The autosomes can’t.")
+                    .font(.own(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(Space.sm)

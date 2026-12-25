@@ -19,8 +19,7 @@ public enum PersonSplit {
         public var share: Double
         public var file: String
         public var yfull: YFullHaplogroup?
-        public var yleaf: YHaplogroup?
-        public var branch: String { yfull?.branch ?? yleaf?.short ?? "unknown" }
+        public var branch: String { yfull?.branch ?? "unknown" }
     }
 
     public struct MTProfile: Sendable, Equatable, Codable {
@@ -294,7 +293,7 @@ extension PersonSplit {
             let calls = try await HaplogroupFinder.findY(draft, build: build ?? .grch37, reference: reference, samtools: samtools,
                                                          environment: environment, data: data, yfull: yfull)
             var man = Man(label: "Man \(index + 1)", share: Double(index == 0 ? first.count : second.count) / Double(max(1, first.count + second.count)),
-                          file: draft.path, yfull: calls.yfull, yleaf: calls.yleaf)
+                          file: draft.path, yfull: calls.yfull)
             // Named by the man and his branch: Dante_GFX0000002_man1_Y_N-FT269439.bam. The man's number keeps two men of
             // one branch (or two unknown) apart: by the branch alone the second file replaced the first.
             let named = folder.appending(path: "\(base)_man\(index + 1)_Y_\(man.branch.replacingOccurrences(of: "/", with: "-")).bam")
@@ -360,7 +359,7 @@ extension PersonSplit {
                 try? FileManager.default.removeItem(at: final)
                 _ = try run(samtools, ["sort", "-o", final.path, part.path])
                 _ = try run(samtools, ["index", "-@", Pipelines.indexThreads, final.path])
-                woman = Man(label: "Woman", mt: hg, share: profiles[2].share, file: final.path, yfull: nil, yleaf: nil)
+                woman = Man(label: "Woman", mt: hg, share: profiles[2].share, file: final.path, yfull: nil)
             }
         }
         return Result(men: men, woman: woman, mt: profiles, ySites: sites.count, pairs: [first.count, second.count], ties: ties.count, madeAt: .now)

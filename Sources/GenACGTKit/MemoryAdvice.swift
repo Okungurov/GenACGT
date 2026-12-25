@@ -10,7 +10,7 @@ public struct AppMemory: Sendable, Equatable {
     }
 }
 
-/// Whether other apps hold enough of a small Mac's memory to slow a whole-genome build, said before it starts (the Build BAM
+/// Whether other apps hold enough of a small Mac's memory to slow a whole-genome build, said before it starts (the Build CRAM
 /// sheet) and at the top of its log. GenACGT never quits them: the person decides.
 ///
 /// Measured on an M1 Pro with 16 GB (28 November 2026, the same 57 GB FASTQ to T2T with minibwa, Temp on the internal disk):

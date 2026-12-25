@@ -5,7 +5,7 @@ import Foundation
 /// PharmCAT's 1,226 positions on GRCh38 (bcftools mpileup there only, and call constrained to PharmCAT's own alleles, so
 /// each variant is written the way PharmCAT's definitions write it), every position present (a reference one as 0/0, a
 /// thin one, under 10 reads, as ./.), X and the mitochondrion haploid in a man. CYP2D6, HLA, and MT-RNR1 are not called
-/// from a VCF (PharmCAT needs another tool's call for them): the report says so.
+/// from a VCF (PharmCAT needs another tool's call for them): CYP2D6 is Cyrius's when it is installed, the report says so of the rest.
 /// Eclipse Temurin's Java runtime (Adoptium, GPL-2.0 with the Classpath Exception) for Apple silicon, the one PharmCAT
 /// runs on: fetched from Adoptium's GitHub release, checked by its SHA-256, unpacked into PharmCAT's folder.
 public enum PrivateJava {
@@ -345,7 +345,7 @@ public struct MedicinesReport: Sendable, Equatable, Codable {
     }
 }
 
-/// CYP2D6 by Cyrius (Illumina, GPL-3; Chen et al., Pharmacogenomics J 2021): a WGS BAM's copies of CYP2D6 and its
+/// CYP2D6 by Cyrius (Illumina, PolyForm Strict 1.0.0: noncommercial use, never shipped with the app or changed; Chen et al., Pharmacogenomics J 2021): a WGS BAM's copies of CYP2D6 and its
 /// pseudogene CYP2D7, fusions, and star alleles, which a VCF can't tell. Installed with pip into GenACGT's Python
 /// (Application Support/GenACGT/python); its 30x-tuned call goes to PharmCAT as an outside call when it passes.
 public enum Cyrius {

@@ -1,7 +1,7 @@
 import Foundation
 import GenACGTKit
 
-/// A genome or an index the person moved to the Trash in Settings › References is taken back from there when it is asked
+/// A genome or an index the person moved to the Trash in Settings › Genomes is taken back from there when it is asked
 /// for again, in place of a download of gigabytes. Where each file went is kept when it is trashed (`FileManager.trashItem`
 /// says where), with its size; a file is put back only to its old place, only when nothing is there now, and only with the
 /// size it had. A genome put back is then checked by MD5 like a download (`AppModel.startReferenceDownload`).
@@ -37,7 +37,7 @@ enum ReferenceTrash {
     static func indexParts(_ engine: AlignerEngine) -> [String] {
         switch engine {
         case .minibwa: [".mbw", ".l2b"]
-        case .bwaMem: [".amb", ".ann", ".bwt", ".pac", ".sa"]
+        case .bwaMem: BWAMem4.indexSuffixes + [".bwa4tsa16"]
         }
     }
 
@@ -82,13 +82,13 @@ enum ReferenceTrash {
     /// indexes, so a run started after the genome was trashed reads it instead of failing ("Failed to open reference file",
     /// M1, 25 November 2026). Returns a line for the run's log per genome taken back.
     static func takeBack(for plan: PipelinePlan) -> [String] {
-        // Each genome the tools name, with the parts its tools read: every tool its .fai, minibwa or bwa its own index.
+        // Each genome the tools name, with the parts its tools read: every tool its .fai, minibwa or bwa-mem4 its own index.
         var needs: [String: Set<String>] = [:]
         for step in plan.steps {
             guard case .chains(let chains, _) = step.work else { continue }
             for command in chains.flatMap(\.commands) {
                 let tool = command.executable.lastPathComponent
-                let index = tool == "minibwa" ? indexParts(.minibwa) : tool == "bwa" ? indexParts(.bwaMem) : []
+                let index = tool == "minibwa" ? indexParts(.minibwa) : tool == BWAMem4.toolName ? indexParts(.bwaMem) : []
                 for argument in command.arguments where argument.hasPrefix("/")
                     && FolderInspector.referenceExtensions.contains(where: { argument.lowercased().hasSuffix("." + $0) }) {
                     needs[argument, default: []].formUnion(readParts + index)
@@ -110,7 +110,7 @@ enum ReferenceTrash {
         return notes
     }
 
-    /// Whether the FASTA itself waits in the Trash, put there from Settings › References.
+    /// Whether the FASTA itself waits in the Trash, put there from Settings › Genomes.
     static func holdsGenome(_ fasta: URL, size: Int64? = nil) -> Bool {
         if let value = kept[fasta.path] { return FileManager.default.fileExists(atPath: value[0]) }
         guard let size else { return false }

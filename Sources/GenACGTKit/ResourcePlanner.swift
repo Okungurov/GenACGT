@@ -64,7 +64,7 @@ public enum ResourcePlanner {
 
     /// One read batch (`-K 100000000`, about 100 Mbp) and the fixmate/view pipe: the same size at any thread count.
     public static let alignerBatchMemory: UInt64 = 1 * gib
-    /// What one more aligner thread costs on top of the batch (bwa mem, minibwa thread buffers).
+    /// What one more aligner thread costs on top of the batch (bwa-mem4, minibwa thread buffers).
     public static let alignerMemoryPerThread: UInt64 = 64 * mib
 
     /// Threads and memory while the aligner runs. The index and one read batch are fixed memory;

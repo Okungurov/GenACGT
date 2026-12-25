@@ -24,7 +24,7 @@ struct CRAMReferenceMatchTests {
     /// The reference as ReferenceGuardian reads it: its contigs from the .fai.
     private func reference(contigs: [(String, Int)]) -> ReferenceStatus {
         ReferenceStatus(fasta: fasta, compression: .none, contigs: contigs.map { Contig(name: $0.0, length: $0.1) },
-                        identity: nil, hasFAI: true, hasBWAIndex: false, bwaIndexBytes: 0, hasDict: false)
+                        identity: nil, hasFAI: true, hasMem4Index: false, hasDict: false)
     }
 
     @Test("The FASTA the header names is the match")
@@ -59,7 +59,7 @@ struct BuildReferenceChoiceTests {
 
     private func reference(_ name: String, indexed: Bool = false) -> ReferenceStatus {
         ReferenceStatus(fasta: URL(fileURLWithPath: "/Reference/\(name)"), compression: .none, contigs: contigs,
-                        identity: BuildDetector.identify(contigs), hasFAI: true, hasBWAIndex: indexed, bwaIndexBytes: 0, hasDict: false)
+                        identity: BuildDetector.identify(contigs), hasFAI: true, hasMem4Index: indexed, hasDict: false)
     }
 
     @Test("GRCh38's analysis set is built on, not a larger GRCh38 with decoys beside it")

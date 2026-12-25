@@ -3,7 +3,7 @@ import Foundation
 import GenACGTKit
 
 extension AppModel {
-    /// Run › Make Error Report… (⇧⌃⌘E): the last failed run as two files, `<name>.md` (read first) and `<name>.json`, saved where
+    /// The failure banner's Make Error Report…: the last failed run as two files, `<name>.md` (read first) and `<name>.json`, saved where
     /// the person chooses; then Report on GitHub… opens a new issue with the report on the clipboard, or Show in Finder. Nothing
     /// is sent by GenACGT: the person decides whether to post it. The report holds the kit's facts and this Mac's, the run's log
     /// excerpt, the kit's problems now, the tools that failed this launch, and the kit's history; names of the kit, the
@@ -16,10 +16,16 @@ extension AppModel {
         saveReport(failed: record, session: sessions.first { $0.id == record.sessionID })
     }
 
-    /// Help › Make Problem Report… (⌥⌘?): the same report for a problem that is not a failed run (a kit that does not open, a
-    /// result that looks wrong), for the open kit: its last runs, its problems, the tools that failed, its history, this Mac.
+    /// Help › Make Problem Report… (⌥⌘/): the one report in the menus (21 December 2026, the person: Run's Make Error Report
+    /// went, it made the same report). When the open kit's last run failed, it is that run's report; otherwise the report for a
+    /// problem that is not a failed run (a kit that does not open, a result that looks wrong): its last runs, its problems, the
+    /// tools that failed, its history, this Mac.
     func makeProblemReport() {
-        saveReport(failed: nil, session: selectedSession)
+        if let record = runs.lastFailedRecord, record.sessionID == selectedSession?.id {
+            saveReport(failed: record, session: selectedSession)
+        } else {
+            saveReport(failed: nil, session: selectedSession)
+        }
     }
 
     private func saveReport(failed record: RunRecord?, session: WGSSession?) {
@@ -71,7 +77,7 @@ extension AppModel {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = record == nil ? "GenACGT problem report.md" : "GenACGT error report.md"
         panel.canCreateDirectories = true
-        panel.message = "Saves the report as two files: the .md to read and the .json for a program."
+        panel.message = said("Saves the report as two files: the .md to read and the .json for a program.")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let base = url.deletingPathExtension()
         let markdown = base.appendingPathExtension("md")

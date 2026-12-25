@@ -11,7 +11,7 @@ extension Pipelines {
         case twentyThreeAndMeV5
         /// The same table, and zipped, as GEDmatch takes uploads.
         case gedmatch
-        /// Genotek's style: the chip's positions, every Y marker (yleaf's and YFull's), and the whole mitochondrion.
+        /// Genotek's style: the chip's positions, every Y marker of YFull's tree, and the whole mitochondrion.
         case panelVCF
         /// Every variant of the genome, for health reports (Gene2Rx and GenVue take GRCh37 or GRCh38), bgzipped and indexed.
         case genomeVCF
@@ -347,7 +347,7 @@ extension Pipelines {
                         let contigs = VCFExport.mainContigs(request.contigs)
                         let header = VCFExport.header(sample: sample, build: request.build?.title ?? "unknown", contigs: contigs,
                                                       source: "\(request.bam.lastPathComponent), panel \(request.manifestName) with Y and MT", kind: "panel VCF",
-                                                      sites: "the chip's positions (\(request.manifestName)); Y markers of yleaf (Erasmus MC, GPL-3.0) and of YFull's YTree (YFull, CC BY 4.0) placed by YBrowse (YSEQ); the mitochondrion on rCRS (NCBI)")
+                                                      sites: "the chip's positions (\(request.manifestName)); Y markers of YFull's YTree (YFull, CC BY 4.0) placed by YBrowse (YSEQ); the mitochondrion on rCRS (NCBI)")
                         // The panel VCF's lines: from the reads' pileup of the same positions (the depth chunks beside a gVCF, the
                         // calls themselves without one), written as they are read.
                         let lines = readsOnly ? callFiles : depthFiles
@@ -387,18 +387,13 @@ extension Pipelines {
                 try "*\t\(input.path)\t\(sample)\n".write(to: groups, atomically: true, encoding: .utf8)
                 let regions = genomeRegions(request.contigs)
                 guard !regions.isEmpty else { throw PipelineError.message("The file has none of the main chromosomes (1–22, X, Y, MT).") }
-                // As the validation against GIAB's HG002 calls (docs/VALIDATION.md): mpileup -q 20 -Q 20 | call -mv.
                 var pieces: [URL] = []
                 var chains: [CommandChain] = []
                 for (index, region) in regions.enumerated() {
                     let piece = work.appending(path: String(format: "\(name)_%04d.vcf.gz", index))
                     pieces.append(piece)
-                    chains.append(CommandChain([
-                        ToolCommand(tools.bcftools, ["mpileup", "-f", request.reference.fasta.path, "-r", region, "-G", groups.path,
-                                                     "-q", "20", "-Q", "20", "-d", "500", "-a", "FORMAT/AD,FORMAT/DP", "-Ou", input.path]),
-                        ToolCommand(tools.bcftools, ["call", "-m"] + genome.callArguments + ["--ploidy-file", ploidy.path, "-S", samples.path,
-                                                                                         "-Oz", "-o", piece.path]),
-                    ]))
+                    chains.append(genomePiece(genome, region: region, reference: request.reference.fasta, groups: groups, input: input,
+                                              ploidy: ploidy, samples: samples, piece: piece, tools: tools))
                 }
                 let total = chains.count
                 let assembly = request.assembly(for: genome)
@@ -449,6 +444,7 @@ extension Pipelines {
         var result = PipelinePlan(kind: .export, title: "Export " + outputs.map(\.runTitle).joined(separator: ", "), steps: steps, outputs: [],
                                   environment: tools.environment, workingDirectory: folders.results, logURL: log)
         result.reference = request.build?.rawValue
+        result.partials = outputs.map { exportOutput(request, $0, folders: folders) }.flatMap { [$0, URL(fileURLWithPath: $0.path + ".tbi")] }
         return result
     }
 }

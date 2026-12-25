@@ -10,7 +10,7 @@ import Testing
 
     private func status(_ name: String, _ contigs: [Contig]) -> ReferenceStatus {
         ReferenceStatus(fasta: URL(fileURLWithPath: "/tmp/refs/\(name)"), compression: .none, contigs: contigs,
-                        identity: BuildDetector.identify(contigs), hasFAI: true, hasBWAIndex: false, bwaIndexBytes: 0, hasDict: false)
+                        identity: BuildDetector.identify(contigs), hasFAI: true, hasMem4Index: false, hasDict: false)
     }
 
     /// GRCh38's main chromosomes (lengths as every GRCh38 has them), with chr names.

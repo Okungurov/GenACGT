@@ -34,7 +34,7 @@ enum DownloadSpeed {
 /// Downloads reference genomes into a folder, one at a time from a queue, then unpacks each to a FASTA and makes its .fai.
 /// Each comes from GenACGT's mirror first (the Zenodo record, `ReferenceDownload.mirror`) and from its own source when the
 /// mirror fails or is not published yet; whichever it came from, the FASTA must have the MD5 the list gives (`fastaMD5`),
-/// else it goes and the next place is tried. Settings › References shows every state on the genome's own row.
+/// else it goes and the next place is tried. Settings › Genomes shows every state on the genome's own row.
 @Observable
 final class ReferenceDownloader {
     enum State: Equatable {
@@ -217,6 +217,7 @@ final class ReferenceDownloader {
         let entry = job.entry.withMirror
         let fasta = job.folder.appending(path: entry.fileName)
         var failure: Error?
+        var inPlace = false
         states[entry.id] = .choosing
         var (places, measured) = await Self.fastestFirst(Self.places(entry))
         speeds[entry.id] = measured
@@ -234,15 +235,19 @@ final class ReferenceDownloader {
                 from[entry.id] = place.from
                 let got = try await download(entry, url: place.url, from: place.from, into: job.folder)
                 states[entry.id] = .unpacking
-                try await Self.place(got, packing: place.packing, as: fasta)
+                let part = try await Self.unpack(got, packing: place.packing, for: fasta)
+                // Checked before it takes the name: a wrong genome never replaces a file already there.
                 if let expected = entry.fastaMD5 {
                     states[entry.id] = .checking
-                    guard await Self.md5(fasta) == expected else {
-                        try? FileManager.default.removeItem(at: fasta)
+                    guard await Self.md5(part) == expected else {
+                        try? FileManager.default.removeItem(at: part)
                         throw DownloadError.differs(entry.fileName, place.from)
                     }
-                    FastaMD5.keep(fasta, expected)
                 }
+                try? FileManager.default.removeItem(at: fasta)
+                try FileManager.default.moveItem(at: part, to: fasta)
+                if let expected = entry.fastaMD5 { FastaMD5.keep(fasta, expected) }
+                inPlace = true
                 failure = nil
                 break
             } catch {
@@ -251,7 +256,8 @@ final class ReferenceDownloader {
         }
         progress[entry.id] = nil
         let parts = Self.places(entry).map { Self.part(entry, url: $0.url, in: job.folder) }
-        if cancelled {
+        // Stopped once the checked genome is in its place: it is whole, so it stays and is indexed and recorded as any other.
+        if cancelled, !inPlace {
             for part in parts {
                 try? FileManager.default.removeItem(at: part)
                 try? FileManager.default.removeItem(at: ChunkedDownload.piecesFile(part))
@@ -297,6 +303,8 @@ final class ReferenceDownloader {
             DownloadSpeed.note(bytes: InputScanner.size(target), since: began)
             return target
         }
+        // Stopped while the pieces found the server sends only the whole file: there is no task yet to cancel.
+        guard !cancelled else { throw CancellationError() }
         let temp: URL = try await withCheckedThrowingContinuation { continuation in
             let task = URLSession.shared.downloadTask(with: source) { url, response, error in
                 if let error { return continuation.resume(throwing: error) }
@@ -352,9 +360,13 @@ final class ReferenceDownloader {
         if let last = lastSample {
             let elapsed = now - last.time
             let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-            if seconds > 0 { let instant = Double(got - last.bytes) / seconds; rate = rate == 0 ? instant : 0.3 * instant + 0.7 * rate }
-        }
-        lastSample = (got, now, rate)
+            // Pieces side by side report within microseconds of each other: a speed over that is no speed (688 GB/s was shown).
+            if seconds > 0.2 {
+                let instant = Double(max(0, got - last.bytes)) / seconds
+                rate = rate == 0 ? instant : 0.3 * instant + 0.7 * rate
+                lastSample = (got, now, rate)
+            }
+        } else { lastSample = (got, now, 0) }
         states[id] = .downloading(min(1, Double(got) / Double(max(1, total))))
         progress[id] = Progress(received: got, total: total, rate: rate > 0 ? rate : nil)
     }
@@ -363,9 +375,10 @@ final class ReferenceDownloader {
     /// (1.5 GB on the M1, 25 November 2026), and the launch sweep removes it (`AppModel.sweepWorkFolders`).
     nonisolated static let untarPrefix = ".genacgt-untar-"
 
-    /// The download made into the FASTA: gzip unpacked, a plain FASTA moved, a tar archive's FASTA taken out; the download goes.
+    /// The download made into a FASTA under its .part name: gzip unpacked, a plain FASTA moved, a tar archive's FASTA taken
+    /// out; the download goes.
     @concurrent
-    private static func place(_ got: URL, packing: String, as fasta: URL) async throws {
+    private static func unpack(_ got: URL, packing: String, for fasta: URL) async throws -> URL {
         defer { try? FileManager.default.removeItem(at: got) }
         try FileManager.default.createDirectory(at: fasta.deletingLastPathComponent(), withIntermediateDirectories: true)
         let part = URL(fileURLWithPath: fasta.path + ".part")
@@ -400,8 +413,7 @@ final class ReferenceDownloader {
                 throw DownloadError.unpack(got.lastPathComponent)
             }
         }
-        try? FileManager.default.removeItem(at: fasta)
-        try FileManager.default.moveItem(at: part, to: fasta)
+        return part
     }
 
     /// The FASTA's .fai beside it: GenACGT's own copy when it has one that fits the file (`FaiStore`: at once), else

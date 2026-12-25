@@ -62,19 +62,14 @@ public struct AlignmentFileStatus: Sendable, Equatable {
 
     /// The index beside a file that is older than it, if any: the one whose fit is worth reading (`fits`).
     public static func olderIndex(of file: URL) -> URL? {
-        let fm = FileManager.default
-        guard let beside = [file.path + ".bai", file.path + ".crai", file.path + ".csi", file.deletingPathExtension().path + ".bai"]
-            .map(URL.init(fileURLWithPath:)).first(where: { fm.fileExists(atPath: $0.path) }),
+        guard let beside = indexes(beside: file).first,
               let fileDate = modified(file), let indexDate = modified(beside), indexDate < fileDate.addingTimeInterval(-60) else { return nil }
         return beside
     }
 
     /// The index samtools would use: one beside the file first, then GenACGT's cached one.
     public static func index(of file: URL, fits: Bool? = nil) -> Index {
-        let fm = FileManager.default
-        let beside = [file.path + ".bai", file.path + ".crai", file.path + ".csi", file.deletingPathExtension().path + ".bai"]
-            .map(URL.init(fileURLWithPath:)).first { fm.fileExists(atPath: $0.path) }
-        if let beside {
+        if let beside = indexes(beside: file).first {
             // Older than the file is only a date: a download that fetched the small index first (tellmeGen's .crai, an hour
             // before its CRAM). What tells is whether the index reaches the file's end; by date only when that can't be read.
             if let fileDate = modified(file), let indexDate = modified(beside), indexDate < fileDate.addingTimeInterval(-60),

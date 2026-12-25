@@ -18,7 +18,7 @@ download date to the day sequenced).
 |---|---|---|
 | Who | Person (stays on this Mac, never written into files), Lab, Kit ID, Sample | file and folder names; the lab's own sample number (Biocampus's 000006543210 is kit 654321); @RG; typed |
 | The test | Test (whole genome, low pass, chip, Big Y, Y/MT cut), Lab sent (FASTQ, BAM, CRAM), Lab's build, Lab's aligner, Reference | headers, @PG, file kinds |
-| Sequencing | Sequenced (date), Sequencer, Instrument ID, Platform, Run, Flow cells, Sequencing runs, Lanes, Library, Index, Read length, Read pairs, Q30, Coverage | read names; **the lab's lane files** (below); file sizes (an estimate until the lab's counts are read) |
+| Sequencing | Sequenced (date), Sequencer, Instrument ID, Platform, Run, Flow cells, Sequencing runs, Lanes, Library, Index, Read length, Read pairs, Q30, Coverage | read names; **the lab's lane files** (below); file sizes (an estimate until the lab's counts are read); Q30 also counted over every read of GenACGT's own build |
 | Measured | Coverage, Y coverage, Sex, Size, Quality (Source Health: 14 checks) | samtools statistics on the lab's BAM or CRAM |
 | Ancestry | Y haplogroup (YFull's tree, with its version), Y haplogroup on a chip, mtDNA haplogroup (YFull's MTree), Haplogroups read on / from | the Y markers' reads, kept (below); the mitochondrion's variants |
 | State | Cut out (a lab removed Y or MT) | reads |
@@ -76,7 +76,7 @@ run's, not the download's.
 - No account, no telemetry, no identifier of the Mac. The only network use is downloading public data (reference genomes,
   YFull's trees, ClinVar, PharmCAT, AlphaMissense, ready-built aligner indexes), checking the trees' versions, and once a
   week asking GitHub for GenACGT's newest release (one request, the app's version as its User-Agent; off in Settings ›
-  General).
+  General), which is then downloaded, with its signature, when GenACGT updates itself.
 - Every download and check goes to the server that holds it (GenACGT's mirror on Zenodo, NCBI, EBI, UCSC, the T2T
   Consortium's bucket on AWS, the NCI GDC, GitHub, Adoptium for PharmCAT's Java, the Python Package Index for Cyrius).
   Each of them sees the Mac's IP address and what was asked for, as any download does; none is told anything of a kit.

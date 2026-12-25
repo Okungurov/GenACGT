@@ -8,6 +8,8 @@ import SwiftUI
 struct UninstallSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    /// Set when Homebrew installed this copy: Uninstall then runs `brew uninstall` as its last step.
+    private let homebrew = HomebrewInstall.detect()
 
     /// Off by default: a reference with its indexes is about 16 GB, downloaded again in minutes, and on a 256 or 512 GB
     /// disk that matters (the person's choice, 22 November 2026).
@@ -17,7 +19,7 @@ struct UninstallSheet: View {
     @State private var keepOwnReferences = true
     @State private var keepSessions = true
     @State private var confirming = false
-    /// The same cache as Settings › Storage › Cache, so it can be cleared here too, before the app is removed.
+    /// The same cache as Settings › Advanced › Cache, so it can be cleared here too, before the app is removed.
     @State private var cache: [URL] = []
     @State private var cacheSize: Int64 = 0
     @State private var removing = false
@@ -50,7 +52,7 @@ struct UninstallSheet: View {
 
     private func refreshCache() {
         cache = Housekeeping.cacheItems(sessions: model.sessions, referenceFolder: model.sharedFolder(.reference),
-                                        indexDownloadGoing: model.indexDownloads.isWorking, referenceDownloadGoing: model.referenceDownloads.isWorking)
+                                        indexDownloadGoing: model.indexDownloads.isWorking, referenceDownloadGoing: model.referenceDownloads.isWorking, cutOffBuilds: true)
         cacheSize = Housekeeping.size(of: cache)
     }
 
@@ -63,17 +65,20 @@ struct UninstallSheet: View {
                             Label(line, systemImage: "folder.badge.questionmark")
                         }
                     } header: {
-                        Text("Outside GenACGT’s own folder")
-                    } footer: {
+                        Heading("Outside GenACGT’s own folder")
+                    } note: {
                         Text("Uninstall does not remove a folder you chose yourself: what is in it stays. Only what GenACGT downloaded there goes, with the switches below.")
                     }
                 }
                 Section {
                     Label("The app itself, removed for good, not moved to the Trash", systemImage: "app.badge")
+                    if homebrew != nil {
+                        Label("Homebrew’s record of this copy (brew uninstall), so brew list stops naming GenACGT", systemImage: "shippingbox")
+                    }
                     Label("Settings, window state, and crash reports", systemImage: "gearshape")
                     Label("Caches, temporary work, and leftovers of cancelled runs", systemImage: "trash")
                     LabeledContent("Temporary files") {
-                        Text(cache.isEmpty ? "None" : "\(cacheSize.formatted(.byteCount(style: .file))) in \(cache.count) \(cache.count == 1 ? "item" : "items")")
+                        Text(cacheSize == 0 ? "None" : "\(cacheSize.formatted(.byteCount(style: .file))) in \(cache.count) \(cache.count == 1 ? "item" : "items")" as String)
                             .foregroundStyle(.secondary)
                     }
                     Button("Clear Cache Now") {
@@ -83,16 +88,16 @@ struct UninstallSheet: View {
                     .disabled(cache.isEmpty || model.runs.isRunning)
                     .help(model.runs.isRunning ? "Wait for the run to finish" : "Delete leftovers of cancelled runs and the app’s caches now")
                     .onAppear { refreshCache() }
-                    Label("Downloaded trees and health data (YFull, ClinVar, PharmCAT, AlphaMissense, Cyrius): \(downloadedBytes.formatted(.byteCount(style: .file))), downloaded again when needed", systemImage: "arrow.down.circle")
+                    Label("Downloaded trees and health data (YFull, ClinVar, PharmCAT, AlphaMissense, Cyrius)\(downloadedBytes == 0 ? ": none here" : ": \(downloadedBytes.formatted(.byteCount(style: .file))), downloaded again when needed")", systemImage: "arrow.down.circle")
                 } header: {
-                    Text("Always removed")
-                } footer: {
+                    Heading("Always removed")
+                } note: {
                     Text("Your kits’ files are never touched: the lab’s FASTQ, BAM, and CRAM, and everything GenACGT made from them (FASTQ, BAM, CRAM, VCF, raw data) stay where they are.")
                 }
                 Section {
                     Toggle(isOn: $keepSessions) {
                         Text("Keep the kits database")
-                        Text("Every kit’s card, haplogroups, health results, and history stay, also for kits whose files are deleted or on a disk that is not connected: a new install opens them and goes on updating them on new trees. \(model.sessions.count) \(model.sessions.count == 1 ? "session" : "sessions") with their folders, kit facts, files, and runs: \(Housekeeping.sessionDatabaseBytes.formatted(.byteCount(style: .file))) in \((Store.url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath). Installing GenACGT again opens them.")
+                        Text("Every kit’s card, haplogroups, health results, and history stay, also for kits whose files are deleted or on a disk that is not connected: a new install opens them and goes on updating them on new trees. \(model.sessions.count) \(model.sessions.count == 1 ? "session" : "sessions") with their folders, kit facts, files, and runs: \(Housekeeping.sessionDatabaseBytes.formatted(.byteCount(style: .file))) in \((Store.url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath). Installing GenACGT again opens them." as String)
                     }
                     Toggle(isOn: $keepReferences) {
                         Text("Keep the reference genomes GenACGT downloaded")
@@ -110,7 +115,7 @@ struct UninstallSheet: View {
                     }
                     .disabled(ownReferences.isEmpty)
                 } header: {
-                    Text("Keep")
+                    Heading("Keep")
                 }
             }
             .formStyle(.grouped)
@@ -119,7 +124,7 @@ struct UninstallSheet: View {
             HStack {
                 if removing {
                     ProgressView().controlSize(.small)
-                    Text("Removing GenACGT… it quits when this is done.").font(.callout).foregroundStyle(.secondary)
+                    Text("Removing GenACGT… it quits when this is done.").font(.own(.callout)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }

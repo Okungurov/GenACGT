@@ -38,9 +38,12 @@ libdeflate 1.27 (built into htslib, so into samtools and bcftools, and into GenA
     MIT. libdeflate-MIT.txt.
     htslib compresses and inflates every BAM, CRAM, and VCF block through it, and so does GenACGT where it reads BGZF
     or packs what its database keeps (faster than zlib, the same data).
-bwa 0.7.19 (bwa mem)
-    Heng Li and others. https://github.com/lh3/bwa
-    GPL-3.0. bwa-COPYING-GPL-3.0.txt.
+bwa-mem4 4.5.0 (commit a7d3129, with GenACGT's changes: scripts/patches/bwa-mem4-4.5.0.patch)
+    Benjamin Demaille. https://github.com/IPNP-BIPN/bwa-mem4
+    MIT. bwa-mem4-LICENSE.txt, with the notices of the works it derives from: BWA-MEM2 (Intel Corporation, Heng Li)
+    and BWA-MEM3 (Fulcrum Genomics, Nils Homer). The Rust crates and C libraries in it: bwa-mem4-THIRD-PARTY.txt.
+    GenACGT's changes carry BAM and fixmate code of samtools-rs (George Gaál; Genome Research Ltd.), MIT.
+    It gives bwa mem's records. bwa itself (Heng Li, GPL-3.0) went with GenACGT until 26.4 and is no longer in it.
     Cite: Li H, Durbin R. Fast and accurate short read alignment with Burrows-Wheeler transform. Bioinformatics
     25(14):1754-1760 (2009). https://doi.org/10.1093/bioinformatics/btp324
     Li H. Aligning sequence reads, clone sequences and assembly contigs with BWA-MEM. arXiv:1303.3997 (2013).
@@ -51,13 +54,26 @@ minibwa 0.7-r429 (commit 18bd00aaa868529c9dc5357a59d767d17d5da44a)
     Cite: Li H, Homer N. Fast genomic read alignment with minibwa. arXiv:2606.15357 (2026).
     https://arxiv.org/abs/2606.15357
     It carries, as its own source includes them:
-      bwtgen      Wong Chi Kwong, 2004                          GPL-2.0-or-later      GPL-2.0.txt
-      QSufSort    N. Jesper Larsson, 1999 (the algorithm with   its own notice (HPND) QSufSort-NOTICE.txt
-                  Kunihiko Sadakane; changed by Wong Chi Kwong, 2004)
       libsais     Ilya Grebnov, https://github.com/IlyaGrebnov/libsais          Apache-2.0  Apache-2.0.txt
       mimalloc    Microsoft Corporation, Daan Leijen, https://github.com/microsoft/mimalloc  MIT  mimalloc-LICENSE.txt
-    minibwa is built with bwtgen (its default, for `index -l`), so the binary as a whole is distributed under the
-    GPL, version 3 (bwtgen allows any later version; Apache-2.0 fits GPL-3).
+    It is built with gpl=0: without bwtgen (GPL) and QSufSort, which its source can add for `index -l`.
+samtools-rs 0.2.3 (commit 8423fa9fdd5af13cbd7b2e62dc927ced37a632f9; in BundledResources/samtools-rs; it runs
+every samtools, bcftools and minibwa map command unless turned off in Developer › Bundled Tools, and builds every
+minibwa index)
+    George Gaál. https://github.com/gecube/samtools-rs/releases/tag/v0.2.3
+    MIT. samtools-rs-LICENSE.txt.
+    A Rust port of samtools, bcftools and minibwa; THIRD_PARTY_NOTICES.md beside it in the app names the C files it is
+    derived from, with their authors' notices:
+      samtools, bcftools 1.25, htslib   Genome Research Ltd., the Broad Institute and others
+                  MIT; 3-Clause BSD (htslib's header.c, its CRAM code, htscodecs); public domain (the rANS states, the range coder)
+                  samtools-LICENSE.txt, bcftools-LICENSE.txt, htslib-LICENSE.txt
+      minibwa r429, parts of libsais    Heng Li, Nils Homer; Ilya Grebnov
+                  MIT, minibwa-LICENSE.txt; Apache-2.0, Apache-2.0.txt
+    minibwa's GPL part, bwtgen, is not in it, nor QSufSort: its `index -l` is a builder of its own.
+    Compiled into it: noodles (Michael Macias; MIT), libdeflate 1.27 (MIT) through the libdeflater crate (Apache-2.0), and
+    other Rust crates (MIT, Apache-2.0, Zlib, Unlicense). THIRD_PARTY_LICENSES.txt beside it in the app has every text.
+     Its minibwa is built with GenACGT's changes, under the same MIT licence: samtools-rs-0.2.3-minibwa.patch beside it in
+     the app. The output is the same.
 
 The tools load only libraries macOS itself provides (zlib, bzip2, liblzma, ncurses), so no library is carried
 (libdeflate is linked into them, not loaded).
@@ -67,16 +83,9 @@ htslib is built without libcurl: the tools reach no network.
 Data in GenACGT.app (Contents/Resources/BundledResources)
 ---------------------------------------------------------
 
-yleaf 2.2 marker lists and prediction tables, WGS Extract's edition (haplogroups/yleaf)
-    Arwin Ralf, Diego Montiel González, Kaiyin Zhong, Manfred Kayser (Erasmus MC, Rotterdam), on ISOGG's Y-DNA
-    tree (https://isogg.org/tree/); as WGS Extract ships them (Randy Harr). https://github.com/genid/Yleaf
-    GPL-3.0. haplogroups/yleaf/LICENSE.txt.
-    Cite: Ralf A, Montiel González D, Zhong K, Kayser M. Yleaf: software for human Y-chromosomal haplogroup
-    inference from next-generation sequencing data. Mol Biol Evol 35(5):1291-1294 (2018).
-    https://doi.org/10.1093/molbev/msy032
 23andMe v5 SNP template (manifests/23andMe_v5_GRCh37.tsv.gz)
-    From WGS Extract (Randy Harr; begun by City Farmer), https://wgsextract.github.io. GPL-3.0. Changed: only rsID,
-    chromosome, and position are kept (scripts/build_manifest.sh); no genotype is in it.
+    The SNP list of a 23andMe v5 raw data file of the author's own: rsID, chromosome, and position alone
+    (scripts/build_manifest.sh); no genotype is in it.
 YFull YTree (haplogroups/yfull/current_tree.json) and MTree (haplogroups/current_mtree.json)
     YFull, https://www.yfull.com; https://github.com/YFullTeam/YTree and https://github.com/YFullTeam/MTree.
     CC BY 4.0, https://creativecommons.org/licenses/by/4.0/. Shipped as YFull publishes them; newer ones are
@@ -95,7 +104,7 @@ liftOver chains: hg19 to hg38 (liftover/hg19ToHg38.over.chain.gz), hg38 to hg19 
     Acids Res 34:D590-D598 (2006). https://doi.org/10.1093/nar/gkj144
 GRCh38 to T2T-CHM13 v2.0 chain (haplogroups/grch38-chm13v2.chain.gz)
     Telomere-to-Telomere Consortium, https://github.com/marbl/CHM13. Released to the public domain (CC0); the
-    consortium asks to be acknowledged and cited. Shipped gzipped, as WGS Extract ships it.
+    consortium asks to be acknowledged and cited. Shipped gzipped.
     Cite: Nurk S, Koren S, Rhie A, et al. The complete sequence of a human genome. Science 376(6588):44-53 (2022).
     https://doi.org/10.1126/science.abj6987
 PhyloTree 17, rCRS-oriented (haplogroups/phylotree17)
@@ -106,6 +115,11 @@ PhyloTree 17, rCRS-oriented (haplogroups/phylotree17)
     Ser 5:e392-e394 (2015). https://doi.org/10.1016/j.fsigss.2015.09.155
     van Oven M, Kayser M. Updated comprehensive phylogenetic tree of global human mitochondrial DNA variation. Hum
     Mutat 30(2):E386-E394 (2009). https://doi.org/10.1002/humu.20921
+SNPs that tell one person's DNA from another's (people/sites.tsv.gz)
+    A part of somalier's site list, Brent Pedersen, https://github.com/brentp/somalier: 2,379 of its SNPs, those chips
+    read too, placed on GRCh37, GRCh38 and T2T. MIT License, Copyright (c) 2020 Brent Pedersen; somalier-MIT.txt.
+    Cite: Pedersen BS, Bhetariya PJ, Brown J, et al. Somalier: rapid relatedness estimation for cancer and germline
+    studies using efficient genome sketches. Genome Med 12:62 (2020). https://doi.org/10.1186/s13073-020-00761-2
 rCRS, the mitochondrion's reference (haplogroups/rCRS.fa)
     NCBI NC_012920.1, https://www.ncbi.nlm.nih.gov/nuccore/NC_012920.1. Public domain.
     Cite: Andrews RM, Kubacka I, Chinnery PF, et al. Reanalysis and revision of the Cambridge reference sequence
@@ -124,8 +138,12 @@ Fonts in GenACGT.app
 Jost Light (BundledResources/fonts/Jost-Light.otf)
     Owen Earl, indestructible type* (The Jost Project Authors), https://indestructibletype.com/Jost.html,
     https://github.com/indestructible-type/Jost, a geometric sans in the spirit of Futura. SIL Open Font License
-    1.1, Jost-OFL.txt. Shipped unchanged (commit 35f141c); GenACGT writes its name with it (the About panel, the
-    health report PDF's title, the README's heading).
+    1.1, Jost-OFL.txt. Shipped unchanged (commit 35f141c); GenACGT writes its name and large titles with it.
+
+Jost GenACGT Regular, Medium (BundledResources/fonts/JostGenACGT-*.ttf)
+    Made from Jost by the same authors, SIL Open Font License 1.1, Jost-OFL.txt; the changed font stays under the same
+    licence. Changed by GenACGT: one weight per file, the line's height (ascent, descent, gap), and the name. The letters
+    are unchanged. tools/make_jost.py makes them from https://github.com/google/fonts/tree/main/ofl/jost
 
 
 Downloaded by the app when the person asks (not shipped; each keeps its licence)
@@ -171,7 +189,8 @@ PharmCAT 3.4
     Whirl-Carrillo M, Huddart R, Gong L, et al. An evidence-based framework for evaluating pharmacogenomics
     knowledge for personalized medicine. Clin Pharmacol Ther 110(3):563-572 (2021). https://doi.org/10.1002/cpt.2350
 Cyrius 1.1.1 (pip, into GenACGT's own Python)
-    Xiao Chen and colleagues, Illumina, https://github.com/Illumina/Cyrius. GPL-3.0.
+    Xiao Chen and colleagues, Illumina, https://github.com/Illumina/Cyrius. PolyForm Strict License 1.0.0:
+    noncommercial use; not distributed with GenACGT, downloaded from PyPI when the person presses Install.
     Cite: Chen X, Shen F, Gonzaludo N, et al. Cyrius: accurate CYP2D6 genotyping using whole-genome sequencing
     data. Pharmacogenomics J 21:251-261 (2021). https://doi.org/10.1038/s41397-020-00205-5
   and what pip installs with it (pysam, numpy, scipy, statsmodels and their dependencies, from https://pypi.org):

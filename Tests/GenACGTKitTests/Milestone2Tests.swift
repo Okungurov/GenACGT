@@ -205,7 +205,7 @@ struct GuardianTests {
     func reference(_ build: [String: Int], chr: Bool, fai: Bool = true, bwa: Bool = true) -> ReferenceStatus {
         let list = contigs(build, chr: chr)
         return ReferenceStatus(fasta: URL(fileURLWithPath: "/ref/genome.fa"), compression: .none, contigs: list,
-                               identity: BuildDetector.identify(list), hasFAI: fai, hasBWAIndex: bwa, bwaIndexBytes: 0, hasDict: false)
+                               identity: BuildDetector.identify(list), hasFAI: fai, hasMem4Index: bwa, hasDict: false)
     }
 
     func bam(_ build: [String: Int], chr: Bool) -> BAMForensics {
@@ -242,14 +242,14 @@ struct GuardianTests {
         func status(_ name: String, alt: Bool, bwa: Bool = false) -> ReferenceStatus {
             let list = contigs(b38, chr: true) + (alt ? [Contig(name: "chr1_KI270762v1_alt", length: 354_444)] : [])
             return ReferenceStatus(fasta: folder.appending(path: name), compression: .none, contigs: list,
-                                   identity: BuildDetector.identify(list), hasFAI: true, hasBWAIndex: bwa, bwaIndexBytes: 0, hasDict: false)
+                                   identity: BuildDetector.identify(list), hasFAI: true, hasMem4Index: bwa, hasDict: false)
         }
         let full = status("GRCh38_full_analysis_set.fa", alt: true, bwa: true)
         let noALT = status("GCA_000001405.15_GRCh38_no_alt_analysis_set.fna", alt: false)
         #expect(ReferenceGuardian.reference(for: .grch38, among: [full, noALT])?.fasta == noALT.fasta)
         #expect(ReferenceGuardian.reference(for: .grch38, among: [full, noALT], engine: .minibwa)?.fasta == noALT.fasta)
         // GenACGT's own GRCh38 before another with its index ready (30 November 2026: one reference for a kit's BAM and its
-        // CRAM); its index is downloaded or built. bwa mem too, though it could take the ALT set.
+        // CRAM); its index is downloaded or built. bwa-mem4 too, though it could take the ALT set.
         #expect(ReferenceGuardian.reference(for: .grch38, among: [noALT, full], engine: .bwaMem)?.fasta == noALT.fasta)
         let copy = status("hg38.fa", alt: false)
         for suffix in [".mbw", ".l2b"] { try Data().write(to: URL(fileURLWithPath: copy.fasta.path + suffix)) }
@@ -263,7 +263,7 @@ struct GuardianTests {
 
     @Test func missingIndexesAreFixable() {
         let findings = ReferenceGuardian.check(reference: reference(b38, chr: true, fai: false, bwa: false), for: .align)
-        #expect(findings.filter { $0.level == .fixable }.map(\.title) == ["No FASTA index (.fai)", "No BWA index"])
+        #expect(findings.filter { $0.level == .fixable }.map(\.title) == ["No FASTA index (.fai)", "No minibwa index"])
         #expect(ReferenceGuardian.check(reference: nil, for: .align).first?.level == .blocking)
         #expect(ReferenceGuardian.check(reference: nil, for: .prepare).isEmpty)
     }
@@ -478,7 +478,8 @@ private func bundledTools() -> ToolSet? {
         try await Task.sleep(for: .milliseconds(300))
         await runner.stop(because: "The run's folder is gone: /Volumes/X/kit.")
         #expect(await outcome == .stopped("The run's folder is gone: /Volumes/X/kit."))
-        #expect(Date.now.timeIntervalSince(started) < 10)
+        // Well before the tool's own 30 s; beside the whole suite on an M1 the stop itself took over 10 (23 December 2026).
+        #expect(Date.now.timeIntervalSince(started) < 25)
     }
 }
 
@@ -805,6 +806,7 @@ struct EndToEndTests {
         var partsRequest = Pipelines.AlignRequest(source: .bam(nodupBAM.url, size: InputScanner.size(nodupBAM.url)), reference: reference, engine: .bwaMem,
                                                   markDuplicates: true, stage: .bam37, assembly: "GRCh37", kit: kit)
         partsRequest.unpackParts = 4
+        partsRequest.streamsParts = false  // the parts on disk on every Mac; streamed ones are StreamPartsTests'
         // What the lab sent goes in once: the card, its facts, the lab's header, one read group with CN and DT.
         var dated = card
         dated.replace(.testDate, "2026-07-11", source: "the lab’s lane file E250041223_L01.txt")
@@ -821,7 +823,7 @@ struct EndToEndTests {
         #expect(groups.first?.contains("\tCN:Dante Labs") == true && groups.first?.contains("\tDT:2026-07-11") == true, "\(groups)")
         let comments = partsHeader.filter { $0.hasPrefix("@CO\t") }
         #expect(comments.count == Set(comments).count, "each @CO line once: \(comments.count) lines, \(Set(comments).count) different")
-        #expect(comments.contains { $0.hasPrefix("@CO\tGenACGT-LabHeader: @PG ID:bwa") }, "the source's own header carried")
+        #expect(!comments.contains { $0.hasPrefix("@CO\tGenACGT-Earlier:") || $0.hasPrefix("@CO\tGenACGT-LabHeader:") }, "the source is GenACGT's own build: its header is no lab's")
         #expect(comments.contains { $0.hasPrefix("@CO\tGenACGT-Fact: testDate = 2026-07-11") })
         // No lab file to read: the lines the database kept for the kit are carried instead.
         partsRequest.labHeaderSource = nil
@@ -1214,13 +1216,14 @@ struct NamingTests {
 struct EngineTests {
     func tools(minibwa: Bool = true) -> ToolSet {
         let u = URL(fileURLWithPath: "/x")
-        return ToolSet(samtools: u, bcftools: u, bwa: u, minibwa: minibwa ? u : nil, environment: [:])
+        return ToolSet(samtools: u, bcftools: u, mem4: u, minibwa: minibwa ? u : nil, environment: [:])
     }
 
-    @Test func everyBuildUsesMinibwaAndYFullsFileBWAMem() {
-        #expect(AlignerChoice.pick(minibwaBundled: tools().has(.minibwa)) == .minibwa)
+    @Test func minibwaBuildsEveryGenomeButT2TAndYFullsFile() {
+        for build in [GenomeBuild.grch37, .grch38, nil] { #expect(AlignerChoice.pick(for: build, minibwaBundled: tools().has(.minibwa)) == .minibwa) }
+        #expect(AlignerChoice.pick(for: .t2t, minibwaBundled: true) == .bwaMem)
         // Without minibwa in the bundle: bwa mem.
-        #expect(AlignerChoice.pick(minibwaBundled: tools(minibwa: false).has(.minibwa)) == .bwaMem)
+        #expect(AlignerChoice.pick(for: .grch38, minibwaBundled: tools(minibwa: false).has(.minibwa)) == .bwaMem)
         #expect(AlignerChoice.yfullEngine == .bwaMem)
     }
 
@@ -1234,16 +1237,17 @@ struct EngineTests {
     /// Build BAM's choice: every aligner with why it can't run here; a choice that can't run falls back to GenACGT's pick.
     @Test func aChosenAlignerIsHeldToWhatThisMacCanRun() {
         // Two aligners, GenACGT's pick first.
-        let both = AlignerChoice.options(minibwaBundled: true)
+        let both = AlignerChoice.options(for: .grch38, minibwaBundled: true)
         #expect(both.map(\.engine) == [.minibwa, .bwaMem])
         #expect(both[0].isDefault && both[0].isAvailable && both[1].isAvailable && !both[1].isDefault)
-        let without = AlignerChoice.options(minibwaBundled: false)
+        #expect(AlignerChoice.options(for: .t2t, minibwaBundled: true).map(\.engine) == [.bwaMem, .minibwa])
+        let without = AlignerChoice.options(for: .grch38, minibwaBundled: false)
         #expect(without.map(\.engine) == [.bwaMem, .minibwa])
         #expect(without.first { $0.engine == .minibwa }?.unavailable == "minibwa is not bundled with this copy of GenACGT.")
         // A choice that can run is kept; one that can't gives way to GenACGT's pick.
-        #expect(AlignerChoice.resolve(.bwaMem, minibwaBundled: true) == .bwaMem)
-        #expect(AlignerChoice.resolve(nil, minibwaBundled: true) == .minibwa)
-        #expect(AlignerChoice.resolve(.minibwa, minibwaBundled: false) == .bwaMem)
+        #expect(AlignerChoice.resolve(.bwaMem, for: .grch38, minibwaBundled: true) == .bwaMem)
+        #expect(AlignerChoice.resolve(nil, for: .grch38, minibwaBundled: true) == .minibwa)
+        #expect(AlignerChoice.resolve(.minibwa, for: .grch38, minibwaBundled: false) == .bwaMem)
         // An aligner GenACGT no longer knows (bwa-mem2, kept as a choice by an older version) is no choice at all.
         #expect(AlignerEngine(rawValue: "bwaMem2") == nil)
     }
@@ -1322,7 +1326,7 @@ struct BuildTimeTests {
     let m5 = HardwareProfile(chip: "Apple M5 Pro", model: "Mac",
                              clusters: [.init(name: "Super", cores: 6), .init(name: "Performance", cores: 12)], physicalMemory: 24 << 30)
 
-    func run(_ chip: String = "Apple M5 Pro", engine: AlignerEngine = .bwaMem, target: String = "T2T", source: String = "fastq",
+    func run(_ chip: String = "Apple M5 Pro", engine: AlignerEngine = .minibwa, target: String = "T2T", source: String = "fastq",
              threads: Int = 17, gbp: Double = 100, hours: Double = 5) -> SpeedRun {
         SpeedRun(chip: chip, totalCores: 18, memoryGB: 24, engine: engine, target: target, source: source,
                  threads: threads, gigabases: gbp, seconds: hours * 3600)
@@ -1337,24 +1341,24 @@ struct BuildTimeTests {
     }
 
     @Test func aMeasuredRunIsRecalled() {
-        let e = SpeedBook.estimate(gigabases: 100, engine: .bwaMem, target: "T2T", source: "fastq", threads: 17, profile: m5, local: [run()], bundled: [])
+        let e = SpeedBook.estimate(gigabases: 100, engine: .minibwa, target: "T2T", source: "fastq", threads: 17, profile: m5, local: [run()], bundled: [])
         #expect(e.basis == .thisMac(runs: 1) && abs(e.seconds - 5 * 3600) < 1)
         // Half the gigabases, half the time.
-        let half = SpeedBook.estimate(gigabases: 50, engine: .bwaMem, target: "T2T", source: "fastq", threads: 17, profile: m5, local: [run()], bundled: [])
+        let half = SpeedBook.estimate(gigabases: 50, engine: .minibwa, target: "T2T", source: "fastq", threads: 17, profile: m5, local: [run()], bundled: [])
         #expect(abs(half.seconds - 2.5 * 3600) < 1)
     }
 
     @Test func theBundledBookServesTheSameChipOnly() {
         let shipped = [run(hours: 4)]
-        let friend = SpeedBook.estimate(gigabases: 100, engine: .bwaMem, target: "T2T", source: "fastq", threads: 17, profile: m5, local: [], bundled: shipped)
+        let friend = SpeedBook.estimate(gigabases: 100, engine: .minibwa, target: "T2T", source: "fastq", threads: 17, profile: m5, local: [], bundled: shipped)
         #expect(friend.basis == .sameChip(chip: "Apple M5 Pro", runs: 1) && abs(friend.seconds - 4 * 3600) < 1)
         // This Mac's own runs win over the shipped ones.
-        let own = SpeedBook.estimate(gigabases: 100, engine: .bwaMem, target: "T2T", source: "fastq", threads: 17, profile: m5, local: [run(hours: 6)], bundled: shipped)
+        let own = SpeedBook.estimate(gigabases: 100, engine: .minibwa, target: "T2T", source: "fastq", threads: 17, profile: m5, local: [run(hours: 6)], bundled: shipped)
         #expect(own.basis == .thisMac(runs: 1) && abs(own.seconds - 6 * 3600) < 1)
         // Another chip's runs are carried here by its cores' speed: an M1 Pro's 5 h on 10 threads is far less on an M5 Pro's 17.
-        let m1Run = SpeedRun(chip: "Apple M1 Pro", totalCores: 10, memoryGB: 16, engine: .bwaMem, target: "T2T", source: "fastq",
+        let m1Run = SpeedRun(chip: "Apple M1 Pro", totalCores: 10, memoryGB: 16, engine: .minibwa, target: "T2T", source: "fastq",
                              threads: 10, gigabases: 100, seconds: 5 * 3600)
-        let other = SpeedBook.estimate(gigabases: 100, engine: .bwaMem, target: "T2T", source: "fastq", threads: 17, profile: m5, local: [], bundled: [m1Run])
+        let other = SpeedBook.estimate(gigabases: 100, engine: .minibwa, target: "T2T", source: "fastq", threads: 17, profile: m5, local: [], bundled: [m1Run])
         #expect(other.basis == .otherMacs(runs: 1, calibrated: 0))
         #expect(other.seconds < 2.5 * 3600 && other.seconds > 1.5 * 3600)
     }
@@ -1421,7 +1425,7 @@ struct BuildTimeTests {
 
     @Test func learnedStepRatesComeFromTheSameTargetAndSource() {
         func timed(_ target: String) -> SpeedRun {
-            SpeedRun(chip: "Apple M5 Pro", totalCores: 18, memoryGB: 48, engine: .bwaMem, target: target, source: "fastq",
+            SpeedRun(chip: "Apple M5 Pro", totalCores: 18, memoryGB: 48, engine: .minibwa, target: target, source: "fastq",
                      threads: 17, gigabases: 100, seconds: 3600,
                      steps: [.init(title: "Sort", weight: 40, seconds: 400), .init(title: "Index", weight: 8, seconds: 50)])
         }
@@ -1480,7 +1484,7 @@ struct BuildTimeTests {
     #expect(!KitCard.isPlaceholder(.init(key: .kitID, value: "ez1234", source: "file name")))
     // Biocampus pads its kit number: zeros, the kit, a 0.
     #expect(KitCard.biocampusKit(sample: "000001234560") == "123456" && KitCard.biocampusKit(sample: "000001111110") == "111111")
-    #expect(KitCard.biocampusKit(sample: "41250510100478") == nil && KitCard.biocampusKit(sample: "000001234561") == nil)
+    #expect(KitCard.biocampusKit(sample: "12345678901234") == nil && KitCard.biocampusKit(sample: "000001234561") == nil)
     #expect(KitCard.lab(forKitID: "GFX04567") == nil && KitCard.lab(forKitID: "TSAD88") == nil && KitCard.lab(forKitID: "WGSE") == nil)
     // "Lab" is what GenACGT writes when the lab is unknown: no lab, also inside a card it embedded in a BAM.
     #expect(KitCard.isPlaceholder(.init(key: .lab, value: "Lab", source: "@RG CN")))
@@ -1612,7 +1616,7 @@ struct BuildTimeTests {
         #expect(report.checks.first { $0.id == "coverage" }?.verdict == .poor)
         #expect(report.checks.first { $0.id == "duplicates" }?.verdict == .poor)
         #expect(report.uses.first { $0.title == "Health reports" }?.verdict == .poor)
-        #expect(!report.uses.contains { $0.title == "YFull" })
+        #expect(!report.uses.contains { $0.title == "Haplogroup Data" })
         #expect(report.checks.first { $0.id == "md5" }?.verdict == .unknown)
     }
 
@@ -1656,8 +1660,8 @@ struct BuildTimeTests {
 
 @Test func deletionsCountAgainstAYBase() {
     // 9 reads with a deletion over the site and one A: A at 10%, not a call.
-    let calls = Pileup.parse("chrY\t100\tC\t10\t*********A\tIIIIIIIIII\n")
-    #expect(calls[100]?.informative == 1 && calls[100]?.called?.share == 0.1)
+    let call = YPicture.parse("chrY\t100\tC\t10\t*********A\tIIIIIIIIII")?.call
+    #expect(call?.informative == 1 && call?.called?.share == 0.1)
 }
 
 @Suite struct YFullRecurrentTests {
@@ -1675,39 +1679,21 @@ struct BuildTimeTests {
     }
 }
 
-@Suite struct YFullAnchorTests {
-    /// root > IJK > (IJ, K > N > N-L708): X reads on Y's X-transposed region read derived for IJ in an N man.
-    @Test func theWalkStaysInYleafsClade() {
-        func node(_ id: String, _ children: [Int], _ parent: Int?) -> YFullTree.Node {
-            YFullTree.Node(id: id, groups: [[id]], children: children, parent: parent, formed: nil, tmrca: nil)
-        }
-        let tree = YFullTree(nodes: [node("A0-T", [1], nil), node("IJK", [2, 3], 0), node("IJ", [], 1), node("K", [4], 1),
-                                     node("N", [5], 3), node("N-L708", [], 4)])
-        let counts: [Int: (d: Int, a: Int)] = [2: (22, 9), 4: (0, 0), 5: (2, 0)]
-        let free = YFullPredictor.predict(tree: tree, counts: counts, version: "t")
-        #expect(free?.branch == "IJ")
-        let anchored = YFullPredictor.predict(tree: tree, counts: counts, version: "t", from: 4)
-        #expect(anchored?.branch == "N-L708")
-        #expect(anchored?.path == ["IJK", "K", "N", "N-L708"])
-        #expect(YFullPredictor.predict(tree: tree, counts: counts, version: "t", anchor: 5)?.branch == "N-L708")
-    }
-
-    /// root > R > (R-YP420, R-Y2902 > R-Y286226): yleaf's deepest SNP is one damaged read on YP420 (X000001, ancient DNA);
-    /// the free walk stays inside R on the branch the reads carry, so yleaf's branch does not move it.
-    @Test func aWalkInsideYleafsCladeStands() {
+@Suite struct YFullWalkTests {
+    /// root > R > (R-YP420, R-Y2902 > R-Y286226): one damaged read on YP420 (X000001, ancient DNA) does not turn the walk from
+    /// the branch the reads carry; and the counts kept in the database give the same walk.
+    @Test func oneDamagedReadDoesNotTurnTheWalk() {
         func node(_ id: String, _ children: [Int], _ parent: Int?) -> YFullTree.Node {
             YFullTree.Node(id: id, groups: [[id]], children: children, parent: parent, formed: nil, tmrca: nil)
         }
         let tree = YFullTree(nodes: [node("A0-T", [1], nil), node("R", [2, 3], 0), node("R-YP420", [], 1), node("R-Y2902", [4], 1),
                                      node("R-Y286226", [], 3)])
         let counts: [Int: (d: Int, a: Int)] = [1: (30, 0), 2: (1, 0), 3: (12, 0), 4: (2, 0)]
-        #expect(YFullPredictor.predict(tree: tree, counts: counts, version: "t", anchor: 2)?.branch == "R-Y286226")
+        #expect(YFullPredictor.predict(tree: tree, counts: counts, version: "t")?.branch == "R-Y286226")
         #expect(YFullPredictor.replay(tree: tree, states: ["R": [30, 0], "R-YP420": [1, 0], "R-Y2902": [12, 0], "R-Y286226": [2, 0]],
-                                      anchor: "R-YP420", version: "t")?.branch == "R-Y286226")
-        // A walk that stops above yleaf's branch on its line goes on to it (Strelka's O-F2137 under O-A9459).
-        let short: [Int: (d: Int, a: Int)] = [1: (30, 0), 3: (2, 2)]
-        #expect(YFullPredictor.predict(tree: tree, counts: short, version: "t")?.branch == "R")
-        #expect(YFullPredictor.predict(tree: tree, counts: short, version: "t", anchor: 4)?.branch == "R-Y286226")
+                                      version: "t")?.branch == "R-Y286226")
+        // As many SNPs against a branch as for it: the walk stops above it.
+        #expect(YFullPredictor.predict(tree: tree, counts: [1: (30, 0), 3: (2, 2)], version: "t")?.branch == "R")
     }
 
     /// The help says where GRCh38's reading alone parts from the merged T2T call: higher, deeper, or another line.
@@ -1820,7 +1806,7 @@ struct BuildTimeTests {
 
 @Test func aChipGetsTheChecksAGenomeGets() {
     var s = ChipTest.Summary(snps: 609_346, called: 606_484, yCalled: 1_900, ySites: 2_000, xCalled: 17_000, xHeterozygous: 40,
-                             mtVariants: ["73G", "263G"], mt: MTHaplogroup(haplogroup: "H1", quality: 0.9, variants: 2), y: nil)
+                             mtVariants: ["73G", "263G"], mt: MTHaplogroup(haplogroup: "H1", quality: 0.9, variants: 2))
     s.chromosomes = [.init(name: "1", snps: 48_000, called: 47_900), .init(name: "19", snps: 14_000, called: 12_880)]
     s.autosomalCalled = 580_000; s.autosomalHeterozygous = 107_300
     s.conflicting = 37; s.unreadable = 0; s.mtSites = 3_000; s.mtCalled = 2_950
@@ -1860,11 +1846,12 @@ struct BuildTimeTests {
 }
 
 @Test func thePanelVCFAddsYAndTheWholeMitochondrion() {
-    let yleaf = [YMarker(name: "M2014", haplogroup: "N", position: 2_000, ancestral: "A", derived: "G")]
-    let sites = VCFPanel.extraSites(build: .grch37, mitochondrionLength: 16_569, yleaf: yleaf, yfull: [], chainHg38ToHg19: nil)
+    let marker = [YFullMarker(node: 1, name: "M2014", position: 2_100, ancestral: "A", derived: "G")]
+    let chain = ChainFile(text: "chain 100 chrY 57227415 + 2000 3000 chrY 59373566 + 1900 2900 1\n1000\n")
+    let sites = VCFPanel.extraSites(build: .grch37, mitochondrionLength: 16_569, yfull: marker, chainHg38ToHg19: chain)
     #expect(sites.first! == (chrom: "Y", position: 2_000) && sites.count == 1 + 16_569)
-    #expect(VCFPanel.extraSites(build: .grch37, mitochondrionLength: 16_571, yleaf: yleaf, yfull: [], chainHg38ToHg19: nil).count == 1)
-    #expect(VCFPanel.extraSites(build: .t2t, mitochondrionLength: 16_569, yleaf: yleaf, yfull: [], chainHg38ToHg19: nil).isEmpty)
+    #expect(VCFPanel.extraSites(build: .grch37, mitochondrionLength: 16_571, yfull: marker, chainHg38ToHg19: chain).count == 1)
+    #expect(VCFPanel.extraSites(build: .t2t, mitochondrionLength: 16_569, yfull: marker, chainHg38ToHg19: chain).isEmpty)
     // Records: the chip's rsID kept, a thin site no call, each site once.
     let manifest = MicroarrayManifest.parse("1\t99\t100\trs1\n")
     let records = VCFExport.panelRecords(query: "1\t100\tA\tG\t0/1\t12\n1\t100\tA\tAT\t0/1\t12\nMT\t5\tC\t.\t0\t2\n", manifest: manifest, minDepth: 4)
@@ -1958,7 +1945,23 @@ struct BuildTimeTests {
     #expect(103.8 * DiskRoom.wholeBuildPerGigabase > 2 * 83.1e9)
     // PersonC's 154 Gbp from FASTQ (6 December 2026): 168 GB of Temp at its peak; refused at 2.4 with 385 GB free, now passes.
     #expect(154.3 * DiskRoom.wholeBuildPerGigabase > 168e9)
-    #expect(154.3 * (DiskRoom.wholeBuildPerGigabase + DiskRoom.builtBAMPerGigabase) < 385e9)
+    func atPeak(_ gigabases: Double, _ work: Double, _ output: Double) -> Double {
+        Double(DiskRoom.atPeak(work: Int64(gigabases * work), output: Int64(gigabases * output)))
+    }
+    #expect(atPeak(154.3, DiskRoom.wholeBuildPerGigabase, DiskRoom.builtBAMPerGigabase) < 385e9)
+    // Whole builds of 23 December 2026, all on one disk: what the disk lost at its peak, and no more than a quarter over it.
+    let both = DiskRoom.builtBAMPerGigabase + DiskRoom.builtCRAMPerGigabase
+    for (asked, took) in [(atPeak(126, DiskRoom.binnedBuildPerGigabase, both), 217e9), (atPeak(111, DiskRoom.binnedBuildPerGigabase, both), 185e9),
+                          (atPeak(111, DiskRoom.partsBuildPerGigabase, DiskRoom.builtBAMPerGigabase), 182.5e9)] {
+        #expect(asked > took && asked < took * 1.25, "\(asked) asked, \(took) taken")
+    }
+    // With the CRAM alone (23 and 24 December 2026): streamed, by parts on disk, and from FASTQ; no more than three tenths over it.
+    for (gigabases, took) in [(126.0, 141e9), (111, 116.3e9), (95, 100e9), (85, 96e9)] {
+        let asked = atPeak(gigabases, DiskRoom.binnedBuildPerGigabase, DiskRoom.builtCRAMPerGigabase)
+        #expect(asked > took && asked < took * 1.3, "\(asked) asked, \(took) taken")
+    }
+    // A small work beside a big result still asks for the whole result.
+    #expect(DiskRoom.atPeak(work: 10, output: 100) == 100)
 }
 
 @Test func aFileNameGivesItsAssembly() {
@@ -2217,7 +2220,9 @@ struct UnpackPartsTests {
     sink.close()
     let text = try String(contentsOf: url, encoding: .utf8)
     #expect(text.split(separator: "\n").filter { $0 == "[bcftools] [E::faidx_adjust_position] The sequence \"20\" was not found" }.count == LogSink.repeatLimit)
-    #expect(text.contains("Processed 1 reads") && text.contains("Processed 2 reads"))
+    // An aligner's line per batch: one a minute in the log, the rest counted.
+    #expect(text.contains("Processed 1 reads") && !text.contains("Processed 2 reads"))
+    #expect(text.contains("# 1 of the aligner's lines, one per batch, were not written"), "\(text.suffix(300))")
     #expect(text.contains("980 lines of the tools' output were not written"), "\(text.suffix(300))")
     // Two processes of one tool writing at once keep their lines whole.
     let url2 = FileManager.default.temporaryDirectory.appending(path: "GenACGTTests-log-\(UUID().uuidString).log")

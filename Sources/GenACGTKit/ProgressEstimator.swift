@@ -34,7 +34,11 @@ public struct ProgressEstimator: Sendable {
     ///   - stepElapsed: seconds in the current step
     ///   - stepFraction: the current step's own progress, if reported
     ///   - completedSeconds: seconds the finished steps took
-    public func estimate(index: Int, stepElapsed: TimeInterval, stepFraction: Double?, completedSeconds: TimeInterval) -> Estimate {
+    ///   - movedAt, movedFrom: the step's seconds and its progress when that progress first showed. The pace is taken from
+    ///     there: a build from a CRAM unpacks for six minutes before the first read is aligned, and with them in the pace a
+    ///     build with 30 minutes left said 1 h 12 min (23 December 2026).
+    public func estimate(index: Int, stepElapsed: TimeInterval, stepFraction: Double?, completedSeconds: TimeInterval,
+                         movedAt: TimeInterval = 0, movedFrom: Double = 0) -> Estimate {
         guard index < weights.count else { return Estimate(step: 0, total: 0, fraction: 1) }
         let totalWeight = max(weights.reduce(0, +), 0.000_1)
         let doneWeight = weights[..<index].reduce(0, +)
@@ -44,8 +48,11 @@ public struct ProgressEstimator: Sendable {
         var rate: Double?
         var observedHere: Double?
         if doneWeight > 0, completedSeconds > 1 { rate = completedSeconds / doneWeight }
-        if let f = stepFraction, f > 0.02, current > 0, stepElapsed > 1 {
-            let observed = stepElapsed / (f * current)
+        // Seconds the whole step takes at its own pace since it first moved.
+        let working = stepElapsed - movedAt
+        let pace: Double? = stepFraction.flatMap { f in f - movedFrom > 0.02 && working > 1 ? working / (f - movedFrom) : nil }
+        if let pace, current > 0 {
+            let observed = pace / current
             observedHere = observed
             rate = rate.map { ($0 + observed * 2) / 3 } ?? observed
         }
@@ -53,8 +60,8 @@ public struct ProgressEstimator: Sendable {
         // A step this Mac has timed before (learned) is measured, not guessed: its own rate, else the run's.
         let known = index < learned.count ? learned[index] : nil
         var stepLeft: TimeInterval?
-        if let f = stepFraction, f > 0.02, stepElapsed > 1 {
-            let observedLeft = stepElapsed / f - stepElapsed
+        if let f = stepFraction, let pace {
+            let observedLeft = pace * (1 - f)
             if let known, current > 0 {
                 // A few percent of a step is no pace yet: the step's own measure leads until it has gone `trustOwnPaceAt`,
                 // then its own pace alone (13 December 2026: a sort's first 4% read said 3 h 35 min, it took 1 h 19 min).

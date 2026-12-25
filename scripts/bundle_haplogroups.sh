@@ -1,25 +1,16 @@
 #!/usr/bin/env bash
 # Copies the haplogroup data GenACGT uses into BundledResources/haplogroups (kept out of git):
-#   yleaf marker positions (hg19, hg38) and prediction tables, GPL-3 (Erasmus MC, WGS Extract edition)
 #   YFull's MTree (CC BY 4.0, from its GitHub): names the mitochondrion, in Swift
 #   the GRCh38 -> T2T-CHM13 v2 chain, so Y markers can be found in T2T files
 #   PhyloTree 17 (rCRS-oriented, haplogrep's copy, MIT): names a chip's mitochondrion as 23andMe does
 #   rCRS, the mtDNA reference positions are numbered on
-# Usage: scripts/bundle_haplogroups.sh [WGS Extract folder]   (default ~/GenomeData/WGSExtractv4)
+# YFull's YTree and YBrowse's positions beside them come from scripts/bundle_yfull.sh and stay as they are.
+# Usage: scripts/bundle_haplogroups.sh
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
-wgse="${1:-$HOME/GenomeData/WGSExtractv4}"
 out="$here/BundledResources/haplogroups"
-for f in yleaf/Position_files/WGS_hg19.txt yleaf/Position_files/WGS_hg38.txt yleaf/Hg_Prediction_tables yleaf/LICENSE.txt \
-         reference/grch38-chm13v2.chain; do
-  [[ -e "$wgse/$f" ]] || { echo "missing $wgse/$f" >&2; exit 1; }
-done
-rm -rf "$out"
-mkdir -p "$out/yleaf/tables"
-# The marker lists compress fivefold; GenACGT reads them through gzip.
-for f in WGS_hg19.txt WGS_hg38.txt; do gzip -9c "$wgse/yleaf/Position_files/$f" > "$out/yleaf/$f.gz"; done
-cp "$wgse"/yleaf/Hg_Prediction_tables/*.txt "$out/yleaf/tables/"
-cp "$wgse/yleaf/LICENSE.txt" "$out/yleaf/LICENSE.txt"
+mkdir -p "$out"
+rm -rf "$out/yleaf"   # until 24 December 2026 a port of yleaf read the Y beside YFull's tree
 # YFull's MTree (CC BY 4.0): names the mitochondrion in Swift, on a first launch and offline; a newer one is downloaded
 # by the app. haplogrep and its Java did the naming until November 2026 and are no longer bundled.
 # The tree and its version come from one commit (master read once), so they can't come from two different pushes; the
@@ -29,7 +20,12 @@ mtree_commit=$(curl -fsSL --retry 3 https://api.github.com/repos/YFullTeam/MTree
 curl -fsSL --retry 3 -o "$out/current_mtree.json" "https://raw.githubusercontent.com/YFullTeam/MTree/$mtree_commit/mtree/current_mtree.json"
 curl -fsSL --retry 3 -o "$out/mtree_version.txt" "https://raw.githubusercontent.com/YFullTeam/MTree/$mtree_commit/current_version.txt"
 echo "$mtree_commit" > "$out/mtree_commit.txt"
-gzip -c "$wgse/reference/grch38-chm13v2.chain" > "$out/grch38-chm13v2.chain.gz"
+# The Telomere-to-Telomere Consortium's chain (public domain), checked: a newer one is taken by hand, with its sum.
+chain=$(mktemp); trap 'rm -f "$chain"' EXIT
+curl -fsSL --retry 3 -o "$chain" https://s3-us-west-2.amazonaws.com/human-pangenomics/T2T/CHM13/assemblies/chain/v1_nflo/grch38-chm13v2.chain
+echo "2a4086a9fda2cbc035ac354b5034dd5fd89f45c1213e046b55ab1b9aaf7b5d2b  $chain" | shasum -a 256 -c - >/dev/null ||
+  { echo "GRCh38 to CHM13 chain: not the file checked" >&2; exit 1; }
+gzip -nc "$chain" > "$out/grch38-chm13v2.chain.gz"
 # PhyloTree 17 as haplogrep keeps it (genepi/phylotree-rcrs-17, MIT, Institute of Genetic Epidemiology, Innsbruck; the tree
 # by Mannis van Oven, 2015): names what a chip test reports for a mitochondrion. Pinned and checked: PhyloTree no longer changes.
 phylo="$out/phylotree17"; mkdir -p "$phylo"

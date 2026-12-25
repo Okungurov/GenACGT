@@ -31,8 +31,10 @@ extension Pipelines {
             }, weight: 0),
             cleanup(work),
         ]
-        return PipelinePlan(kind: .merge, title: "Join lanes into FASTQ", steps: steps, outputs: [],
-                            environment: [:], workingDirectory: folders.results, logURL: log)
+        var plan = PipelinePlan(kind: .merge, title: "Join lanes into FASTQ", steps: steps, outputs: [],
+                                environment: [:], workingDirectory: folders.results, logURL: log)
+        plan.partials = [r1, r2]
+        return plan
     }
 
     // MARK: A FASTQ pair out of step -> mates side by side again
@@ -49,13 +51,15 @@ extension Pipelines {
         let r1 = folders.file(.fastq, base + "R1.fastq.gz")
         let r2 = folders.file(.fastq, base + "R2.fastq.gz")
         let singles = folders.file(.fastq, base + "singles.fastq.gz")
+        // Reads whose names say neither R1 nor R2: no pair can be made of them, so they join the reads without a mate.
+        let unmarked = work.appending(path: "unmarked.fastq.gz")
         let gb = gigabytes(pair.size)
         var regroup = PipelineStep("Put each read next to its mate", .chains([CommandChain([
                 ToolCommand(URL(fileURLWithPath: "/bin/cat"), pair.files.map(\.path)),
                 ToolCommand(tools.samtools, ["import", "-u", "-i", "-s", "-"]),
                 ToolCommand(tools.samtools, ["collate", "-u", "-O", "-@", threads, "-", work.appending(path: "collate").path]),
                 ToolCommand(tools.samtools, ["fastq", "-@", threads, "-c", "6",
-                                             "-1", r1.path, "-2", r2.path, "-0", "/dev/null", "-s", singles.path, "-"]),
+                                             "-1", r1.path, "-2", r2.path, "-0", unmarked.path, "-s", singles.path, "-"]),
             ])], parallel: 1), weight: (Cost.sortPerGB + 2 * Cost.scanPerGB) * gb)
         // No tool prints progress here: reading (how far cat is in R1, then R2) is about two thirds of the time,
         // writing the new pair (its size against the old one) the rest.
@@ -83,6 +87,13 @@ extension Pipelines {
                 let check = FASTQPairCheck.problems(r1: r1, r2: r2, r1Text: ForensicsReader.head(of: r1, bytes: 64 << 10),
                                                     r2Text: ForensicsReader.head(of: r2, bytes: 64 << 10))
                 if let problem = check.first { throw PipelineError.message("The new pair is still wrong: \(problem)") }
+                if FASTQSizer.holdsReads(unmarked) {
+                    guard FASTQSizer.holdsReads(r1) else {
+                        throw PipelineError.message("The reads’ names say neither R1 nor R2, so they can’t be put side by side.")
+                    }
+                    try append(unmarked, to: singles)
+                    context.log("reads marked neither R1 nor R2 went to \(singles.lastPathComponent)")
+                }
                 card.keep(with: r1)
                 if let records = FASTQSizer.estimateRecords(r1) { context.log("about \(records.formatted()) pairs in \(r1.lastPathComponent), mates in step") }
                 let lost = InputScanner.size(singles)
@@ -92,8 +103,10 @@ extension Pipelines {
             }, weight: 0),
             cleanup(work),
         ]
-        return PipelinePlan(kind: .repair, title: "Fix the FASTQ pair \(pair.name)", steps: steps, outputs: [],
-                            environment: tools.environment, workingDirectory: folders.results, logURL: log)
+        var result = PipelinePlan(kind: .repair, title: "Fix the FASTQ pair \(pair.name)", steps: steps, outputs: [],
+                                  environment: tools.environment, workingDirectory: folders.results, logURL: log)
+        result.partials = [r1, r2, singles]
+        return result
     }
 
     // MARK: BAM or CRAM -> FASTQ (the whole genome as reads again)
@@ -127,6 +140,7 @@ extension Pipelines {
         let filters = unpackExpressions(parts, unplacedShare: unplacedShare)
         let partFiles = filters.indices.map { (work.appending(path: "part\($0 + 1)_R1.fastq.gz"), work.appending(path: "part\($0 + 1)_R2.fastq.gz")) }
         let partSingles = filters.indices.map { work.appending(path: "part\($0 + 1)_single.fastq.gz") }
+        let partUnpaired = filters.indices.map { work.appending(path: "part\($0 + 1)_unpaired.fastq.gz") }
         let each = String(max(2, plan.threads / max(1, parts)))
         // The second pass is the compression: collate waits on fastq (9% busy against fastq's 220% on an M1 Pro with 2 threads a part).
         // fastq sits idle while the readers work, so its threads cost the first pass nothing.
@@ -148,9 +162,10 @@ extension Pipelines {
                 CommandChain([
                     ToolCommand(tools.samtools, ["view", "-u", "-@", each, "-e", filters[i]] + (reference.map { ["-T", $0.path] } ?? []) + [bam.path]),
                     ToolCommand(tools.samtools, ["collate", "-u", "-O", "-@", each, "-n", String(collateFiles(forGigabytes: gb)), "-", work.appending(path: "collate\(i + 1)").path]),
-                    // Pairs only (the app unpacks in parts only when nearly every read is paired); a lone mate is kept for `rejoinSplitPairs`.
+                    // Nearly every read is paired (the app unpacks in parts only then); a lone mate is kept for `rejoinSplitPairs`, and a
+                    // read marked neither R1 nor R2 for the end (until 23 December 2026 those went to /dev/null without a word).
                     ToolCommand(tools.samtools, ["fastq", "-n", "-F", "0x900", "-@", fastqThreads, "-c", "6", "-1", partFiles[i].0.path, "-2", partFiles[i].1.path,
-                                                 "-0", "/dev/null", "-s", partSingles[i].path, "-"]),
+                                                 "-0", partUnpaired[i].path, "-s", partSingles[i].path, "-"]),
                 ])
             }
             let cat = URL(fileURLWithPath: "/bin/cat")
@@ -161,14 +176,15 @@ extension Pipelines {
             unpack.probe = unpackProbe(bam, size: size, parts: parts, written: partFiles.flatMap { [$0.0, $0.1] }, work: work)
             steps.append(unpack)
             if let last = partFiles.last {
-                steps.append(rejoinSplitPairs(singles: partSingles, source: bam, reference: reference, last: last, work: work, tools: tools))
+                steps.append(rejoinSplitPairs(singles: partSingles, source: bam, reference: reference, last: last, lone: singles, work: work, tools: tools))
             }
             steps.append(PipelineStep("Join the parts into R1 and R2", .chains([
                 CommandChain([ToolCommand(cat, partFiles.map(\.0.path))], stdout: r1),
                 CommandChain([ToolCommand(cat, partFiles.map(\.1.path))], stdout: r2),
+                CommandChain([ToolCommand(cat, partUnpaired.map(\.path))], stdout: unpaired),
             ], parallel: 2), weight: Cost.scanPerGB * gb * 0.3))
             steps.append(PipelineStep("Remove the parts", .task { _ in
-                for pair in partFiles { try? FileManager.default.removeItem(at: pair.0); try? FileManager.default.removeItem(at: pair.1) }
+                for file in partFiles.flatMap({ [$0.0, $0.1] }) + partUnpaired { try? FileManager.default.removeItem(at: file) }
             }, weight: 0))
         }
         steps += [
@@ -177,22 +193,33 @@ extension Pipelines {
                 case .nothing:
                     throw PipelineError.message("No reads came out of \(bam.lastPathComponent).")
                 case .single(let single):
-                    // Single-end: the pair's files are empty, the reads are all in one file.
-                    for empty in [r1, r2, singles] { try? FileManager.default.removeItem(at: empty) }
+                    // Single-end: the pair's files are empty, the reads are all in one file. A file that has reads stays (a BAM of both kinds).
+                    let others = [r1, r2, singles].filter(FASTQSizer.holdsReads)
+                    for empty in [r1, r2, singles] where !others.contains(empty) { try? FileManager.default.removeItem(at: empty) }
+                    if !others.isEmpty { context.log("paired reads too: \(others.map(\.lastPathComponent).joined(separator: ", "))") }
                     context.log("\(single.map { "about \($0.formatted())" } ?? "the") single-end reads in \(unpaired.lastPathComponent)")
                     card.keep(with: unpaired)
-                    try record(ProducedArtifact(stage: .fastq, assembly: "FASTQ", path: unpaired.path, coverage: coverage), log: log)
+                    try record(ProducedArtifact(stage: .fastq, assembly: "FASTQ", path: unpaired.path,
+                                                companions: others.map(\.path), coverage: coverage), log: log)
                 case .pairs(let pairs):
+                    // Reads marked neither R1 nor R2 join the reads without a mate.
+                    if FASTQSizer.holdsReads(unpaired) {
+                        try append(unpaired, to: singles)
+                        context.log("reads marked neither R1 nor R2 went to \(singles.lastPathComponent)")
+                    }
                     try? FileManager.default.removeItem(at: unpaired)
                     context.log("\(pairs.map { "about \($0.formatted())" } ?? "the") pairs in \(r1.lastPathComponent)")
                     card.keep(with: r1)
                     try record(ProducedArtifact(stage: .fastq, assembly: "FASTQ", path: r1.path,
-                                                companions: filters.isEmpty ? [r2.path, singles.path] : [r2.path], coverage: coverage), log: log)
+                                                companions: [r2, singles].filter { FileManager.default.fileExists(atPath: $0.path) }.map(\.path),
+                                                coverage: coverage), log: log)
                 }
             }, weight: 0),
             cleanup(work),
         ]
-        return PipelinePlan(kind: .unalign, title: "Turn \(bam.lastPathComponent) back into FASTQ", steps: steps, outputs: [],
-                            environment: tools.environment, workingDirectory: folders.results, logURL: log)
+        var result = PipelinePlan(kind: .unalign, title: "Turn \(bam.lastPathComponent) back into FASTQ", steps: steps, outputs: [],
+                                  environment: tools.environment, workingDirectory: folders.results, logURL: log)
+        result.partials = [r1, r2, singles, unpaired]
+        return result
     }
 }

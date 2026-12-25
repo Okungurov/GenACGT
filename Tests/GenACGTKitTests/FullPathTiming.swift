@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import GenACGTKit
 
-// The whole main path timed on one real kit, step by step, as Build BAM and Export start it (docs/measurements/runs.csv):
+// The whole main path timed on one real kit, step by step, as Build CRAM and Export start it (docs/measurements/runs.csv):
 //   3. FASTQ -> GRCh38 (minibwa)            1. a BAM -> FASTQ (the GRCh38 BAM just made, in parts)
 //   gVCF + 23andMe v5, GEDmatch, panel VCF   2. a lab's CRAM -> FASTQ (FULL_TIMING_CRAM, with its reference)
 //   T2T candidates (minibwa) -> bwa mem on them -> Y and MT cut for YFull
@@ -28,7 +28,7 @@ struct FullPathTiming {
         func folders(_ name: String) -> RunFolders { RunFolders(results: out.appending(path: name, directoryHint: .isDirectory), scratch: v.scratch) }
         func alignPlan(_ reference: ReferenceStatus, _ engine: AlignerEngine) -> ResourcePlan {
             let fasta = UInt64(InputScanner.size(reference.fasta))
-            return ResourcePlanner.alignmentPlan(profile: profile, indexBytes: engine == .minibwa ? fasta * 3 : reference.bwaIndexBytes)
+            return ResourcePlanner.alignmentPlan(profile: profile, indexBytes: engine == .minibwa ? fasta * 3 : fasta * 5 / 2)
         }
         @discardableResult
         func timed(_ step: String, _ run: PipelinePlan) async -> [ProducedArtifact] {

@@ -32,10 +32,12 @@ public enum ToolPurpose {
             return "Sorts, indexes, and reads BAM and CRAM files; the Y and mtDNA pileups."
         case "bcftools":
             return "Calls variants: VCF and gVCF files, microarray exports, health reads."
-        case "bwa":
-            return "Aligns reads with bwa mem: Build BAM's option, and YFull's T2T file."
+        case BWAMem4.toolName:
+            return "bwa mem in Rust, with the same records: Build CRAM's option, and the T2T of the haplogroup data."
         case "minibwa":
             return "The default aligner for GRCh37, GRCh38, and T2T; picks T2T candidates."
+        case SamtoolsRS.folderName:
+            return "samtools, bcftools, and minibwa in Rust, with the same output: it runs their commands, and builds minibwa’s index."
         default:
             return nil
         }

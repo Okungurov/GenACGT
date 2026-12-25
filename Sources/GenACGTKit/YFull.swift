@@ -200,6 +200,8 @@ public struct YFullHaplogroup: Sendable, Equatable, Codable {
     public var ancestral: Int
     /// Derived share over every marker read on the path: 1.0 is a clean call.
     public var pathAgreement: Double
+    /// Markers read derived on the whole path: hundreds and more make a man of a thin Y (`KitCard.cutMaleDerivedMarkers`).
+    public var pathDerived: Int? = nil
     /// Sub-branches read ancestral (the sample is not in them), with their counts.
     public var notIn: [String]
     /// Sub-branches with no marker read: the call may go deeper.
@@ -248,7 +250,7 @@ public struct YFullHaplogroup: Sendable, Equatable, Codable {
 }
 
 public enum YFullPredictor {
-    /// Same calling as yleaf: enough reads, a clear majority, and the base is one of the two alleles.
+    /// Per branch, its markers read derived and ancestral: enough reads, a clear majority, and the base is one of the two alleles.
     public static func states(_ markers: [YFullMarker], pileup: [Int: PileupCall], minReads: Int = 1, majority: Double = 0.9) -> [Int: (d: Int, a: Int)] {
         var counts: [Int: (d: Int, a: Int)] = [:]
         for marker in markers {
@@ -258,62 +260,44 @@ public enum YFullPredictor {
         return counts
     }
 
-    /// From the root, into the sub-branch with the best evidence below it, while that evidence is positive.
-    /// A branch's evidence: derived − 2 × ancestral markers, plus the best of its sub-branches (so a branch with
-    /// no marker read can still lead to a derived one below it).
-    /// from: the branch to start below (yleaf's major clade, "N"), so reads from X mapped onto Y's X-transposed region
-    /// (GRCh37, GRCh38) cannot lead the walk into a sister clade; the root by default.
-    /// Places the Y on a tree from the counts kept in the database (per branch id), the walk anchored where findY anchored
-    /// it: no file is read, so a kit whose files are gone or moved keeps its Y through a new tree.
-    public static func replay(tree: YFullTree, states: [String: [Int]], anchor: String?, version: String) -> YFullHaplogroup? {
+    /// Places the Y on a tree from the counts kept in the database (per branch id): no file is read, so a kit whose files are
+    /// gone or moved keeps its Y through a new tree.
+    public static func replay(tree: YFullTree, states: [String: [Int]], version: String) -> YFullHaplogroup? {
         var index: [String: Int] = [:]
         for (i, node) in tree.nodes.enumerated() { index[node.id] = i }
         var counts: [Int: (d: Int, a: Int)] = [:]
         for (id, pair) in states where pair.count == 2 {
             if let i = index[id] { counts[i] = (d: pair[0], a: pair[1]) }
         }
-        return predict(tree: tree, counts: counts, version: version, anchor: anchor.flatMap { index[$0] })
-    }
-
-    /// The walk from the root, started again below `anchor` (yleaf's branch) when it stopped above it on its line (yleaf's
-    /// curated markers reach deeper: Strelka's O-F2137 under O-A9459) or left the anchor's major clade ("N" of N-L708:
-    /// reads from X on Y's X-transposed region lead it into a sister clade, IJ for an N man). A walk that took another line
-    /// inside the clade stands: an ancient kit's one damaged read (C>T) made yleaf's deepest SNP FGC13685 and pulled
-    /// X000001 from R-Y286226, read on 14 markers with none against, onto R-YP420 (14 December 2026).
-    public static func predict(tree: YFullTree, counts: [Int: (d: Int, a: Int)], version: String, anchor start: Int?) -> YFullHaplogroup? {
-        let call = predict(tree: tree, counts: counts, version: version)
-        guard let start else { return call }
-        let anchorID = tree.nodes[start].id
-        let anchorPath = tree.path(to: start)
-        let clade = anchorID.split(separator: "-").first.map(String.init).flatMap { name in tree.nodes.first { $0.id == name }?.id } ?? anchorID
-        if let found = call, found.path.contains(anchorID) || (found.path.contains(clade) && !anchorPath.contains(found.branch)) {
-            return call
-        }
-        return predict(tree: tree, counts: counts, version: version, from: start)
-            ?? YFullHaplogroup(branch: anchorID, path: tree.path(to: start), derived: 0, ancestral: 0, pathAgreement: 0,
-                               notIn: [], unread: 0, treeVersion: version)
+        return predict(tree: tree, counts: counts, version: version)
     }
 
     /// Below the call: a sub-branch whose SNPs read clearly derived for some (6 reads or more, 90% one base) and clearly
     /// ancestral for the others. The call then goes onto the split part, named by the first derived SNP in YFull's order.
+    /// Not where more of its SNPs read both ways than clearly: that is two men's reads, not a branch split in two.
+    /// Nor where a branch under it reads derived (`counts`, as the walk had them): a man with a SNP from below stands in the
+    /// whole branch, and its ancestral SNP changed back in his line, so the walk goes on from there.
     public static func splitBelow(_ call: YFullHaplogroup, tree: YFullTree, markers: [YFullMarker], pileup: [Int: PileupCall],
-                                  minReads: Int = 6) -> YFullHaplogroup? {
+                                  counts: [Int: (d: Int, a: Int)] = [:], against: Int = 2, minReads: Int = 6) -> YFullHaplogroup? {
         guard let at = tree.nodes.firstIndex(where: { $0.id == call.branch }), let letter = call.branch.split(separator: "-").first else { return nil }
         let byNode = Dictionary(grouping: markers, by: \.node)
         var best: (child: Int, derived: [String], ancestral: Int)?
         for child in tree.nodes[at].children {
-            var derived: Set<String> = [], ancestral = 0
+            var derived: Set<String> = [], ancestral = 0, unclear = 0
             for marker in byNode[child] ?? [] {
-                guard let read = pileup[marker.position], read.informative >= minReads, let (base, share) = read.called, share >= 0.9 else { continue }
+                guard let read = pileup[marker.position], read.informative >= minReads, let (base, share) = read.called else { continue }
+                guard share >= 0.9 else { unclear += 1; continue }
                 if base == marker.derived { derived.insert(marker.name) } else if base == marker.ancestral { ancestral += 1 }
             }
-            guard !derived.isEmpty, ancestral > 0 else { continue }
+            guard !derived.isEmpty, ancestral > 0, unclear <= derived.count + ancestral else { continue }
             // YFull's order of the branch's SNPs (its first group's names first).
             let order = tree.nodes[child].groups.flatMap { $0 }
             let named = derived.sorted { (order.firstIndex(of: $0) ?? .max) < (order.firstIndex(of: $1) ?? .max) }
             if best == nil || named.count > best!.derived.count { best = (child, named, ancestral) }
         }
         guard let best, let name = best.derived.first else { return nil }
+        if let on = predict(tree: tree, counts: counts, version: call.treeVersion, against: against, from: best.child),
+           on.branch != tree.nodes[best.child].id { return on }
         var split = call
         split.branch = "\(letter)-\(name)"
         split.path = call.path + [split.branch]
@@ -324,11 +308,15 @@ public enum YFullPredictor {
         return split
     }
 
-    public static func predict(tree: YFullTree, counts: [Int: (d: Int, a: Int)], version: String, from start: Int = 0) -> YFullHaplogroup? {
+    /// From the root, into the sub-branch with the best evidence below it, while that evidence is positive.
+    /// A branch's evidence: derived − `against` × ancestral markers, plus the best of its sub-branches (so a branch with
+    /// no marker read can still lead to a derived one below it). `from`: a branch other than the root to start at.
+    public static func predict(tree: YFullTree, counts: [Int: (d: Int, a: Int)], version: String, against: Int = 2,
+                               from start: Int = 0) -> YFullHaplogroup? {
         guard !tree.nodes.isEmpty else { return nil }
         var best = [Int](repeating: 0, count: tree.nodes.count)
         for index in tree.nodes.indices.reversed() {   // children come after their parent
-            let own = counts[index].map { $0.d - 2 * $0.a } ?? 0
+            let own = counts[index].map { $0.d - against * $0.a } ?? 0
             best[index] = own + max(0, tree.nodes[index].children.map { best[$0] }.max() ?? 0)
         }
         var current = start
@@ -336,7 +324,7 @@ public enum YFullPredictor {
             current = next
         }
         guard current != 0 else { return nil }
-        // Agreement over the whole path from the root, the anchor's branches included.
+        // Agreement over the whole path from the root.
         var pathD = 0, pathA = 0, walk: Int? = current
         while let index = walk, index != 0 {
             pathD += counts[index]?.d ?? 0
@@ -348,9 +336,11 @@ public enum YFullPredictor {
         for child in node.children where !tree.nodes[child].groups.isEmpty {
             if let c = counts[child], c.a > 0, c.d == 0 { notIn.append(tree.nodes[child].id) } else if counts[child] == nil { unread += 1 }
         }
-        return YFullHaplogroup(branch: node.id, path: tree.path(to: current), derived: counts[current]?.d ?? 0, ancestral: counts[current]?.a ?? 0,
-                               pathAgreement: pathD + pathA == 0 ? 0 : Double(pathD) / Double(pathD + pathA),
-                               notIn: notIn, unread: unread, formed: node.formed, tmrca: node.tmrca, treeVersion: version)
+        var call = YFullHaplogroup(branch: node.id, path: tree.path(to: current), derived: counts[current]?.d ?? 0, ancestral: counts[current]?.a ?? 0,
+                                   pathAgreement: pathD + pathA == 0 ? 0 : Double(pathD) / Double(pathD + pathA),
+                                   notIn: notIn, unread: unread, formed: node.formed, tmrca: node.tmrca, treeVersion: version)
+        call.pathDerived = pathD
+        return call
     }
 }
 

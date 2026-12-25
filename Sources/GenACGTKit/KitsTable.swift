@@ -49,7 +49,7 @@ public enum KitsTable {
                 }
             }
             for artifact in artifacts {
-                fileRows.append([.text(label), .text(artifact.stage.shortTitle), .text(artifact.assembly), .text(URL(fileURLWithPath: artifact.path).lastPathComponent),
+                fileRows.append([.text(label), .text(artifact.shortTitle), .text(artifact.assembly), .text(URL(fileURLWithPath: artifact.path).lastPathComponent),
                                  .number((Double(artifact.size) / 1e9 * 100).rounded() / 100), artifact.coverage.map { .number(($0 * 10).rounded() / 10) } ?? .empty,
                                  day(artifact.createdAt), artifact.isDeleted ? .text("deleted") : .empty])
             }
@@ -137,7 +137,7 @@ public enum KitsTable {
             ("Kits sheet", "One row per kit: every fact of its card (Kit ID, lab, test, coverage, haplogroups…), then numbers made from them for sorting."),
             ("Facts sheet", "The same facts, one per row, each with where it came from (file name, read names, the lab's report, a measurement, typed by hand)."),
             ("Lanes sheet", "What the sequencing centre's own files say about each lane: machine, when the run began, library barcode, read pairs, Q30, GC, and the lab's file sums."),
-            ("Files sheet", "What GenACGT made for each kit: FASTQ, BAM, CRAM, microarray files, the cut for YFull."),
+            ("Files sheet", "What GenACGT made for each kit: FASTQ, BAM, CRAM, microarray files, haplogroup data."),
             ("Runs sheet", "Every run GenACGT made for each kit and how it ended."),
             ("Haplogroups sheet", "Every Y and mtDNA call kept for each kit: YFull's branch and the path to it, the other tree's name, derived and ancestral markers, ages, the tree's version, the file and build it was read on, and which call stands for the kit."),
             ("Branches sheet", "The branches more than one kit is on, and each kit's own: which kits belong together."),

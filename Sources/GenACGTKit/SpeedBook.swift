@@ -48,6 +48,15 @@ public struct SpeedRun: Codable, Sendable, Equatable {
         /// The aligner's version, for a book that lasts across updates.
         public var alignerVersion: String?
         public var note: String?
+        /// What produced this time (19 December 2026, the person's rule: every speed says where, on what and when it was
+        /// measured; November's C-tools builds mixed with samtools-rs ones made a 40 min build say 73 at its start).
+        /// `generation`: the tools and pipeline (`SpeedBook.generation`); estimates use runs of the same generation first.
+        public var generation: String?
+        /// GenACGT's version and build ("26.4.2 (202612191400)"), the Mac's name, and whether a test copy made it
+        /// (GENACGT_DATABASE). The Mac's name stays on this Mac: no book that ships holds one.
+        public var appVersion: String?
+        public var mac: String?
+        public var testCopy: Bool?
 
         public init(lab: String? = nil, sourceBytes: Int64? = nil, sourceBuild: String? = nil, reads: Int? = nil,
                     readLength: Double? = nil, paired: Bool? = nil, coverage: Double? = nil, builtOn: String? = nil,
@@ -152,13 +161,43 @@ public enum SpeedBook {
         return total + Double(left) * 0.35
     }
 
+    /// The tools and pipeline a build runs with, as one word a speed is kept under: minibwa C or samtools-rs' port, samtools
+    /// C or samtools-rs, the sort in bins or not. Runs of another generation are another machine as far as speed goes.
+    public static func generation(tools: ToolSet, engine: AlignerEngine = .minibwa) -> String {
+        let mapper = engine == .bwaMem ? BWAMem4.toolName : tools.useMinibwaRS && tools.minibwaRS != nil ? "minibwa-rs" : "minibwa"
+        let samtools = tools.port != nil ? "samtools-rs" : "samtools"
+        return [mapper, samtools, tools.bins != nil ? "bins" : "sort"].joined(separator: "+")
+    }
+
+    /// Runs of `generation` when there are any, else all of them (a book written before generations were kept).
+    static func sameGeneration(_ runs: [SpeedRun], _ generation: String?) -> [SpeedRun] {
+        guard let generation else { return runs }
+        let same = runs.filter { $0.facts?.generation == generation }
+        return same.isEmpty ? runs : same
+    }
+
     /// Time for a build: from this Mac's runs, else the bundled runs of the same chip, else the defaults.
     /// Runs on the same target count; the same source and bigger, newer runs weigh more.
     public static func estimate(gigabases: Double, engine: AlignerEngine, target: String, source: String, threads: Int,
-                                profile: HardwareProfile, local: [SpeedRun], bundled: [SpeedRun]) -> Estimate {
+                                profile: HardwareProfile, local: [SpeedRun], bundled: [SpeedRun], generation: String? = nil) -> Estimate {
+        // bwa-mem4's time is told from minibwa's (`mem4Factor`): the book's bwa mem builds are of bwa itself, three times slower.
+        if engine == .bwaMem {
+            var told = estimate(gigabases: gigabases, engine: .minibwa, target: target, source: source, threads: threads,
+                                profile: profile, local: local, bundled: bundled, generation: generation)
+            told.seconds *= mem4Factor
+            return told
+        }
+        let local = local.filter { $0.facts?.generation?.hasPrefix(BWAMem4.toolName) != true }
         let effective = effectiveCores(threads, profile: profile)
+        // Shipped builds of the generation asked for tell minibwa's time, and with them this Mac's own of it alone: after an
+        // update its older ones (twice as long) would tell the first build's. bwa mem's time, and any other generation's, comes
+        // from the shipped builds before generations were kept, which `engineFactor` was measured on.
+        func isAsked(_ run: SpeedRun) -> Bool { run.facts?.generation == generation }
+        let told = engine == .minibwa && generation != nil && bundled.contains(where: isAsked)
+        let shipped = bundled.filter { told ? isAsked($0) : $0.facts?.generation == nil }
+        let own = told ? local.filter(isAsked) : local
         func rate(_ runs: [SpeedRun]) -> Double? {
-            let matching = runs.filter { $0.engine == engine && $0.target == target && $0.chip == profile.chip }
+            let matching = sameGeneration(runs.filter { $0.engine == engine && $0.target == target && $0.chip == profile.chip }, generation)
             guard !matching.isEmpty else { return nil }
             var sum = 0.0, weights = 0.0
             for run in matching {
@@ -172,19 +211,18 @@ public enum SpeedBook {
             }
             return sum / weights
         }
-        if let rate = rate(local) {
-            let runs = local.filter { $0.engine == engine && $0.target == target && $0.chip == profile.chip }.count
+        if let rate = rate(own) {
+            let runs = sameGeneration(own.filter { $0.engine == engine && $0.target == target && $0.chip == profile.chip }, generation).count
             return Estimate(seconds: rate * gigabases / effective, basis: .thisMac(runs: runs))
         }
-        if let rate = rate(bundled) {
-            let runs = bundled.filter { $0.engine == engine && $0.target == target && $0.chip == profile.chip }.count
+        if let rate = rate(shipped) {
+            let runs = sameGeneration(shipped.filter { $0.engine == engine && $0.target == target && $0.chip == profile.chip }, generation).count
             return Estimate(seconds: rate * gigabases / effective, basis: .sameChip(chip: profile.chip, runs: runs))
         }
         // Nothing of this kind on this chip: every run there is, of any Mac and kind, carried here; then how far this Mac
         // ran from such a carry on its own runs (its memory, disks, and reads say what no table does).
         // The shipped runs of this chip's other kinds count most (`carry` weighs the same chip three times), other chips' after.
-        let shipped = bundled
-        let factor = macFactor(local: local, others: shipped, profile: profile)
+        let factor = macFactor(local: own, others: shipped, profile: profile)
         if let carried = carry(shipped, engine: engine, target: target, source: source, threads: threads, profile: profile) {
             return Estimate(seconds: carried.seconds * gigabases * (factor?.value ?? 1),
                             basis: .otherMacs(runs: carried.runs, calibrated: factor?.runs ?? 0))
@@ -200,7 +238,9 @@ public enum SpeedBook {
 
     /// The chip the defaults were measured on.
     static let defaultsChip = "Apple M5 Pro"
-    /// bwa mem's work against minibwa's, from the defaults (a 30x kit on an M5 Pro: 3 h 52 min against 94 min).
+    /// bwa-mem4's time against minibwa's: 1,339 s against 1,231 (30x on the M5 Pro, 24 December 2026).
+    static let mem4Factor = 1.1
+    /// bwa's own work against minibwa's, for the book's builds from before 25 December 2026 (a 30x kit on an M5 Pro: 3 h 52 min against 94 min).
     static let engineFactor: [AlignerEngine: Double] = [.minibwa: 1, .bwaMem: defaults[.bwaMem]! / defaults[.minibwa]!]
 
     /// Cores a run used, counted as this Mac counts its own when it was this Mac's chip, else its threads at a mix of fast

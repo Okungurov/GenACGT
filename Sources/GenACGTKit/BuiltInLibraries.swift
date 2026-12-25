@@ -2,7 +2,7 @@ import CLibdeflate
 import Foundation
 
 /// Libraries GenACGT carries inside other files, not as files of their own: htslib, htscodecs, and libdeflate are linked
-/// into samtools and bcftools, and libdeflate is compiled into GenACGT itself (`Sources/CLibdeflate`). Settings › Tools
+/// into samtools and bcftools, and libdeflate is compiled into GenACGT itself (`Sources/CLibdeflate`). Developer › Bundled Tools
 /// lists them under Built In; `tools/versions.json` approves their versions and `tools/check_tools.sh` checks them.
 public struct BuiltInLibrary: Sendable, Equatable, Identifiable {
     public var id: String { name }
